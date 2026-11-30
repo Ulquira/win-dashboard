@@ -23,7 +23,7 @@ Acceptance: Keep the current row normalization, match-selection rules, retry pol
 Assumption: Multiple imports are queued and processed sequentially rather than rejected; job state is stored in MySQL so status polling works across application instances.
 
 ## Tasks
-- T1 — Optimizing and instrumenting materialization, S1; inline; done; commit: pending
+- T1 — Optimizing and instrumenting materialization, S1; inline; done; commit: bc089fd
 - T2 — Adding persistent background import jobs and atomic publication, S2-S4; inline; pending; commit: —
 
 ## Log
@@ -31,3 +31,4 @@ Assumption: Multiple imports are queued and processed sequentially rather than r
 - L2 — Current evidence: `rebuildMatAtcLlamadas360` reads all calls and eligible orders, matches in memory, then issues sequential 350-row materialized inserts; the final import request awaits this rebuild. Schedule lookups are issued in 500-ID chunks.
 - L3 — T1 implementation: increased the materialized insert batch and schedule lookup chunks to 1,000, and added throttled phase, row-progress, total elapsed, and per-phase elapsed reporting to `rebuildMatAtcLlamadas360`. Matching and publication logic are unchanged in T1.
 - L4 — T1 verification: `npm test -- src/server/utils/chunks.test.ts` passed (2 tests); `npm test` passed (3 files, 6 tests); `npm run build` passed. `git diff --check` passed. The pre-existing deletion of `src/views/atcLlamadasUpload.test.ts` remains untouched.
+- L5 — T1 committed as `bc089fd` (`perf(atc): batch materialization and report progress`); the unrelated user deletion remains unstaged.
