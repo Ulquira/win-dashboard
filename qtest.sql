@@ -21,3 +21,5 @@ CREATE INDEX idx_winot_fsoli_prod_sector ON vw_winordetraba (
 
 -- 4. Crear índice covering en logs_traking para acelerar el GROUP BY de vw_reporte_funnel_casos_360
 CREATE INDEX idx_logs_trk_ord_evento_ts ON logs_traking (OrdenId, evento, `timestamp`);
+
+.
