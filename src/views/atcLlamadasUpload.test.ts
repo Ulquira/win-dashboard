@@ -21,6 +21,7 @@ describe('uploadAtcLlamadasBatches', () => {
 
   it('retries the same batch after 429 and marks only the final batch for materialization', async () => {
     const requestBodies: Array<{ rows: unknown[]; isLastBatch: boolean }> = [];
+    const timeoutSpy = vi.spyOn(globalThis, 'setTimeout');
     let attempts = 0;
     mockedApiFetch.mockImplementation(async (_endpoint, options) => {
       requestBodies.push(JSON.parse(String(options?.body)));
@@ -31,15 +32,17 @@ describe('uploadAtcLlamadasBatches', () => {
       return { processed: body.rows.length } as never;
     });
 
-    const upload = uploadAtcLlamadasBatches(Array.from({ length: 501 }, (_, id) => ({ id })), vi.fn());
+    const upload = uploadAtcLlamadasBatches(Array.from({ length: 1001 }, (_, id) => ({ id })), vi.fn());
     await vi.runAllTimersAsync();
     const result = await upload;
 
     expect(mockedApiFetch).toHaveBeenCalledTimes(3);
     expect(requestBodies[0]).toEqual(requestBodies[1]);
+    expect(requestBodies[0].rows).toHaveLength(1000);
     expect(requestBodies[0].isLastBatch).toBe(false);
     expect(requestBodies[2].isLastBatch).toBe(true);
-    expect(result.totalInserted).toBe(501);
+    expect(result.totalInserted).toBe(1001);
+    expect(timeoutSpy).toHaveBeenCalledWith(expect.any(Function), 400);
   });
 
   it('does not retry errors other than 429', async () => {

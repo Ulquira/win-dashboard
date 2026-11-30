@@ -1,8 +1,8 @@
 import { ApiError, apiFetch } from '../config/api';
 
-const BATCH_SIZE = 500;
+const BATCH_SIZE = 1000;
 const MAX_BATCH_BYTES = 24 * 1024 * 1024;
-const INTER_BATCH_DELAY_MS = 500;
+const INTER_BATCH_DELAY_MS = 400;
 const MAX_RATE_LIMIT_RETRIES = 5;
 
 interface AtcImportStats {
