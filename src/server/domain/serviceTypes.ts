@@ -18,10 +18,11 @@ export interface StrictOrderTypeSqlResult {
  * Expresión SQL virtual que separa GARANTIA y REITERADA leyendo v.producto / v.tipo_trabajo
  * sin modificar ninguna columna ni tabla de MySQL.
  */
+// === SEGMENTO: CLASIFICACIÓN SQL VIRTUAL ALINEADA CON classifyOrderServiceType ===
 export function getVirtualTipoOperacionSql(alias: string = 'v'): string {
   return `CASE
-    WHEN UPPER(COALESCE(${alias}.producto, '')) LIKE '%GARANTI%' OR UPPER(COALESCE(${alias}.tipo_trabajo, '')) LIKE '%GARANTI%' THEN 'GARANTIA'
-    WHEN UPPER(COALESCE(${alias}.producto, '')) LIKE '%REITERAD%' OR UPPER(COALESCE(${alias}.tipo_trabajo, '')) LIKE '%REITERAD%' THEN 'REITERADA'
+    WHEN UPPER(COALESCE(${alias}.producto, '')) LIKE '%GARANTI%' OR UPPER(COALESCE(${alias}.tipo_trabajo, '')) LIKE '%GARANTI%' OR UPPER(COALESCE(${alias}.tipo_operacion, '')) LIKE '%GARANTI%' THEN 'GARANTIA'
+    WHEN UPPER(COALESCE(${alias}.producto, '')) LIKE '%REITERAD%' OR UPPER(COALESCE(${alias}.tipo_trabajo, '')) LIKE '%REITERAD%' OR UPPER(COALESCE(${alias}.tipo_operacion, '')) LIKE '%REITERAD%' THEN 'REITERADA'
     ELSE COALESCE(NULLIF(TRIM(${alias}.tipo_operacion), ''), 'OTROS')
   END`;
 }

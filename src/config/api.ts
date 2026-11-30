@@ -2,6 +2,15 @@ export const API_BASE_URL = (import.meta.env.VITE_API_URL || '').replace(/\/+$/,
 export const AUTH_TOKEN_KEY = 'win_auth_token';
 export const AUTH_USER_KEY = 'win_auth_user';
 
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
 export async function apiFetch<T = any>(
   endpoint: string,
   options?: RequestInit
@@ -36,7 +45,7 @@ export async function apiFetch<T = any>(
     } catch {
       // Ignorar si no es JSON
     }
-    throw new Error(errMsg);
+    throw new ApiError(response.status, errMsg);
   }
 
   return response.json() as Promise<T>;

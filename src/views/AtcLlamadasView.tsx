@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, API_BASE_URL, AUTH_TOKEN_KEY } from '../config/api';
 import { RealOrder } from '../types/dashboard';
+import { uploadAtcLlamadasBatches } from './atcLlamadasUpload';
 
 // === SEGMENTO: TIPOS Y PARSERS LOCALES DE ARCHIVOS EXCEL/CSV ===
 interface AtcLlamadasViewProps {
@@ -454,25 +455,11 @@ export function AtcLlamadasView({
     setProgressPct(0);
     setParseError(null);
 
-    const BATCH_SIZE = 100;
-    let totalInserted = 0;
-    let finalStats: any = null;
-
     try {
-      for (let i = 0; i < stagedRows.length; i += BATCH_SIZE) {
-        const chunk = stagedRows.slice(i, i + BATCH_SIZE);
-        const isLastBatch = i + BATCH_SIZE >= stagedRows.length;
-        const res = await apiFetch<{ ok: boolean; processed: number; syncStats?: any }>(
-          '/api/atc-llamadas/import',
-          {
-            method: 'POST',
-            body: JSON.stringify({ rows: chunk, isLastBatch }),
-          }
-        );
-        totalInserted += Number(res?.processed || 0);
-        if (res?.syncStats) finalStats = res.syncStats;
-        setProgressPct(Math.min(100, Math.round(((i + chunk.length) / stagedRows.length) * 100)));
-      }
+      const { totalInserted, finalStats } = await uploadAtcLlamadasBatches(
+        stagedRows,
+        setProgressPct
+      );
 
       const detailMsg = finalStats
         ? ` (${finalStats.matchedInWindow} cruzadas con ticket y ${finalStats.unmatched} sin ticket).`
