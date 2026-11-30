@@ -3,6 +3,7 @@ import { pool } from '../config/db';
 import { requireAuth, requireAdmin } from '../auth/middleware';
 import { cacheFlushAll } from '../config/cache';
 import { getVirtualTipoOperacionSql } from '../domain/index';
+import { chunked } from '../utils/chunks';
 import { buildXlsxBuffer } from './cohorts';
 
 const router = Router();
@@ -402,12 +403,59 @@ function extractTramoAndVisita(
 }
 
 // === SEGMENTO: RECONSTRUCCIÓN DE VISTA MATERIALIZADA mat_atc_llamadas_360 ===
-export async function rebuildMatAtcLlamadas360(): Promise<{
+export interface AtcMaterializationProgress {
+  phase: 'loading_calls' | 'loading_orders' | 'matching' | 'loading_schedule' | 'writing' | 'completed';
+  progress: number;
+  processedRows: number;
+  totalRows: number;
+  elapsedMs: number;
+  phaseElapsedMs: number;
+}
+
+export async function rebuildMatAtcLlamadas360(
+  onProgress?: (progress: AtcMaterializationProgress) => void | Promise<void>
+): Promise<{
   totalProcessed: number;
   matchedInWindow: number;
   matchedOutWindow: number;
   unmatched: number;
 }> {
+  const startedAt = Date.now();
+  let phaseStartedAt = startedAt;
+  let lastReportedProgress = 0;
+  let lastReportedPhase = '';
+  const reportProgress = async (
+    phase: AtcMaterializationProgress['phase'],
+    progress: number,
+    processedRows = 0,
+    totalRows = 0
+  ): Promise<void> => {
+    if (!onProgress) return;
+
+    const boundedProgress = Math.max(lastReportedProgress, Math.min(100, Math.floor(progress)));
+    const phaseChanged = phase !== lastReportedPhase;
+    if (
+      !phaseChanged &&
+      boundedProgress - lastReportedProgress < 5 &&
+      boundedProgress < 100
+    ) {
+      return;
+    }
+
+    if (phaseChanged) phaseStartedAt = Date.now();
+    lastReportedProgress = boundedProgress;
+    lastReportedPhase = phase;
+    await onProgress({
+      phase,
+      progress: boundedProgress,
+      processedRows,
+      totalRows,
+      elapsedMs: Date.now() - startedAt,
+      phaseElapsedMs: Date.now() - phaseStartedAt,
+    });
+  };
+
+  await reportProgress('loading_calls', 0);
   await ensureAtcTables();
   autoBackfillTramoNeeded = false;
 
@@ -432,8 +480,10 @@ export async function rebuildMatAtcLlamadas360(): Promise<{
   const calls: any[] = callsRes || [];
   if (calls.length === 0) {
     await pool.query(`TRUNCATE TABLE mat_atc_llamadas_360`);
+    await reportProgress('completed', 100);
     return { totalProcessed: 0, matchedInWindow: 0, matchedOutWindow: 0, unmatched: 0 };
   }
+  await reportProgress('loading_calls', 5, calls.length, calls.length);
 
   let minCallDate = '9999-12-31';
   let maxCallDate = '0000-01-01';
@@ -471,6 +521,7 @@ export async function rebuildMatAtcLlamadas360(): Promise<{
       : `WHERE ${allowedVtFilter}`;
   const orderParams = minCallDate <= maxCallDate ? [minCallDate, maxCallDate] : [];
 
+  await reportProgress('loading_orders', 5, 0, calls.length);
   const [ordersRes]: any = await pool.query(
     `
     SELECT
@@ -502,6 +553,7 @@ export async function rebuildMatAtcLlamadas360(): Promise<{
   );
 
   const orders: any[] = ordersRes || [];
+  await reportProgress('matching', 10, 0, calls.length);
   const byDni = new Map<string, any[]>();
   const byPhone = new Map<string, any[]>();
   const byTicketNum = new Map<string, any>();
@@ -579,7 +631,9 @@ export async function rebuildMatAtcLlamadas360(): Promise<{
   }[] = [];
   const matchedOrderIdsSet = new Set<number>();
 
-  for (const c of calls) {
+  const matchingProgressStep = Math.max(1000, Math.ceil(calls.length / 20));
+  for (let callIndex = 0; callIndex < calls.length; callIndex++) {
+    const c = calls[callIndex];
     const callDay = parseEpochDay(c.fecha_str);
     let chosenOrd: any = null;
     let tipoMatch = 'SIN_ORDEN';
@@ -636,6 +690,10 @@ export async function rebuildMatAtcLlamadas360(): Promise<{
     }
 
     matchedCalls.push({ call: c, chosenOrd, tipoMatch, diffDays });
+    const processed = callIndex + 1;
+    if (processed % matchingProgressStep === 0 || processed === calls.length) {
+      await reportProgress('matching', 10 + (processed / calls.length) * 50, processed, calls.length);
+    }
   }
 
   // Enriquecimiento indexado de Tramo y FVisita desde vw_winordetraba solo para OTs cruzadas
@@ -673,9 +731,9 @@ export async function rebuildMatAtcLlamadas360(): Promise<{
       }
 
       if (wSelects.length > 1) {
-        const ID_CHUNK = 500;
-        for (let k = 0; k < matchedOrderIds.length; k += ID_CHUNK) {
-          const idSlice = matchedOrderIds.slice(k, k + ID_CHUNK);
+        const ID_CHUNK = 1000;
+        let scheduleRowsLoaded = 0;
+        for (const idSlice of chunked(matchedOrderIds, ID_CHUNK)) {
           const ph = idSlice.map(() => '?').join(',');
           const [wRows]: any = await pool.query(
             `SELECT ${wSelects.join(', ')} FROM vw_winordetraba w WHERE w.OrdenId IN (${ph})`,
@@ -687,6 +745,13 @@ export async function rebuildMatAtcLlamadas360(): Promise<{
               winScheduleMap.set(oid, wr);
             }
           }
+          scheduleRowsLoaded += idSlice.length;
+          await reportProgress(
+            'loading_schedule',
+            60 + (scheduleRowsLoaded / matchedOrderIds.length) * 15,
+            scheduleRowsLoaded,
+            matchedOrderIds.length
+          );
         }
       }
     } catch (err: any) {
@@ -713,10 +778,11 @@ export async function rebuildMatAtcLlamadas360(): Promise<{
   };
 
   const rowPlaceholder = `(${new Array(36).fill('?').join(', ')})`;
-  const BATCH = 350;
+  const BATCH = 1000;
 
-  for (let i = 0; i < matchedCalls.length; i += BATCH) {
-    const slice = matchedCalls.slice(i, i + BATCH);
+  await reportProgress('writing', 75, 0, matchedCalls.length);
+  let writtenRows = 0;
+  for (const slice of chunked(matchedCalls, BATCH)) {
     const placeholders: string[] = [];
     const values: any[] = [];
 
@@ -838,9 +904,17 @@ export async function rebuildMatAtcLlamadas360(): Promise<{
       `,
       values
     );
+    writtenRows += slice.length;
+    await reportProgress(
+      'writing',
+      75 + (writtenRows / matchedCalls.length) * 24,
+      writtenRows,
+      matchedCalls.length
+    );
   }
 
   cacheFlushAll();
+  await reportProgress('completed', 100, matchedCalls.length, matchedCalls.length);
   return {
     totalProcessed: calls.length,
     matchedInWindow,
