@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Search,
   Layers,
@@ -7,6 +7,8 @@ import {
   Clock,
   AlertTriangle,
   Filter,
+  RotateCcw,
+  Check,
 } from 'lucide-react';
 import {
   CrewItem,
@@ -16,7 +18,7 @@ import {
   EstadoSummaryItem,
 } from '../types/tecnicos.types';
 
-// === SEGMENTO: TIPOS Y CONSTANTES DE PRESENTACIÓN COMPACTA ===
+// === SEGMENTO: TIPOS Y CONSTANTES COMPACTAS DE CUADRILLAS ===
 interface CuadrillasBoardProps {
   crews: CrewItem[];
   allStates: EstadoSummaryItem[];
@@ -32,21 +34,23 @@ interface CuadrillasBoardProps {
   onSelectCrew: (crew: CrewItem) => void;
 }
 
+type ColumnPopoverKey = 'cuadrilla' | 'partner' | 'estado' | 'total' | null;
+
 const STATE_BADGE: Record<CrewOperationalState, { label: string; cls: string }> = {
-  SIN_MOVIMIENTO: { label: 'SIN MOV.', cls: 'bg-rose-100 text-rose-800 border-rose-200' },
-  PARADA: { label: 'PARADA', cls: 'bg-amber-100 text-amber-800 border-amber-200' },
-  EN_EJECUCION: { label: 'EN RUTA', cls: 'bg-sky-100 text-sky-800 border-sky-200' },
-  COMPLETADA: { label: 'COMPLETA', cls: 'bg-emerald-100 text-emerald-800 border-emerald-200' },
-  SOLO_QUIEBRES: { label: 'QUIEBRES', cls: 'bg-slate-100 text-slate-600 border-slate-200' },
-  SIN_ASIGNAR: { label: 'SIN TÉC.', cls: 'bg-violet-100 text-violet-800 border-violet-200' },
+  SIN_MOVIMIENTO: { label: 'Sin mov.', cls: 'bg-rose-100 text-rose-800 border-rose-200' },
+  PARADA: { label: 'Parada', cls: 'bg-amber-100 text-amber-800 border-amber-200' },
+  EN_EJECUCION: { label: 'En ruta', cls: 'bg-sky-100 text-sky-800 border-sky-200' },
+  COMPLETADA: { label: 'Completa', cls: 'bg-emerald-100 text-emerald-800 border-emerald-200' },
+  SOLO_QUIEBRES: { label: 'Quiebres', cls: 'bg-slate-100 text-slate-600 border-slate-200' },
+  SIN_ASIGNAR: { label: 'Sin téc.', cls: 'bg-violet-100 text-violet-800 border-violet-200' },
 };
 
 const COL_TEXT_COLOR: Record<EstadoCategory, string> = {
-  FIN: 'text-emerald-700 font-semibold',
-  CURSO: 'text-sky-700 font-medium',
-  PEND: 'text-indigo-700 font-medium',
-  REGESTION: 'text-amber-700 font-medium',
-  CANCEL: 'text-rose-600 font-medium',
+  FIN: 'text-emerald-700 font-medium',
+  CURSO: 'text-sky-700 font-normal',
+  PEND: 'text-indigo-700 font-normal',
+  REGESTION: 'text-amber-700 font-normal',
+  CANCEL: 'text-rose-600 font-normal',
 };
 
 function shortHeaderLabel(raw: string): string {
@@ -58,10 +62,11 @@ function shortHeaderLabel(raw: string): string {
   if (up.includes('PEND')) return 'Pend.';
   if (up.includes('REGEST')) return 'Regest.';
   if (up.includes('CANCEL')) return 'Canc.';
+  if (up.includes('ANUL')) return 'Anul.';
   return raw.length > 10 ? `${raw.slice(0, 9)}.` : raw;
 }
 
-// === SEGMENTO: TABLERO DE PRODUCTIVIDAD CON FILTROS POR COLUMNA Y ALERTA >2 CANCELADAS ===
+// === SEGMENTO: TABLERO DE PRODUCTIVIDAD CON POPOVERS POR COLUMNA Y ALERTA >2 CANCELADAS ===
 export function CuadrillasBoard({
   crews,
   allStates,
@@ -76,38 +81,92 @@ export function CuadrillasBoard({
   onChangeLayoutMode,
   onSelectCrew,
 }: CuadrillasBoardProps) {
-  const [colPartner, setColPartner] = useState<string>('TODOS');
-  const [colCondicion, setColCondicion] = useState<string>('TODOS');
-  const [colMinTotal, setColMinTotal] = useState<string>('');
+  const [openPopover, setOpenPopover] = useState<ColumnPopoverKey>(null);
+  const [selectedPartners, setSelectedPartners] = useState<string[]>([]);
+  const [selectedEstadosOperativos, setSelectedEstadosOperativos] = useState<CrewOperationalState[]>([]);
+  const [minTotal, setMinTotal] = useState<string>('');
   const [onlyCancelAlert, setOnlyCancelAlert] = useState<boolean>(false);
+  const [partnerSearch, setPartnerSearch] = useState<string>('');
+
+  const tableRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (tableRef.current && !tableRef.current.contains(e.target as Node)) {
+        setOpenPopover(null);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, []);
 
   const fmt = (n?: number) => Number(n || 0).toLocaleString('es-PE');
   const pct = (n?: number | null) =>
     n === null || n === undefined ? '-' : `${n.toFixed(1).replace('.', ',')}%`;
 
   const partnerOptions = useMemo(() => {
-    const s = new Set<string>();
+    const set = new Set<string>();
     for (const c of crews) {
-      if (c.partner) s.add(c.partner);
+      if (c.partner) set.add(c.partner);
     }
-    return Array.from(s).sort();
+    return Array.from(set).sort();
   }, [crews]);
 
+  const filteredPartnerOptions = useMemo(() => {
+    const q = partnerSearch.trim().toLowerCase();
+    if (!q) return partnerOptions;
+    return partnerOptions.filter((p) => p.toLowerCase().includes(q));
+  }, [partnerOptions, partnerSearch]);
+
   const visibleCrews = useMemo(() => {
-    const minTot = Number(colMinTotal || 0);
+    const minVal = Number(minTotal || 0);
     return crews.filter((c) => {
-      if (colPartner !== 'TODOS' && c.partner !== colPartner) return false;
-      if (colCondicion !== 'TODOS' && c.estado_operativo !== colCondicion) return false;
-      if (minTot > 0 && c.total < minTot) return false;
+      if (selectedPartners.length > 0 && !selectedPartners.includes(c.partner)) return false;
+      if (
+        selectedEstadosOperativos.length > 0 &&
+        !selectedEstadosOperativos.includes(c.estado_operativo)
+      ) {
+        return false;
+      }
+      if (minVal > 0 && c.total < minVal) return false;
       if (onlyCancelAlert && c.canceladas <= 2) return false;
       return true;
     });
-  }, [crews, colPartner, colCondicion, colMinTotal, onlyCancelAlert]);
+  }, [crews, selectedPartners, selectedEstadosOperativos, minTotal, onlyCancelAlert]);
 
   const cancelAlertCount = useMemo(
     () => crews.filter((c) => c.canceladas > 2).length,
     [crews]
   );
+
+  const hasColumnFilters =
+    Boolean(localSearch.trim()) ||
+    selectedPartners.length > 0 ||
+    selectedEstadosOperativos.length > 0 ||
+    Number(minTotal || 0) > 0 ||
+    onlyCancelAlert;
+
+  const clearColumnFilters = () => {
+    onChangeLocalSearch('');
+    setSelectedPartners([]);
+    setSelectedEstadosOperativos([]);
+    setMinTotal('');
+    setOnlyCancelAlert(false);
+    setPartnerSearch('');
+    setOpenPopover(null);
+  };
+
+  const togglePartner = (p: string) => {
+    setSelectedPartners((prev) =>
+      prev.includes(p) ? prev.filter((x) => x !== p) : [...prev, p]
+    );
+  };
+
+  const toggleEstadoOp = (st: CrewOperationalState) => {
+    setSelectedEstadosOperativos((prev) =>
+      prev.includes(st) ? prev.filter((x) => x !== st) : [...prev, st]
+    );
+  };
 
   const totalsByState: Record<string, number> = {};
   let grandTotal = 0;
@@ -135,18 +194,19 @@ export function CuadrillasBoard({
     ];
     const lines = [headers.join(';')];
     for (const c of visibleCrews) {
-      const row = [
-        `"${c.cuadrilla.replace(/"/g, '""')}"`,
-        `"${c.partner}"`,
-        `"${c.zona}"`,
-        STATE_BADGE[c.estado_operativo].label,
-        c.canceladas > 2 ? 'SI' : 'NO',
-        c.total,
-        ...allStates.map((s) => Number(c.estados?.[s.estado] || 0)),
-        c.efectividad_pct,
-        c.avance_pct,
-      ];
-      lines.push(row.join(';'));
+      lines.push(
+        [
+          `"${c.cuadrilla.replace(/"/g, '""')}"`,
+          `"${c.partner}"`,
+          `"${c.zona}"`,
+          STATE_BADGE[c.estado_operativo].label,
+          c.canceladas > 2 ? 'SI' : 'NO',
+          c.total,
+          ...allStates.map((s) => Number(c.estados?.[s.estado] || 0)),
+          c.efectividad_pct,
+          c.avance_pct,
+        ].join(';')
+      );
     }
     const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -158,31 +218,46 @@ export function CuadrillasBoard({
   };
 
   return (
-    <div className="bg-white border border-slate-100 rounded-2xl p-5 shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] space-y-4">
-      {/* === SEGMENTO: CABECERA COMPACTA Y CONTROLES === */}
+    <div
+      ref={tableRef}
+      className="bg-white border border-slate-100 rounded-2xl p-5 shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] space-y-4"
+    >
+      {/* === SEGMENTO: BARRA SUPERIOR DE FILTROS Y ACCIONES === */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3.5 text-xs">
-        <div className="flex items-center gap-2.5">
-          <h3 className="text-sm font-bold text-slate-900">
-            Productividad Técnicos ({fmt(visibleCrews.length)})
-          </h3>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="px-2.5 py-1 rounded-full bg-[#FFF0E5] text-[#FF5500] font-semibold text-[11px]">
+            {fmt(visibleCrews.length)} cuadrillas
+          </span>
+          <h3 className="text-sm font-bold text-slate-900">Productividad Técnicos</h3>
+
           {cancelAlertCount > 0 && (
             <button
               type="button"
               onClick={() => setOnlyCancelAlert((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10.5px] font-semibold border transition cursor-pointer ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10.5px] font-medium border transition cursor-pointer ${
                 onlyCancelAlert
                   ? 'bg-rose-600 text-white border-rose-600'
                   : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
               }`}
             >
               <AlertTriangle size={11} />
-              <span>&gt;2 Canceladas: {cancelAlertCount}</span>
+              <span>&gt;2 canceladas: {cancelAlertCount}</span>
+            </button>
+          )}
+
+          {hasColumnFilters && (
+            <button
+              type="button"
+              onClick={clearColumnFilters}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10.5px] font-medium cursor-pointer"
+            >
+              <RotateCcw size={11} /> Limpiar filtros
             </button>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 w-48">
+          <div className="flex items-center bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 w-48 focus-within:border-[#FF5500]">
             <Search size={13} className="text-slate-400 mr-1.5 shrink-0" />
             <input
               type="text"
@@ -196,7 +271,7 @@ export function CuadrillasBoard({
           <select
             value={zonaFilter}
             onChange={(e) => onChangeZona(e.target.value)}
-            className="bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:outline-none focus:border-[#FF5500]"
+            className="bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs text-slate-700 focus:outline-none focus:border-[#FF5500]"
           >
             <option value="TODAS">Todos sectores</option>
             {zonesList.map((z) => (
@@ -207,7 +282,7 @@ export function CuadrillasBoard({
           <button
             type="button"
             onClick={handleExportCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[11px] cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-medium text-[11px] cursor-pointer"
           >
             <Download size={12} /> CSV
           </button>
@@ -216,7 +291,7 @@ export function CuadrillasBoard({
             <button
               type="button"
               onClick={() => onChangeLayoutMode('TABLE')}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
                 layoutMode === 'TABLE' ? 'bg-white text-[#FF5500] shadow-2xs' : 'text-slate-600'
               }`}
             >
@@ -225,7 +300,7 @@ export function CuadrillasBoard({
             <button
               type="button"
               onClick={() => onChangeLayoutMode('CARDS')}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
                 layoutMode === 'CARDS' ? 'bg-white text-[#FF5500] shadow-2xs' : 'text-slate-600'
               }`}
             >
@@ -235,21 +310,21 @@ export function CuadrillasBoard({
         </div>
       </div>
 
-      {/* === SEGMENTO: FILTROS RÁPIDOS DE ESTADO OPERATIVO === */}
+      {/* === SEGMENTO: FILTROS RÁPIDOS DE ACTIVIDAD === */}
       <div className="flex flex-wrap items-center gap-1.5 text-xs">
         {[
           { id: 'TODAS' as CrewQuickFilter, label: 'Todos' },
-          { id: 'EN_EJECUCION' as CrewQuickFilter, label: 'En Ruta' },
-          { id: 'SIN_MOVIMIENTO' as CrewQuickFilter, label: 'Sin Mov.' },
+          { id: 'EN_EJECUCION' as CrewQuickFilter, label: 'En ruta' },
+          { id: 'SIN_MOVIMIENTO' as CrewQuickFilter, label: 'Sin mov.' },
           { id: 'PARADA' as CrewQuickFilter, label: 'Parados' },
           { id: 'COMPLETADA' as CrewQuickFilter, label: 'Completos' },
-          { id: 'SIN_ASIGNAR' as CrewQuickFilter, label: 'Sin Téc.' },
+          { id: 'SIN_ASIGNAR' as CrewQuickFilter, label: 'Sin téc.' },
         ].map((tab) => (
           <button
             key={tab.id}
             type="button"
             onClick={() => onChangeQuickFilter(tab.id)}
-            className={`px-2.5 py-1 rounded-xl font-semibold text-[11px] transition cursor-pointer ${
+            className={`px-2.5 py-1 rounded-xl text-[11px] font-medium transition cursor-pointer ${
               quickFilter === tab.id
                 ? 'bg-[#FF5500] text-white'
                 : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
@@ -260,95 +335,273 @@ export function CuadrillasBoard({
         ))}
       </div>
 
-      {/* === SEGMENTO: TABLA CON FILTROS POR COLUMNA Y ALERTA >2 CANCELADAS === */}
+      {/* === SEGMENTO: TABLA CON FILTROS TIPO POPOVER EN CABECERA === */}
       {layoutMode === 'TABLE' ? (
         <div className="overflow-x-auto max-h-[560px] border border-slate-100 rounded-xl">
           <table className="w-full text-xs min-w-[1060px]">
-            <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-[10px] font-semibold uppercase text-slate-500">
+            <thead className="sticky top-0 z-20 bg-slate-50 border-b border-slate-200 text-[10.5px] font-semibold uppercase text-slate-500">
               <tr>
-                <th className="py-2 px-3 text-left">Cuadrilla</th>
-                <th className="py-2 px-2.5 text-left">Partner / Sector</th>
-                <th className="py-2 px-2 text-center">Estado</th>
-                <th className="py-2 px-2.5 text-right bg-slate-100/70 text-slate-800">Total</th>
-                {allStates.map((st) => (
-                  <th
-                    key={st.estado}
-                    title={st.estado}
-                    className="py-2 px-2 text-right whitespace-nowrap"
+                {/* Columna Cuadrilla */}
+                <th className="py-2.5 px-3 text-left relative">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setOpenPopover(openPopover === 'cuadrilla' ? null : 'cuadrilla')
+                    }
+                    className={`inline-flex items-center gap-1 uppercase cursor-pointer ${
+                      localSearch.trim() ? 'text-[#FF5500]' : 'text-slate-600 hover:text-slate-900'
+                    }`}
                   >
-                    {shortHeaderLabel(st.estado)}
-                  </th>
-                ))}
-                <th className="py-2 px-2.5 text-right">% Prod.</th>
-                <th className="py-2 px-2.5 text-right">Horarios</th>
-              </tr>
+                    <span>Cuadrilla</span>
+                    <Filter size={11} className={localSearch.trim() ? 'text-[#FF5500]' : 'text-slate-400'} />
+                  </button>
 
-              {/* FILA DE FILTROS POR COLUMNA */}
-              <tr className="bg-slate-100/80 border-b border-slate-200 text-[10px] normal-case">
-                <th className="py-1.5 px-3 text-left font-normal text-slate-400">
-                  <span className="inline-flex items-center gap-1">
-                    <Filter size={10} /> Clic fila = detalle
-                  </span>
-                </th>
-                <th className="py-1.5 px-2 text-left font-normal">
-                  <select
-                    value={colPartner}
-                    onChange={(e) => setColPartner(e.target.value)}
-                    className="w-full bg-white border border-slate-200 rounded-lg px-1.5 py-1 text-[10.5px] text-slate-700 focus:outline-none"
-                  >
-                    <option value="TODOS">Partner: Todos</option>
-                    {partnerOptions.map((p) => (
-                      <option key={p} value={p}>{p}</option>
-                    ))}
-                  </select>
-                </th>
-                <th className="py-1.5 px-2 text-center font-normal">
-                  <select
-                    value={colCondicion}
-                    onChange={(e) => setColCondicion(e.target.value)}
-                    className="bg-white border border-slate-200 rounded-lg px-1.5 py-1 text-[10.5px] text-slate-700 focus:outline-none"
-                  >
-                    <option value="TODOS">Todos</option>
-                    {Object.entries(STATE_BADGE).map(([k, v]) => (
-                      <option key={k} value={k}>{v.label}</option>
-                    ))}
-                  </select>
-                </th>
-                <th className="py-1.5 px-2 text-right font-normal">
-                  <input
-                    type="number"
-                    min={0}
-                    placeholder="Mín."
-                    value={colMinTotal}
-                    onChange={(e) => setColMinTotal(e.target.value)}
-                    className="w-14 bg-white border border-slate-200 rounded-lg px-1.5 py-1 text-[10.5px] text-right text-slate-700 focus:outline-none"
-                  />
-                </th>
-                {allStates.map((st) => {
-                  const isCancelCol = st.category === 'CANCEL';
-                  return (
-                    <th key={st.estado} className="py-1.5 px-1.5 text-right font-normal">
-                      {isCancelCol ? (
+                  {openPopover === 'cuadrilla' && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="absolute left-2 top-full mt-1 w-64 bg-white border border-slate-200 rounded-2xl shadow-xl p-3 z-40 normal-case font-normal text-slate-700 space-y-2"
+                    >
+                      <input
+                        type="text"
+                        autoFocus
+                        placeholder="Filtrar nombre de cuadrilla..."
+                        value={localSearch}
+                        onChange={(e) => onChangeLocalSearch(e.target.value)}
+                        className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#FF5500]"
+                      />
+                      <div className="flex justify-between text-[11px]">
                         <button
                           type="button"
-                          onClick={() => setOnlyCancelAlert((v) => !v)}
-                          title="Filtrar técnicos con más de 2 canceladas"
-                          className={`px-1.5 py-0.5 rounded-md text-[10px] border cursor-pointer ${
-                            onlyCancelAlert
-                              ? 'bg-rose-600 text-white border-rose-600'
-                              : 'bg-white text-rose-700 border-rose-200 hover:bg-rose-50'
-                          }`}
+                          onClick={() => onChangeLocalSearch('')}
+                          className="text-slate-400 hover:text-slate-700 cursor-pointer"
                         >
-                          &gt;2
+                          Limpiar
                         </button>
-                      ) : (
-                        <span className="text-slate-300">-</span>
-                      )}
+                        <button
+                          type="button"
+                          onClick={() => setOpenPopover(null)}
+                          className="text-[#FF5500] font-medium cursor-pointer"
+                        >
+                          Listo
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </th>
+
+                {/* Columna Partner / Sector */}
+                <th className="py-2.5 px-2.5 text-left relative">
+                  <button
+                    type="button"
+                    onClick={() => setOpenPopover(openPopover === 'partner' ? null : 'partner')}
+                    className={`inline-flex items-center gap-1 uppercase cursor-pointer ${
+                      selectedPartners.length > 0
+                        ? 'text-[#FF5500]'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <span>Partner / Sector</span>
+                    <Filter
+                      size={11}
+                      className={selectedPartners.length > 0 ? 'text-[#FF5500]' : 'text-slate-400'}
+                    />
+                  </button>
+
+                  {openPopover === 'partner' && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="absolute left-2 top-full mt-1 w-64 bg-white border border-slate-200 rounded-2xl shadow-xl p-3 z-40 normal-case font-normal text-slate-700 space-y-2"
+                    >
+                      <input
+                        type="text"
+                        placeholder="Buscar partner..."
+                        value={partnerSearch}
+                        onChange={(e) => setPartnerSearch(e.target.value)}
+                        className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#FF5500]"
+                      />
+                      <div className="max-h-44 overflow-y-auto space-y-1">
+                        {filteredPartnerOptions.map((p) => {
+                          const checked = selectedPartners.includes(p);
+                          return (
+                            <button
+                              key={p}
+                              type="button"
+                              onClick={() => togglePartner(p)}
+                              className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-left cursor-pointer ${
+                                checked ? 'bg-[#FFF0E5] text-[#FF5500] font-medium' : 'hover:bg-slate-50'
+                              }`}
+                            >
+                              <span className="truncate">{p}</span>
+                              {checked && <Check size={13} />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="flex justify-between pt-1 border-t border-slate-100 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedPartners([])}
+                          className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                        >
+                          Limpiar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setOpenPopover(null)}
+                          className="text-[#FF5500] font-medium cursor-pointer"
+                        >
+                          Listo
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </th>
+
+                {/* Columna Estado Operativo */}
+                <th className="py-2.5 px-2 text-center relative">
+                  <button
+                    type="button"
+                    onClick={() => setOpenPopover(openPopover === 'estado' ? null : 'estado')}
+                    className={`inline-flex items-center gap-1 uppercase cursor-pointer ${
+                      selectedEstadosOperativos.length > 0
+                        ? 'text-[#FF5500]'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <span>Estado</span>
+                    <Filter
+                      size={11}
+                      className={
+                        selectedEstadosOperativos.length > 0 ? 'text-[#FF5500]' : 'text-slate-400'
+                      }
+                    />
+                  </button>
+
+                  {openPopover === 'estado' && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="absolute right-0 top-full mt-1 w-48 bg-white border border-slate-200 rounded-2xl shadow-xl p-2 z-40 normal-case font-normal text-slate-700 space-y-1"
+                    >
+                      {(Object.keys(STATE_BADGE) as CrewOperationalState[]).map((stKey) => {
+                        const checked = selectedEstadosOperativos.includes(stKey);
+                        return (
+                          <button
+                            key={stKey}
+                            type="button"
+                            onClick={() => toggleEstadoOp(stKey)}
+                            className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-left cursor-pointer ${
+                              checked ? 'bg-[#FFF0E5] text-[#FF5500] font-medium' : 'hover:bg-slate-50'
+                            }`}
+                          >
+                            <span>{STATE_BADGE[stKey].label}</span>
+                            {checked && <Check size={13} />}
+                          </button>
+                        );
+                      })}
+                      <div className="flex justify-between pt-1 border-t border-slate-100 px-1 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedEstadosOperativos([])}
+                          className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                        >
+                          Limpiar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setOpenPopover(null)}
+                          className="text-[#FF5500] font-medium cursor-pointer"
+                        >
+                          Listo
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </th>
+
+                {/* Columna Total */}
+                <th className="py-2.5 px-2.5 text-right bg-slate-100/70 text-slate-800 relative">
+                  <button
+                    type="button"
+                    onClick={() => setOpenPopover(openPopover === 'total' ? null : 'total')}
+                    className={`inline-flex items-center justify-end gap-1 uppercase cursor-pointer ${
+                      Number(minTotal || 0) > 0 ? 'text-[#FF5500]' : 'text-slate-700'
+                    }`}
+                  >
+                    <span>Total</span>
+                    <Filter
+                      size={11}
+                      className={Number(minTotal || 0) > 0 ? 'text-[#FF5500]' : 'text-slate-400'}
+                    />
+                  </button>
+
+                  {openPopover === 'total' && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="absolute right-0 top-full mt-1 w-48 bg-white border border-slate-200 rounded-2xl shadow-xl p-3 z-40 normal-case font-normal text-slate-700 space-y-2"
+                    >
+                      <label className="block text-[11px] text-slate-500">Mínimo de órdenes</label>
+                      <input
+                        type="number"
+                        min={0}
+                        placeholder="Ej. 3"
+                        value={minTotal}
+                        onChange={(e) => setMinTotal(e.target.value)}
+                        className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#FF5500]"
+                      />
+                      <div className="flex justify-between text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setMinTotal('')}
+                          className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                        >
+                          Limpiar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setOpenPopover(null)}
+                          className="text-[#FF5500] font-medium cursor-pointer"
+                        >
+                          Listo
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </th>
+
+                {allStates.map((st) => {
+                  const isCancelCol = st.estado.toUpperCase().includes('CANCEL');
+                  return (
+                    <th
+                      key={st.estado}
+                      title={st.estado}
+                      className="py-2.5 px-2 text-right whitespace-nowrap"
+                    >
+                      <div className="inline-flex items-center justify-end gap-1">
+                        <span>{shortHeaderLabel(st.estado)}</span>
+                        {isCancelCol && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOnlyCancelAlert((v) => !v);
+                            }}
+                            title="Filtrar cuadrillas con más de 2 canceladas"
+                            className={`px-1.5 py-0.5 rounded-md text-[9.5px] border cursor-pointer ${
+                              onlyCancelAlert
+                                ? 'bg-rose-600 text-white border-rose-600'
+                                : 'bg-white text-rose-700 border-rose-200 hover:bg-rose-50'
+                            }`}
+                          >
+                            &gt;2
+                          </button>
+                        )}
+                      </div>
                     </th>
                   );
                 })}
-                <th className="py-1.5 px-2 text-right font-normal text-slate-400">-</th>
-                <th className="py-1.5 px-2 text-right font-normal text-slate-400">Ini / Últ</th>
+
+                <th className="py-2.5 px-2.5 text-right whitespace-nowrap">% Prod.</th>
+                <th className="py-2.5 px-2.5 text-right whitespace-nowrap">Horarios</th>
               </tr>
             </thead>
 
@@ -370,14 +623,14 @@ export function CuadrillasBoard({
                     }`}
                   >
                     <td
-                      className="py-2.5 px-3 font-normal text-slate-800 max-w-[240px] truncate"
+                      className="py-2.5 px-3 font-normal text-slate-800 max-w-[250px] truncate"
                       title={c.cuadrilla}
                     >
                       <div className="flex items-center gap-1.5">
                         {hasCancelAlert && (
                           <span
                             title={`Alerta: ${c.canceladas} canceladas`}
-                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[9.5px] font-semibold shrink-0"
+                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[9.5px] font-medium shrink-0"
                           >
                             <AlertTriangle size={10} /> {c.canceladas} canc.
                           </span>
@@ -385,21 +638,30 @@ export function CuadrillasBoard({
                         <span className="truncate">{c.cuadrilla}</span>
                       </div>
                     </td>
+
                     <td className="py-2.5 px-2.5 font-normal">
                       <div className="text-slate-800">{c.partner}</div>
-                      <div className="text-[10px] text-slate-400 truncate max-w-[170px]">{c.zona}</div>
+                      <div className="text-[10px] text-slate-400 truncate max-w-[170px]">
+                        {c.zona}
+                      </div>
                     </td>
+
                     <td className="py-2.5 px-2 text-center whitespace-nowrap">
-                      <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-semibold border ${st.cls}`}>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[9.5px] font-medium border ${st.cls}`}
+                      >
                         {st.label}
                       </span>
                     </td>
+
                     <td className="py-2.5 px-2.5 text-right font-semibold text-slate-900 bg-slate-50/60">
                       {fmt(c.total)}
                     </td>
+
                     {allStates.map((col) => {
                       const val = Number(c.estados?.[col.estado] || 0);
-                      const alertCell = col.category === 'CANCEL' && val > 2;
+                      const isCancelCol = col.estado.toUpperCase().includes('CANCEL');
+                      const alertCell = isCancelCol && val > 2;
                       return (
                         <td
                           key={col.estado}
@@ -415,10 +677,14 @@ export function CuadrillasBoard({
                         </td>
                       );
                     })}
+
                     <td className="py-2.5 px-2.5 text-right whitespace-nowrap">
                       <span className="font-semibold text-[#FF5500]">{pct(c.efectividad_pct)}</span>
-                      <span className="text-[10px] text-slate-400 block">Av. {pct(c.avance_pct)}</span>
+                      <span className="text-[10px] text-slate-400 block">
+                        Av. {pct(c.avance_pct)}
+                      </span>
                     </td>
+
                     <td className="py-2.5 px-2.5 text-right text-[10.5px] text-slate-600 whitespace-nowrap">
                       {c.primer_inicio_hm || '--:--'} / {c.ultima_actividad_hm || '--:--'}
                     </td>
@@ -428,7 +694,7 @@ export function CuadrillasBoard({
             </tbody>
 
             {visibleCrews.length > 0 && (
-              <tfoot className="sticky bottom-0 bg-slate-900 text-white font-semibold text-xs tabular-nums">
+              <tfoot className="sticky bottom-0 bg-slate-900 text-white font-medium text-xs tabular-nums">
                 <tr>
                   <td colSpan={3} className="py-2.5 px-3 text-left text-[10.5px]">
                     Total ({fmt(visibleCrews.length)})
@@ -466,37 +732,40 @@ export function CuadrillasBoard({
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-xs font-normal text-slate-900 truncate">{c.cuadrilla}</div>
+                    <div className="text-xs font-normal text-slate-900 truncate">
+                      {c.cuadrilla}
+                    </div>
                     <div className="text-[10.5px] text-slate-500 truncate">
                       {c.partner} • {c.zona}
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     {hasCancelAlert && (
-                      <span className="px-2 py-0.5 rounded-full text-[9.5px] font-semibold bg-rose-600 text-white">
+                      <span className="px-2 py-0.5 rounded-full text-[9.5px] font-medium bg-rose-600 text-white">
                         &gt;2 Canc. ({c.canceladas})
                       </span>
                     )}
-                    <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-semibold border ${st.cls}`}>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[9.5px] font-medium border ${st.cls}`}
+                    >
                       {st.label}
                     </span>
                   </div>
                 </div>
 
                 <div className="flex flex-wrap gap-1.5 text-[10.5px] tabular-nums">
-                  <span className="px-2 py-0.5 rounded-lg bg-slate-900 text-white font-semibold">
+                  <span className="px-2 py-0.5 rounded-lg bg-slate-900 text-white font-medium">
                     Total: {c.total}
                   </span>
                   {allStates.map((s) => {
                     const cnt = Number(c.estados?.[s.estado] || 0);
                     if (cnt === 0) return null;
+                    const cellAlert = s.estado.toUpperCase().includes('CANCEL') && cnt > 2;
                     return (
                       <span
                         key={s.estado}
-                        className={`px-2 py-0.5 rounded-lg font-medium ${
-                          s.category === 'CANCEL' && cnt > 2
-                            ? 'bg-rose-200 text-rose-900'
-                            : 'bg-slate-100 text-slate-800'
+                        className={`px-2 py-0.5 rounded-lg font-normal ${
+                          cellAlert ? 'bg-rose-200 text-rose-900' : 'bg-slate-100 text-slate-800'
                         }`}
                       >
                         {shortHeaderLabel(s.estado)}: {cnt}
@@ -510,12 +779,19 @@ export function CuadrillasBoard({
                     Prod.: <strong className="text-[#FF5500]">{pct(c.efectividad_pct)}</strong>
                   </span>
                   <span className="text-slate-500 inline-flex items-center gap-1">
-                    <Clock size={11} /> {c.primer_inicio_hm || '--:--'} / {c.ultima_actividad_hm || '--:--'}
+                    <Clock size={11} /> {c.primer_inicio_hm || '--:--'} /{' '}
+                    {c.ultima_actividad_hm || '--:--'}
                   </span>
                 </div>
               </div>
             );
           })}
+        </div>
+      )}
+
+      {visibleCrews.length === 0 && (
+        <div className="py-8 text-center text-xs text-slate-400">
+          No hay cuadrillas que coincidan con los filtros aplicados.
         </div>
       )}
     </div>
