@@ -231,6 +231,21 @@ function parseHmToMinutes(raw: string): { minutes: number; hm: string } | null {
   };
 }
 
+function mapHourToHomologatedTramo(hour: number): {
+  label: string;
+  startMin: number;
+  endMin: number;
+  isFirstTramo: boolean;
+} {
+  if (hour < 12) {
+    return { label: '08:00 - 12:00', startMin: 480, endMin: 720, isFirstTramo: true };
+  }
+  if (hour < 16) {
+    return { label: '12:00 - 16:00', startMin: 720, endMin: 960, isFirstTramo: false };
+  }
+  return { label: '16:00 - 20:00', startMin: 960, endMin: 1200, isFirstTramo: false };
+}
+
 function parseTramoWindow(
   rawTramo: string,
   rawVisita: string,
@@ -246,24 +261,6 @@ function parseTramoWindow(
     return { label: null, startMin: null, endMin: null, isFirstTramo: false };
   }
 
-  const rangeMatch =
-    rawTramo.match(/(\d{1,2})(?::(\d{2}))?\s*(?:-|–|a|al|hasta)\s*(\d{1,2})(?::(\d{2}))?/i) ||
-    rawVisita.match(/(\d{1,2}):(\d{2})\s*(?:-|–|a|al)\s*(\d{1,2}):(\d{2})/i) ||
-    rawObs.match(/\b(\d{1,2}):(\d{2})\s*(?:-|–|a)\s*(\d{1,2}):(\d{2})\b/i);
-
-  if (rangeMatch) {
-    const h1 = Number(rangeMatch[1]);
-    const m1 = Number(rangeMatch[2] || '0');
-    const h2 = Number(rangeMatch[3]);
-    const m2 = Number(rangeMatch[4] || '0');
-    if (h1 >= 6 && h1 <= 22 && h2 > h1 && h2 <= 23) {
-      const label = `${String(h1).padStart(2, '0')}:${String(m1).padStart(2, '0')} - ${String(h2).padStart(2, '0')}:${String(m2).padStart(2, '0')}`;
-      const startMin = h1 * 60 + m1;
-      const endMin = h2 * 60 + m2;
-      return { label, startMin, endMin, isFirstTramo: startMin <= 630 };
-    }
-  }
-
   const upper = combined.toUpperCase();
   if (/TRAMO\s*1|1ER\s*TRAMO|PRIMER\s*TRAMO/.test(upper)) {
     return { label: '08:00 - 12:00', startMin: 480, endMin: 720, isFirstTramo: true };
@@ -274,25 +271,30 @@ function parseTramoWindow(
   if (/TRAMO\s*3|3ER\s*TRAMO|TERCER\s*TRAMO/.test(upper)) {
     return { label: '16:00 - 20:00', startMin: 960, endMin: 1200, isFirstTramo: false };
   }
+
+  const rangeMatch =
+    rawTramo.match(/(\d{1,2})(?::(\d{2}))?\s*(?:-|–|a|al|hasta)\s*(\d{1,2})(?::(\d{2}))?/i) ||
+    rawVisita.match(/(\d{1,2}):(\d{2})\s*(?:-|–|a|al)\s*(\d{1,2}):(\d{2})/i) ||
+    rawObs.match(/\b(\d{1,2}):(\d{2})\s*(?:-|–|a)\s*(\d{1,2}):(\d{2})\b/i);
+
+  if (rangeMatch) {
+    const h1 = Number(rangeMatch[1]);
+    if (h1 >= 6 && h1 <= 22) {
+      return mapHourToHomologatedTramo(h1);
+    }
+  }
+
   if (/\b(MAÑANA|MANANA|TURNO\s*MAÑANA|TURNO\s*AM)\b/.test(upper)) {
-    return { label: '08:00 - 13:00', startMin: 480, endMin: 780, isFirstTramo: true };
+    return { label: '08:00 - 12:00', startMin: 480, endMin: 720, isFirstTramo: true };
   }
   if (/\b(TARDE|TURNO\s*TARDE|TURNO\s*PM)\b/.test(upper)) {
-    return { label: '13:00 - 18:00', startMin: 780, endMin: 1080, isFirstTramo: false };
+    return { label: '12:00 - 16:00', startMin: 720, endMin: 960, isFirstTramo: false };
   }
 
   if (rawVisita) {
     const hm = parseHmToMinutes(rawVisita);
-    if (hm && hm.minutes >= 360 && hm.minutes <= 1260) {
-      const startH = Math.floor(hm.minutes / 60);
-      const endH = Math.min(22, startH + 3);
-      const label = `${String(startH).padStart(2, '0')}:00 - ${String(endH).padStart(2, '0')}:00`;
-      return {
-        label,
-        startMin: startH * 60,
-        endMin: endH * 60,
-        isFirstTramo: startH * 60 <= 630,
-      };
+    if (hm && hm.minutes >= 360 && hm.minutes <= 1320) {
+      return mapHourToHomologatedTramo(Math.floor(hm.minutes / 60));
     }
   }
 
