@@ -72,7 +72,13 @@ export function useOperacionTecnicos(params: {
 
       if (quickFilter === 'SIN_MOVIMIENTO' && c.estado_operativo !== 'SIN_MOVIMIENTO') return false;
       if (quickFilter === 'PARADA' && c.estado_operativo !== 'PARADA') return false;
-      if (quickFilter === 'EN_EJECUCION' && c.estado_operativo !== 'EN_EJECUCION') return false;
+      if (
+        quickFilter === 'EN_EJECUCION' &&
+        c.estado_operativo !== 'EN_EJECUCION' &&
+        Number(c.en_curso || 0) === 0
+      ) {
+        return false;
+      }
       if (quickFilter === 'COMPLETADA' && c.estado_operativo !== 'COMPLETADA') return false;
       if (quickFilter === 'SIN_ASIGNAR' && !c.is_unassigned) return false;
 
@@ -95,7 +101,7 @@ export function useOperacionTecnicos(params: {
     });
   }, [query.data, estadoFilter, localSectorSearch]);
 
-  // === SEGMENTO: REINICIO RÁPIDO DE FILTROS INTERNOS ===
+  // === SEGMENTO: REINICIO COMPLETO DE FILTROS ===
   const resetAllLocalFilters = () => {
     setQuickFilter('TODAS');
     setEstadoFilter('TODOS');

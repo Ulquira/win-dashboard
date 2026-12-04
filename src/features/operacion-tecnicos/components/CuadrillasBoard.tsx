@@ -118,15 +118,18 @@ export function CuadrillasBoard({
     return partnerOptions.filter((p) => p.toLowerCase().includes(q));
   }, [partnerOptions, partnerSearch]);
 
+  // === SEGMENTO: FILTRADO PRECISO POR COLUMNA Y COHERENTE CON "EN RUTA" ===
   const visibleCrews = useMemo(() => {
     const minVal = Number(minTotal || 0);
     return crews.filter((c) => {
       if (selectedPartners.length > 0 && !selectedPartners.includes(c.partner)) return false;
-      if (
-        selectedEstadosOperativos.length > 0 &&
-        !selectedEstadosOperativos.includes(c.estado_operativo)
-      ) {
-        return false;
+      if (selectedEstadosOperativos.length > 0) {
+        const matchesAny = selectedEstadosOperativos.some((st) =>
+          st === 'EN_EJECUCION'
+            ? c.estado_operativo === 'EN_EJECUCION' || Number(c.en_curso || 0) > 0
+            : c.estado_operativo === st
+        );
+        if (!matchesAny) return false;
       }
       if (minVal > 0 && c.total < minVal) return false;
       if (onlyCancelAlert && c.canceladas <= 2) return false;
@@ -139,15 +142,20 @@ export function CuadrillasBoard({
     [crews]
   );
 
+  // === SEGMENTO: LIMPIEZA DE FILTROS DE TABLA Y BARRA SUPERIOR ===
   const hasColumnFilters =
     Boolean(localSearch.trim()) ||
     selectedPartners.length > 0 ||
     selectedEstadosOperativos.length > 0 ||
     Number(minTotal || 0) > 0 ||
-    onlyCancelAlert;
+    onlyCancelAlert ||
+    quickFilter !== 'TODAS' ||
+    zonaFilter !== 'TODAS';
 
   const clearColumnFilters = () => {
     onChangeLocalSearch('');
+    onChangeQuickFilter('TODAS');
+    onChangeZona('TODAS');
     setSelectedPartners([]);
     setSelectedEstadosOperativos([]);
     setMinTotal('');
