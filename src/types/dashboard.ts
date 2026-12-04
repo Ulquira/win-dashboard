@@ -9,6 +9,34 @@ export type NavSection =
   | 'ATC Llamadas'
   | 'Accesos';
 
+export const CONFIGURABLE_VISTAS: NavSection[] = [
+  'Dashboard',
+  'Órdenes',
+  'Seguimiento',
+  'Eficiencia',
+  'Experiencia (CSAT)',
+  'ATC Llamadas',
+  'Accesos',
+];
+
+export const CONFIGURABLE_SUBVISTAS: { id: ViewMode; label: string }[] = [
+  { id: 'ejecutiva', label: 'Vista Ejecutiva' },
+  { id: 'operativa', label: 'Vista Operativa' },
+  { id: 'operaciones', label: 'Operaciones Campo' },
+  { id: 'tecnicos', label: 'Operación Técnicos' },
+  { id: 'impacto', label: 'Impacto WIN en Ruta (A/B)' },
+];
+
+export const FALLBACK_SERVICIOS: string[] = [
+  'INSTA - LIMA',
+  'INSTA - PROV',
+  'AVER - LIMA',
+  'AVER - PROV',
+  'POSTVENTA',
+  'GARANTIA',
+  'REITERADA',
+];
+
 export interface OperationsKpis {
   total_ordenes: number;
   finalizadas: number;
@@ -136,12 +164,13 @@ export interface CalculatedMetrics {
   prefOverReadPct: string;
   prefBarWidth: number;
 }
+
 export interface RolePermissions {
   rolCodigo: string;
   rolNombre: string;
-  vistas: string[];      // ["*"] o lista de NavSection
-  subvistas: string[];   // ["*"] o lista de ViewMode
-  servicios: string[];   // ["*"] o lista de los 5 servicios homologados
+  vistas: string[];
+  subvistas: string[];
+  servicios: string[];
 }
 
 export interface AuthUser {
