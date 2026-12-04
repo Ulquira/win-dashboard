@@ -5,7 +5,6 @@ import {
   ClipboardList,
   Download,
   Clock,
-  AlertTriangle,
   Filter,
   RotateCcw,
   Check,
@@ -35,6 +34,11 @@ interface CuadrillasBoardProps {
 }
 
 type ColumnPopoverKey = 'cuadrilla' | 'partner' | 'estado' | 'total' | null;
+
+interface PopoverCoords {
+  top: number;
+  left: number;
+}
 
 const STATE_BADGE: Record<CrewOperationalState, { label: string; cls: string }> = {
   SIN_MOVIMIENTO: { label: 'Sin mov.', cls: 'bg-rose-100 text-rose-800 border-rose-200' },
@@ -66,7 +70,7 @@ function shortHeaderLabel(raw: string): string {
   return raw.length > 10 ? `${raw.slice(0, 9)}.` : raw;
 }
 
-// === SEGMENTO: TABLERO DE PRODUCTIVIDAD CON POPOVERS POR COLUMNA Y ALERTA >2 CANCELADAS ===
+// === SEGMENTO: TABLERO DE PRODUCTIVIDAD SIN CORTES DE POPOVER ===
 export function CuadrillasBoard({
   crews,
   allStates,
@@ -82,23 +86,51 @@ export function CuadrillasBoard({
   onSelectCrew,
 }: CuadrillasBoardProps) {
   const [openPopover, setOpenPopover] = useState<ColumnPopoverKey>(null);
+  const [popoverCoords, setPopoverCoords] = useState<PopoverCoords | null>(null);
   const [selectedPartners, setSelectedPartners] = useState<string[]>([]);
   const [selectedEstadosOperativos, setSelectedEstadosOperativos] = useState<CrewOperationalState[]>([]);
   const [minTotal, setMinTotal] = useState<string>('');
-  const [onlyCancelAlert, setOnlyCancelAlert] = useState<boolean>(false);
   const [partnerSearch, setPartnerSearch] = useState<string>('');
 
-  const tableRef = useRef<HTMLDivElement | null>(null);
+  const boardRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
-      if (tableRef.current && !tableRef.current.contains(e.target as Node)) {
+      if (boardRef.current && !boardRef.current.contains(e.target as Node)) {
         setOpenPopover(null);
       }
     };
     document.addEventListener('mousedown', onDocClick);
     return () => document.removeEventListener('mousedown', onDocClick);
   }, []);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const closeOnScroll = () => setOpenPopover(null);
+    el.addEventListener('scroll', closeOnScroll, { passive: true });
+    return () => el.removeEventListener('scroll', closeOnScroll);
+  }, []);
+
+  const openColPopover = (key: Exclude<ColumnPopoverKey, null>, e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (openPopover === key) {
+      setOpenPopover(null);
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const popWidth = key === 'partner' || key === 'cuadrilla' ? 256 : 196;
+    const clampedLeft = Math.max(
+      12,
+      Math.min(rect.left, window.innerWidth - popWidth - 16)
+    );
+    setPopoverCoords({
+      top: rect.bottom + 6,
+      left: clampedLeft,
+    });
+    setOpenPopover(key);
+  };
 
   const fmt = (n?: number) => Number(n || 0).toLocaleString('es-PE');
   const pct = (n?: number | null) =>
@@ -118,7 +150,6 @@ export function CuadrillasBoard({
     return partnerOptions.filter((p) => p.toLowerCase().includes(q));
   }, [partnerOptions, partnerSearch]);
 
-  // === SEGMENTO: FILTRADO PRECISO POR COLUMNA Y COHERENTE CON "EN RUTA" ===
   const visibleCrews = useMemo(() => {
     const minVal = Number(minTotal || 0);
     return crews.filter((c) => {
@@ -132,23 +163,15 @@ export function CuadrillasBoard({
         if (!matchesAny) return false;
       }
       if (minVal > 0 && c.total < minVal) return false;
-      if (onlyCancelAlert && c.canceladas <= 2) return false;
       return true;
     });
-  }, [crews, selectedPartners, selectedEstadosOperativos, minTotal, onlyCancelAlert]);
+  }, [crews, selectedPartners, selectedEstadosOperativos, minTotal]);
 
-  const cancelAlertCount = useMemo(
-    () => crews.filter((c) => c.canceladas > 2).length,
-    [crews]
-  );
-
-  // === SEGMENTO: LIMPIEZA DE FILTROS DE TABLA Y BARRA SUPERIOR ===
   const hasColumnFilters =
     Boolean(localSearch.trim()) ||
     selectedPartners.length > 0 ||
     selectedEstadosOperativos.length > 0 ||
     Number(minTotal || 0) > 0 ||
-    onlyCancelAlert ||
     quickFilter !== 'TODAS' ||
     zonaFilter !== 'TODAS';
 
@@ -159,7 +182,6 @@ export function CuadrillasBoard({
     setSelectedPartners([]);
     setSelectedEstadosOperativos([]);
     setMinTotal('');
-    setOnlyCancelAlert(false);
     setPartnerSearch('');
     setOpenPopover(null);
   };
@@ -194,7 +216,6 @@ export function CuadrillasBoard({
       'Partner',
       'Sector',
       'Estado',
-      'Alerta >2 Canc.',
       'Total',
       ...allStates.map((s) => s.estado),
       '% Prod.',
@@ -208,7 +229,6 @@ export function CuadrillasBoard({
           `"${c.partner}"`,
           `"${c.zona}"`,
           STATE_BADGE[c.estado_operativo].label,
-          c.canceladas > 2 ? 'SI' : 'NO',
           c.total,
           ...allStates.map((s) => Number(c.estados?.[s.estado] || 0)),
           c.efectividad_pct,
@@ -227,7 +247,7 @@ export function CuadrillasBoard({
 
   return (
     <div
-      ref={tableRef}
+      ref={boardRef}
       className="bg-white border border-slate-100 rounded-2xl p-5 shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] space-y-4"
     >
       {/* === SEGMENTO: BARRA SUPERIOR DE FILTROS Y ACCIONES === */}
@@ -237,21 +257,6 @@ export function CuadrillasBoard({
             {fmt(visibleCrews.length)} cuadrillas
           </span>
           <h3 className="text-sm font-bold text-slate-900">Productividad Técnicos</h3>
-
-          {cancelAlertCount > 0 && (
-            <button
-              type="button"
-              onClick={() => setOnlyCancelAlert((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10.5px] font-medium border transition cursor-pointer ${
-                onlyCancelAlert
-                  ? 'bg-rose-600 text-white border-rose-600'
-                  : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
-              }`}
-            >
-              <AlertTriangle size={11} />
-              <span>&gt;2 canceladas: {cancelAlertCount}</span>
-            </button>
-          )}
 
           {hasColumnFilters && (
             <button
@@ -343,19 +348,16 @@ export function CuadrillasBoard({
         ))}
       </div>
 
-      {/* === SEGMENTO: TABLA CON FILTROS TIPO POPOVER EN CABECERA === */}
+      {/* === SEGMENTO: TABLA CON CABECERA LIMPIA === */}
       {layoutMode === 'TABLE' ? (
-        <div className="overflow-x-auto max-h-[560px] border border-slate-100 rounded-xl">
-          <table className="w-full text-xs min-w-[1060px]">
-            <thead className="sticky top-0 z-20 bg-slate-50 border-b border-slate-200 text-[10.5px] font-semibold uppercase text-slate-500">
+        <div ref={scrollRef} className="overflow-x-auto max-h-[560px] border border-slate-100 rounded-xl">
+          <table className="w-full text-xs min-w-[1040px]">
+            <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-[10.5px] font-semibold uppercase text-slate-500">
               <tr>
-                {/* Columna Cuadrilla */}
-                <th className="py-2.5 px-3 text-left relative">
+                <th className="py-2.5 px-3 text-left">
                   <button
                     type="button"
-                    onClick={() =>
-                      setOpenPopover(openPopover === 'cuadrilla' ? null : 'cuadrilla')
-                    }
+                    onClick={(e) => openColPopover('cuadrilla', e)}
                     className={`inline-flex items-center gap-1 uppercase cursor-pointer ${
                       localSearch.trim() ? 'text-[#FF5500]' : 'text-slate-600 hover:text-slate-900'
                     }`}
@@ -363,45 +365,12 @@ export function CuadrillasBoard({
                     <span>Cuadrilla</span>
                     <Filter size={11} className={localSearch.trim() ? 'text-[#FF5500]' : 'text-slate-400'} />
                   </button>
-
-                  {openPopover === 'cuadrilla' && (
-                    <div
-                      onClick={(e) => e.stopPropagation()}
-                      className="absolute left-2 top-full mt-1 w-64 bg-white border border-slate-200 rounded-2xl shadow-xl p-3 z-40 normal-case font-normal text-slate-700 space-y-2"
-                    >
-                      <input
-                        type="text"
-                        autoFocus
-                        placeholder="Filtrar nombre de cuadrilla..."
-                        value={localSearch}
-                        onChange={(e) => onChangeLocalSearch(e.target.value)}
-                        className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#FF5500]"
-                      />
-                      <div className="flex justify-between text-[11px]">
-                        <button
-                          type="button"
-                          onClick={() => onChangeLocalSearch('')}
-                          className="text-slate-400 hover:text-slate-700 cursor-pointer"
-                        >
-                          Limpiar
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setOpenPopover(null)}
-                          className="text-[#FF5500] font-medium cursor-pointer"
-                        >
-                          Listo
-                        </button>
-                      </div>
-                    </div>
-                  )}
                 </th>
 
-                {/* Columna Partner / Sector */}
-                <th className="py-2.5 px-2.5 text-left relative">
+                <th className="py-2.5 px-2.5 text-left">
                   <button
                     type="button"
-                    onClick={() => setOpenPopover(openPopover === 'partner' ? null : 'partner')}
+                    onClick={(e) => openColPopover('partner', e)}
                     className={`inline-flex items-center gap-1 uppercase cursor-pointer ${
                       selectedPartners.length > 0
                         ? 'text-[#FF5500]'
@@ -414,62 +383,12 @@ export function CuadrillasBoard({
                       className={selectedPartners.length > 0 ? 'text-[#FF5500]' : 'text-slate-400'}
                     />
                   </button>
-
-                  {openPopover === 'partner' && (
-                    <div
-                      onClick={(e) => e.stopPropagation()}
-                      className="absolute left-2 top-full mt-1 w-64 bg-white border border-slate-200 rounded-2xl shadow-xl p-3 z-40 normal-case font-normal text-slate-700 space-y-2"
-                    >
-                      <input
-                        type="text"
-                        placeholder="Buscar partner..."
-                        value={partnerSearch}
-                        onChange={(e) => setPartnerSearch(e.target.value)}
-                        className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#FF5500]"
-                      />
-                      <div className="max-h-44 overflow-y-auto space-y-1">
-                        {filteredPartnerOptions.map((p) => {
-                          const checked = selectedPartners.includes(p);
-                          return (
-                            <button
-                              key={p}
-                              type="button"
-                              onClick={() => togglePartner(p)}
-                              className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-left cursor-pointer ${
-                                checked ? 'bg-[#FFF0E5] text-[#FF5500] font-medium' : 'hover:bg-slate-50'
-                              }`}
-                            >
-                              <span className="truncate">{p}</span>
-                              {checked && <Check size={13} />}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      <div className="flex justify-between pt-1 border-t border-slate-100 text-[11px]">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedPartners([])}
-                          className="text-slate-400 hover:text-slate-700 cursor-pointer"
-                        >
-                          Limpiar
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setOpenPopover(null)}
-                          className="text-[#FF5500] font-medium cursor-pointer"
-                        >
-                          Listo
-                        </button>
-                      </div>
-                    </div>
-                  )}
                 </th>
 
-                {/* Columna Estado Operativo */}
-                <th className="py-2.5 px-2 text-center relative">
+                <th className="py-2.5 px-2 text-center">
                   <button
                     type="button"
-                    onClick={() => setOpenPopover(openPopover === 'estado' ? null : 'estado')}
+                    onClick={(e) => openColPopover('estado', e)}
                     className={`inline-flex items-center gap-1 uppercase cursor-pointer ${
                       selectedEstadosOperativos.length > 0
                         ? 'text-[#FF5500]'
@@ -484,53 +403,12 @@ export function CuadrillasBoard({
                       }
                     />
                   </button>
-
-                  {openPopover === 'estado' && (
-                    <div
-                      onClick={(e) => e.stopPropagation()}
-                      className="absolute right-0 top-full mt-1 w-48 bg-white border border-slate-200 rounded-2xl shadow-xl p-2 z-40 normal-case font-normal text-slate-700 space-y-1"
-                    >
-                      {(Object.keys(STATE_BADGE) as CrewOperationalState[]).map((stKey) => {
-                        const checked = selectedEstadosOperativos.includes(stKey);
-                        return (
-                          <button
-                            key={stKey}
-                            type="button"
-                            onClick={() => toggleEstadoOp(stKey)}
-                            className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-left cursor-pointer ${
-                              checked ? 'bg-[#FFF0E5] text-[#FF5500] font-medium' : 'hover:bg-slate-50'
-                            }`}
-                          >
-                            <span>{STATE_BADGE[stKey].label}</span>
-                            {checked && <Check size={13} />}
-                          </button>
-                        );
-                      })}
-                      <div className="flex justify-between pt-1 border-t border-slate-100 px-1 text-[11px]">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedEstadosOperativos([])}
-                          className="text-slate-400 hover:text-slate-700 cursor-pointer"
-                        >
-                          Limpiar
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setOpenPopover(null)}
-                          className="text-[#FF5500] font-medium cursor-pointer"
-                        >
-                          Listo
-                        </button>
-                      </div>
-                    </div>
-                  )}
                 </th>
 
-                {/* Columna Total */}
-                <th className="py-2.5 px-2.5 text-right bg-slate-100/70 text-slate-800 relative">
+                <th className="py-2.5 px-2.5 text-right bg-slate-100/70 text-slate-800">
                   <button
                     type="button"
-                    onClick={() => setOpenPopover(openPopover === 'total' ? null : 'total')}
+                    onClick={(e) => openColPopover('total', e)}
                     className={`inline-flex items-center justify-end gap-1 uppercase cursor-pointer ${
                       Number(minTotal || 0) > 0 ? 'text-[#FF5500]' : 'text-slate-700'
                     }`}
@@ -541,72 +419,17 @@ export function CuadrillasBoard({
                       className={Number(minTotal || 0) > 0 ? 'text-[#FF5500]' : 'text-slate-400'}
                     />
                   </button>
-
-                  {openPopover === 'total' && (
-                    <div
-                      onClick={(e) => e.stopPropagation()}
-                      className="absolute right-0 top-full mt-1 w-48 bg-white border border-slate-200 rounded-2xl shadow-xl p-3 z-40 normal-case font-normal text-slate-700 space-y-2"
-                    >
-                      <label className="block text-[11px] text-slate-500">Mínimo de órdenes</label>
-                      <input
-                        type="number"
-                        min={0}
-                        placeholder="Ej. 3"
-                        value={minTotal}
-                        onChange={(e) => setMinTotal(e.target.value)}
-                        className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#FF5500]"
-                      />
-                      <div className="flex justify-between text-[11px]">
-                        <button
-                          type="button"
-                          onClick={() => setMinTotal('')}
-                          className="text-slate-400 hover:text-slate-700 cursor-pointer"
-                        >
-                          Limpiar
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setOpenPopover(null)}
-                          className="text-[#FF5500] font-medium cursor-pointer"
-                        >
-                          Listo
-                        </button>
-                      </div>
-                    </div>
-                  )}
                 </th>
 
-                {allStates.map((st) => {
-                  const isCancelCol = st.estado.toUpperCase().includes('CANCEL');
-                  return (
-                    <th
-                      key={st.estado}
-                      title={st.estado}
-                      className="py-2.5 px-2 text-right whitespace-nowrap"
-                    >
-                      <div className="inline-flex items-center justify-end gap-1">
-                        <span>{shortHeaderLabel(st.estado)}</span>
-                        {isCancelCol && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setOnlyCancelAlert((v) => !v);
-                            }}
-                            title="Filtrar cuadrillas con más de 2 canceladas"
-                            className={`px-1.5 py-0.5 rounded-md text-[9.5px] border cursor-pointer ${
-                              onlyCancelAlert
-                                ? 'bg-rose-600 text-white border-rose-600'
-                                : 'bg-white text-rose-700 border-rose-200 hover:bg-rose-50'
-                            }`}
-                          >
-                            &gt;2
-                          </button>
-                        )}
-                      </div>
-                    </th>
-                  );
-                })}
+                {allStates.map((st) => (
+                  <th
+                    key={st.estado}
+                    title={st.estado}
+                    className="py-2.5 px-2 text-right whitespace-nowrap"
+                  >
+                    {shortHeaderLabel(st.estado)}
+                  </th>
+                ))}
 
                 <th className="py-2.5 px-2.5 text-right whitespace-nowrap">% Prod.</th>
                 <th className="py-2.5 px-2.5 text-right whitespace-nowrap">Horarios</th>
@@ -616,35 +439,20 @@ export function CuadrillasBoard({
             <tbody className="divide-y divide-slate-100 tabular-nums font-normal">
               {visibleCrews.map((c) => {
                 const st = STATE_BADGE[c.estado_operativo];
-                const hasCancelAlert = c.canceladas > 2;
 
                 return (
                   <tr
                     key={c.cuadrilla}
                     onClick={() => onSelectCrew(c)}
                     className={`cursor-pointer transition ${
-                      hasCancelAlert
-                        ? 'bg-rose-50/75 hover:bg-rose-100/70'
-                        : c.is_unassigned
-                          ? 'bg-violet-50/30 hover:bg-slate-50'
-                          : 'hover:bg-slate-50'
+                      c.is_unassigned ? 'bg-violet-50/30 hover:bg-slate-50' : 'hover:bg-slate-50'
                     }`}
                   >
                     <td
-                      className="py-2.5 px-3 font-normal text-slate-800 max-w-[250px] truncate"
+                      className="py-2.5 px-3 font-normal text-slate-800 max-w-[260px] truncate"
                       title={c.cuadrilla}
                     >
-                      <div className="flex items-center gap-1.5">
-                        {hasCancelAlert && (
-                          <span
-                            title={`Alerta: ${c.canceladas} canceladas`}
-                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[9.5px] font-medium shrink-0"
-                          >
-                            <AlertTriangle size={10} /> {c.canceladas} canc.
-                          </span>
-                        )}
-                        <span className="truncate">{c.cuadrilla}</span>
-                      </div>
+                      {c.cuadrilla}
                     </td>
 
                     <td className="py-2.5 px-2.5 font-normal">
@@ -668,17 +476,11 @@ export function CuadrillasBoard({
 
                     {allStates.map((col) => {
                       const val = Number(c.estados?.[col.estado] || 0);
-                      const isCancelCol = col.estado.toUpperCase().includes('CANCEL');
-                      const alertCell = isCancelCol && val > 2;
                       return (
                         <td
                           key={col.estado}
                           className={`py-2.5 px-2 text-right ${
-                            alertCell
-                              ? 'text-rose-700 font-semibold bg-rose-100/70'
-                              : val > 0
-                                ? COL_TEXT_COLOR[col.category]
-                                : 'text-slate-300'
+                            val > 0 ? COL_TEXT_COLOR[col.category] : 'text-slate-300'
                           }`}
                         >
                           {val > 0 ? fmt(val) : '0'}
@@ -723,20 +525,14 @@ export function CuadrillasBoard({
           </table>
         </div>
       ) : (
-        /* === SEGMENTO: VISTA TARJETAS SIN NEGRITA EN CUADRILLA Y CON ALERTA >2 CANCELADAS === */
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5 max-h-[560px] overflow-y-auto pr-1">
           {visibleCrews.map((c) => {
             const st = STATE_BADGE[c.estado_operativo];
-            const hasCancelAlert = c.canceladas > 2;
             return (
               <div
                 key={c.cuadrilla}
                 onClick={() => onSelectCrew(c)}
-                className={`border rounded-2xl p-4 hover:shadow-md transition cursor-pointer space-y-3 ${
-                  hasCancelAlert
-                    ? 'border-rose-300 bg-rose-50/50 hover:border-rose-500'
-                    : 'border-slate-200/80 bg-white hover:border-[#FF5500]'
-                }`}
+                className="border border-slate-200/80 bg-white hover:border-[#FF5500] rounded-2xl p-4 hover:shadow-md transition cursor-pointer space-y-3"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
@@ -747,18 +543,11 @@ export function CuadrillasBoard({
                       {c.partner} • {c.zona}
                     </div>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    {hasCancelAlert && (
-                      <span className="px-2 py-0.5 rounded-full text-[9.5px] font-medium bg-rose-600 text-white">
-                        &gt;2 Canc. ({c.canceladas})
-                      </span>
-                    )}
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[9.5px] font-medium border ${st.cls}`}
-                    >
-                      {st.label}
-                    </span>
-                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[9.5px] font-medium border shrink-0 ${st.cls}`}
+                  >
+                    {st.label}
+                  </span>
                 </div>
 
                 <div className="flex flex-wrap gap-1.5 text-[10.5px] tabular-nums">
@@ -768,13 +557,10 @@ export function CuadrillasBoard({
                   {allStates.map((s) => {
                     const cnt = Number(c.estados?.[s.estado] || 0);
                     if (cnt === 0) return null;
-                    const cellAlert = s.estado.toUpperCase().includes('CANCEL') && cnt > 2;
                     return (
                       <span
                         key={s.estado}
-                        className={`px-2 py-0.5 rounded-lg font-normal ${
-                          cellAlert ? 'bg-rose-200 text-rose-900' : 'bg-slate-100 text-slate-800'
-                        }`}
+                        className="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-800 font-normal"
                       >
                         {shortHeaderLabel(s.estado)}: {cnt}
                       </span>
@@ -794,6 +580,161 @@ export function CuadrillasBoard({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* === SEGMENTO: POPOVER FLOTANTE SIN RECORTE POR SCROLL === */}
+      {openPopover && popoverCoords && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{ top: popoverCoords.top, left: popoverCoords.left }}
+          className="fixed z-50 w-64 bg-white border border-slate-200 rounded-2xl shadow-2xl p-3 text-xs text-slate-700 space-y-2"
+        >
+          {openPopover === 'cuadrilla' && (
+            <>
+              <input
+                type="text"
+                autoFocus
+                placeholder="Filtrar cuadrilla..."
+                value={localSearch}
+                onChange={(e) => onChangeLocalSearch(e.target.value)}
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#FF5500]"
+              />
+              <div className="flex justify-between text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => onChangeLocalSearch('')}
+                  className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  Limpiar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOpenPopover(null)}
+                  className="text-[#FF5500] font-medium cursor-pointer"
+                >
+                  Listo
+                </button>
+              </div>
+            </>
+          )}
+
+          {openPopover === 'partner' && (
+            <>
+              <input
+                type="text"
+                autoFocus
+                placeholder="Buscar partner..."
+                value={partnerSearch}
+                onChange={(e) => setPartnerSearch(e.target.value)}
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#FF5500]"
+              />
+              <div className="max-h-48 overflow-y-auto space-y-1 pr-0.5">
+                {filteredPartnerOptions.map((p) => {
+                  const checked = selectedPartners.includes(p);
+                  return (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => togglePartner(p)}
+                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-left cursor-pointer ${
+                        checked ? 'bg-[#FFF0E5] text-[#FF5500] font-medium' : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <span className="truncate">{p}</span>
+                      {checked && <Check size={13} className="shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex justify-between pt-1 border-t border-slate-100 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setSelectedPartners([])}
+                  className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  Limpiar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOpenPopover(null)}
+                  className="text-[#FF5500] font-medium cursor-pointer"
+                >
+                  Listo
+                </button>
+              </div>
+            </>
+          )}
+
+          {openPopover === 'estado' && (
+            <>
+              <div className="space-y-1">
+                {(Object.keys(STATE_BADGE) as CrewOperationalState[]).map((stKey) => {
+                  const checked = selectedEstadosOperativos.includes(stKey);
+                  return (
+                    <button
+                      key={stKey}
+                      type="button"
+                      onClick={() => toggleEstadoOp(stKey)}
+                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs text-left cursor-pointer ${
+                        checked ? 'bg-[#FFF0E5] text-[#FF5500] font-medium' : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <span>{STATE_BADGE[stKey].label}</span>
+                      {checked && <Check size={13} />}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex justify-between pt-1 border-t border-slate-100 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setSelectedEstadosOperativos([])}
+                  className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  Limpiar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOpenPopover(null)}
+                  className="text-[#FF5500] font-medium cursor-pointer"
+                >
+                  Listo
+                </button>
+              </div>
+            </>
+          )}
+
+          {openPopover === 'total' && (
+            <>
+              <label className="block text-[11px] text-slate-500">Mínimo de órdenes</label>
+              <input
+                type="number"
+                autoFocus
+                min={0}
+                placeholder="Ej. 3"
+                value={minTotal}
+                onChange={(e) => setMinTotal(e.target.value)}
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#FF5500]"
+              />
+              <div className="flex justify-between text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setMinTotal('')}
+                  className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  Limpiar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOpenPopover(null)}
+                  className="text-[#FF5500] font-medium cursor-pointer"
+                >
+                  Listo
+                </button>
+              </div>
+            </>
+          )}
         </div>
       )}
 

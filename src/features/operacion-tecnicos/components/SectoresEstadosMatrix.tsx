@@ -16,7 +16,12 @@ interface SectoresEstadosMatrixProps {
   onChangeSearchSector: (val: string) => void;
 }
 
+// === SEGMENTO: POPOVER FLOTANTE SIN RECORTE EN SECTORES ===
 type SectorColPopover = 'techs' | 'total' | 'eff' | null;
+interface SectorPopoverCoords {
+  top: number;
+  left: number;
+}
 
 const COL_STYLE: Record<EstadoCategory, string> = {
   FIN: 'text-emerald-700 font-medium',
@@ -48,11 +53,38 @@ export function SectoresEstadosMatrix({
   onChangeSearchSector,
 }: SectoresEstadosMatrixProps) {
   const [openPopover, setOpenPopover] = useState<SectorColPopover>(null);
+  const [popoverCoords, setPopoverCoords] = useState<SectorPopoverCoords | null>(null);
   const [minTechs, setMinTechs] = useState<string>('');
   const [minTotal, setMinTotal] = useState<string>('');
   const [minEff, setMinEff] = useState<string>('');
 
   const boxRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const onScroll = () => setOpenPopover(null);
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => el.removeEventListener('scroll', onScroll);
+  }, []);
+
+  const toggleSectorPopover = (
+    key: Exclude<SectorColPopover, null>,
+    e: React.MouseEvent<HTMLButtonElement>
+  ) => {
+    e.stopPropagation();
+    if (openPopover === key) {
+      setOpenPopover(null);
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    setPopoverCoords({
+      top: rect.bottom + 6,
+      left: Math.max(12, Math.min(rect.left, window.innerWidth - 200)),
+    });
+    setOpenPopover(key);
+  };
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -158,16 +190,16 @@ export function SectoresEstadosMatrix({
         </div>
       </div>
 
-      <div className="overflow-x-auto max-h-[500px] border border-slate-100 rounded-xl">
+      <div ref={scrollRef} className="overflow-x-auto max-h-[500px] border border-slate-100 rounded-xl">
         <table className="w-full text-xs min-w-[1020px]">
-          <thead className="sticky top-0 z-20 bg-slate-50 border-b border-slate-200 text-[10.5px] font-semibold uppercase text-slate-500">
+          <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-[10.5px] font-semibold uppercase text-slate-500">
             <tr>
               <th className="py-2.5 px-3 text-left">Sector</th>
 
-              <th className="py-2.5 px-2 text-center relative">
+              <th className="py-2.5 px-2 text-center">
                 <button
                   type="button"
-                  onClick={() => setOpenPopover(openPopover === 'techs' ? null : 'techs')}
+                  onClick={(e) => toggleSectorPopover('techs', e)}
                   className={`inline-flex items-center gap-1 uppercase cursor-pointer ${
                     Number(minTechs || 0) > 0 ? 'text-[#FF5500]' : 'text-slate-600 hover:text-slate-900'
                   }`}
@@ -175,36 +207,12 @@ export function SectoresEstadosMatrix({
                   <span>Téc.</span>
                   <Filter size={10} className={Number(minTechs || 0) > 0 ? 'text-[#FF5500]' : 'text-slate-400'} />
                 </button>
-                {openPopover === 'techs' && (
-                  <div
-                    onClick={(e) => e.stopPropagation()}
-                    className="absolute left-1/2 -translate-x-1/2 top-full mt-1 w-44 bg-white border border-slate-200 rounded-2xl shadow-xl p-3 z-40 normal-case font-normal text-slate-700 space-y-2"
-                  >
-                    <label className="block text-[11px] text-slate-500">Mín. técnicos activos</label>
-                    <input
-                      type="number"
-                      min={0}
-                      placeholder="Ej. 5"
-                      value={minTechs}
-                      onChange={(e) => setMinTechs(e.target.value)}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2 py-1 text-xs focus:outline-none focus:border-[#FF5500]"
-                    />
-                    <div className="flex justify-between text-[11px]">
-                      <button type="button" onClick={() => setMinTechs('')} className="text-slate-400 cursor-pointer">
-                        Limpiar
-                      </button>
-                      <button type="button" onClick={() => setOpenPopover(null)} className="text-[#FF5500] font-medium cursor-pointer">
-                        Listo
-                      </button>
-                    </div>
-                  </div>
-                )}
               </th>
 
-              <th className="py-2.5 px-2.5 text-right bg-slate-100/70 text-slate-800 relative">
+              <th className="py-2.5 px-2.5 text-right bg-slate-100/70 text-slate-800">
                 <button
                   type="button"
-                  onClick={() => setOpenPopover(openPopover === 'total' ? null : 'total')}
+                  onClick={(e) => toggleSectorPopover('total', e)}
                   className={`inline-flex items-center justify-end gap-1 uppercase cursor-pointer ${
                     Number(minTotal || 0) > 0 ? 'text-[#FF5500]' : 'text-slate-700'
                   }`}
@@ -212,30 +220,6 @@ export function SectoresEstadosMatrix({
                   <span>Total</span>
                   <Filter size={10} className={Number(minTotal || 0) > 0 ? 'text-[#FF5500]' : 'text-slate-400'} />
                 </button>
-                {openPopover === 'total' && (
-                  <div
-                    onClick={(e) => e.stopPropagation()}
-                    className="absolute right-0 top-full mt-1 w-44 bg-white border border-slate-200 rounded-2xl shadow-xl p-3 z-40 normal-case font-normal text-slate-700 space-y-2"
-                  >
-                    <label className="block text-[11px] text-slate-500">Mínimo de órdenes</label>
-                    <input
-                      type="number"
-                      min={0}
-                      placeholder="Ej. 20"
-                      value={minTotal}
-                      onChange={(e) => setMinTotal(e.target.value)}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2 py-1 text-xs focus:outline-none focus:border-[#FF5500]"
-                    />
-                    <div className="flex justify-between text-[11px]">
-                      <button type="button" onClick={() => setMinTotal('')} className="text-slate-400 cursor-pointer">
-                        Limpiar
-                      </button>
-                      <button type="button" onClick={() => setOpenPopover(null)} className="text-[#FF5500] font-medium cursor-pointer">
-                        Listo
-                      </button>
-                    </div>
-                  </div>
-                )}
               </th>
 
               {allStates.map((st) => (
@@ -251,10 +235,10 @@ export function SectoresEstadosMatrix({
               <th className="py-2.5 px-2 text-right whitespace-nowrap">Sin Téc.</th>
               <th className="py-2.5 px-2.5 text-right whitespace-nowrap">Fin / Téc.</th>
 
-              <th className="py-2.5 px-3 text-right whitespace-nowrap relative">
+              <th className="py-2.5 px-3 text-right whitespace-nowrap">
                 <button
                   type="button"
-                  onClick={() => setOpenPopover(openPopover === 'eff' ? null : 'eff')}
+                  onClick={(e) => toggleSectorPopover('eff', e)}
                   className={`inline-flex items-center justify-end gap-1 uppercase cursor-pointer ${
                     Number(minEff || 0) > 0 ? 'text-[#FF5500]' : 'text-slate-600 hover:text-slate-900'
                   }`}
@@ -262,31 +246,6 @@ export function SectoresEstadosMatrix({
                   <span>% Efect.</span>
                   <Filter size={10} className={Number(minEff || 0) > 0 ? 'text-[#FF5500]' : 'text-slate-400'} />
                 </button>
-                {openPopover === 'eff' && (
-                  <div
-                    onClick={(e) => e.stopPropagation()}
-                    className="absolute right-0 top-full mt-1 w-44 bg-white border border-slate-200 rounded-2xl shadow-xl p-3 z-40 normal-case font-normal text-slate-700 space-y-2"
-                  >
-                    <label className="block text-[11px] text-slate-500">% efectividad mínimo</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      placeholder="Ej. 30"
-                      value={minEff}
-                      onChange={(e) => setMinEff(e.target.value)}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2 py-1 text-xs focus:outline-none focus:border-[#FF5500]"
-                    />
-                    <div className="flex justify-between text-[11px]">
-                      <button type="button" onClick={() => setMinEff('')} className="text-slate-400 cursor-pointer">
-                        Limpiar
-                      </button>
-                      <button type="button" onClick={() => setOpenPopover(null)} className="text-[#FF5500] font-medium cursor-pointer">
-                        Listo
-                      </button>
-                    </div>
-                  </div>
-                )}
               </th>
             </tr>
           </thead>
@@ -371,6 +330,84 @@ export function SectoresEstadosMatrix({
           )}
         </table>
       </div>
+
+      {openPopover && popoverCoords && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{ top: popoverCoords.top, left: popoverCoords.left }}
+          className="fixed z-50 w-48 bg-white border border-slate-200 rounded-2xl shadow-2xl p-3 text-xs text-slate-700 space-y-2"
+        >
+          {openPopover === 'techs' && (
+            <>
+              <label className="block text-[11px] text-slate-500">Mín. técnicos activos</label>
+              <input
+                type="number"
+                autoFocus
+                min={0}
+                placeholder="Ej. 5"
+                value={minTechs}
+                onChange={(e) => setMinTechs(e.target.value)}
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2 py-1 text-xs focus:outline-none focus:border-[#FF5500]"
+              />
+              <div className="flex justify-between text-[11px]">
+                <button type="button" onClick={() => setMinTechs('')} className="text-slate-400 cursor-pointer">
+                  Limpiar
+                </button>
+                <button type="button" onClick={() => setOpenPopover(null)} className="text-[#FF5500] font-medium cursor-pointer">
+                  Listo
+                </button>
+              </div>
+            </>
+          )}
+
+          {openPopover === 'total' && (
+            <>
+              <label className="block text-[11px] text-slate-500">Mínimo de órdenes</label>
+              <input
+                type="number"
+                autoFocus
+                min={0}
+                placeholder="Ej. 20"
+                value={minTotal}
+                onChange={(e) => setMinTotal(e.target.value)}
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2 py-1 text-xs focus:outline-none focus:border-[#FF5500]"
+              />
+              <div className="flex justify-between text-[11px]">
+                <button type="button" onClick={() => setMinTotal('')} className="text-slate-400 cursor-pointer">
+                  Limpiar
+                </button>
+                <button type="button" onClick={() => setOpenPopover(null)} className="text-[#FF5500] font-medium cursor-pointer">
+                  Listo
+                </button>
+              </div>
+            </>
+          )}
+
+          {openPopover === 'eff' && (
+            <>
+              <label className="block text-[11px] text-slate-500">% efectividad mínimo</label>
+              <input
+                type="number"
+                autoFocus
+                min={0}
+                max={100}
+                placeholder="Ej. 30"
+                value={minEff}
+                onChange={(e) => setMinEff(e.target.value)}
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2 py-1 text-xs focus:outline-none focus:border-[#FF5500]"
+              />
+              <div className="flex justify-between text-[11px]">
+                <button type="button" onClick={() => setMinEff('')} className="text-slate-400 cursor-pointer">
+                  Limpiar
+                </button>
+                <button type="button" onClick={() => setOpenPopover(null)} className="text-[#FF5500] font-medium cursor-pointer">
+                  Listo
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }
