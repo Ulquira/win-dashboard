@@ -1,12 +1,12 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
-import { MapPin, Search, Filter, RotateCcw } from 'lucide-react';
+import { MapPin, Search, Filter, RotateCcw, ArrowUp, ArrowDown } from 'lucide-react';
 import {
   EstadoCategory,
   EstadoSummaryItem,
   SectorEstadosItem,
 } from '../types/tecnicos.types';
 
-// === SEGMENTO: MATRIZ DE SECTORES CON FILTROS POPOVER POR COLUMNA ===
+// === SEGMENTO: MATRIZ DE SECTORES CON DOBLE ACCIÓN (ORDENAR AL CLIC + FILTRO EN EMBUDO) ===
 interface SectoresEstadosMatrixProps {
   sectors: SectorEstadosItem[];
   allStates: EstadoSummaryItem[];
@@ -16,8 +16,21 @@ interface SectoresEstadosMatrixProps {
   onChangeSearchSector: (val: string) => void;
 }
 
-// === SEGMENTO: POPOVER FLOTANTE SIN RECORTE EN SECTORES ===
-type SectorColPopover = 'techs' | 'total' | 'eff' | null;
+type SortDir = 'asc' | 'desc';
+type SectorSortField =
+  | { kind: 'sector' }
+  | { kind: 'techs' }
+  | { kind: 'total' }
+  | { kind: 'sin_tec' }
+  | { kind: 'fin_tec' }
+  | { kind: 'eff' }
+  | { kind: 'state_col'; estado: string };
+
+interface SectorNumTarget {
+  id: string;
+  label: string;
+}
+
 interface SectorPopoverCoords {
   top: number;
   left: number;
@@ -44,6 +57,29 @@ function shortSectorCol(raw: string): string {
   return raw.length > 10 ? `${raw.slice(0, 9)}.` : raw;
 }
 
+function getSectorSortId(field: SectorSortField): string {
+  return field.kind === 'state_col' ? `state:${field.estado}` : field.kind;
+}
+
+function getSectorSortValue(s: SectorEstadosItem, field: SectorSortField): string | number {
+  switch (field.kind) {
+    case 'sector':
+      return String(s.sector || '').toLowerCase();
+    case 'techs':
+      return Number(s.tecnicos_activos || 0);
+    case 'total':
+      return Number(s.total || 0);
+    case 'sin_tec':
+      return Number(s.sin_asignar || 0);
+    case 'fin_tec':
+      return Number(s.fin_por_tecnico || 0);
+    case 'eff':
+      return Number(s.efectividad_pct || 0);
+    case 'state_col':
+      return Number(s.estados?.[field.estado] || 0);
+  }
+}
+
 export function SectoresEstadosMatrix({
   sectors,
   allStates,
@@ -52,80 +88,130 @@ export function SectoresEstadosMatrix({
   searchSector,
   onChangeSearchSector,
 }: SectoresEstadosMatrixProps) {
-  const [openPopover, setOpenPopover] = useState<SectorColPopover>(null);
+  const [sortField, setSortField] = useState<SectorSortField | null>(null);
+  const [sortDir, setSortDir] = useState<SortDir>('desc');
+
+  const [activeNumTarget, setActiveNumTarget] = useState<SectorNumTarget | null>(null);
   const [popoverCoords, setPopoverCoords] = useState<SectorPopoverCoords | null>(null);
-  const [minTechs, setMinTechs] = useState<string>('');
-  const [minTotal, setMinTotal] = useState<string>('');
-  const [minEff, setMinEff] = useState<string>('');
+  const [numMinFilters, setNumMinFilters] = useState<Record<string, string>>({});
 
   const boxRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const onScroll = () => setOpenPopover(null);
-    el.addEventListener('scroll', onScroll, { passive: true });
-    return () => el.removeEventListener('scroll', onScroll);
-  }, []);
-
-  const toggleSectorPopover = (
-    key: Exclude<SectorColPopover, null>,
-    e: React.MouseEvent<HTMLButtonElement>
-  ) => {
-    e.stopPropagation();
-    if (openPopover === key) {
-      setOpenPopover(null);
-      return;
-    }
-    const rect = e.currentTarget.getBoundingClientRect();
-    setPopoverCoords({
-      top: rect.bottom + 6,
-      left: Math.max(12, Math.min(rect.left, window.innerWidth - 200)),
-    });
-    setOpenPopover(key);
-  };
-
-  useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
       if (boxRef.current && !boxRef.current.contains(e.target as Node)) {
-        setOpenPopover(null);
+        setActiveNumTarget(null);
       }
     };
     document.addEventListener('mousedown', onDocClick);
     return () => document.removeEventListener('mousedown', onDocClick);
   }, []);
 
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const onScroll = () => setActiveNumTarget(null);
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => el.removeEventListener('scroll', onScroll);
+  }, []);
+
   const fmt = (n?: number) => Number(n || 0).toLocaleString('es-PE');
   const pct = (n?: number) => `${Number(n || 0).toFixed(1).replace('.', ',')}%`;
 
-  const visibleSectors = useMemo(() => {
-    const tMin = Number(minTechs || 0);
-    const totMin = Number(minTotal || 0);
-    const effMin = Number(minEff || 0);
+  const handleToggleSort = (field: SectorSortField, defaultDir: SortDir = 'desc') => {
+    const curId = sortField ? getSectorSortId(sortField) : null;
+    const nextId = getSectorSortId(field);
+    if (curId === nextId) {
+      setSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setSortField(field);
+      setSortDir(defaultDir);
+    }
+  };
 
-    return sectors.filter((s) => {
-      if (tMin > 0 && s.tecnicos_activos < tMin) return false;
-      if (totMin > 0 && s.total < totMin) return false;
-      if (effMin > 0 && s.efectividad_pct < effMin) return false;
+  const applySort = (field: SectorSortField, dir: SortDir) => {
+    setSortField(field);
+    setSortDir(dir);
+  };
+
+  const toggleNumPopover = (target: SectorNumTarget, e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (activeNumTarget?.id === target.id) {
+      setActiveNumTarget(null);
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    setPopoverCoords({
+      top: rect.bottom + 6,
+      left: Math.max(12, Math.min(rect.left, window.innerWidth - 210)),
+    });
+    setActiveNumTarget(target);
+  };
+
+  const setNumMin = (keyId: string, val: string) => {
+    setNumMinFilters((prev) => {
+      const next = { ...prev };
+      if (val === '' || Number(val) <= 0) delete next[keyId];
+      else next[keyId] = val;
+      return next;
+    });
+  };
+
+  const activeNumFilterEntries = useMemo(
+    () => Object.entries(numMinFilters).filter(([, v]) => String(v).trim() !== '' && Number(v) > 0),
+    [numMinFilters]
+  );
+
+  const visibleSectors = useMemo(() => {
+    const filtered = sectors.filter((s) => {
+      for (const [kId, rawMin] of activeNumFilterEntries) {
+        const minVal = Number(rawMin);
+        if (kId === 'techs' && Number(s.tecnicos_activos || 0) < minVal) return false;
+        if (kId === 'total' && Number(s.total || 0) < minVal) return false;
+        if (kId === 'eff' && Number(s.efectividad_pct || 0) < minVal) return false;
+        if (kId.startsWith('state:')) {
+          const estName = kId.slice(6);
+          if (Number(s.estados?.[estName] || 0) < minVal) return false;
+        }
+      }
       return true;
     });
-  }, [sectors, minTechs, minTotal, minEff]);
+
+    if (!sortField) return filtered;
+
+    const factor = sortDir === 'asc' ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      const va = getSectorSortValue(a, sortField);
+      const vb = getSectorSortValue(b, sortField);
+      if (typeof va === 'number' && typeof vb === 'number') {
+        return (va - vb) * factor || String(a.sector).localeCompare(String(b.sector));
+      }
+      return String(va).localeCompare(String(vb), 'es') * factor;
+    });
+  }, [sectors, activeNumFilterEntries, sortField, sortDir]);
 
   const hasFilters =
     Boolean(searchSector.trim()) ||
     selectedSector !== 'TODAS' ||
-    Number(minTechs || 0) > 0 ||
-    Number(minTotal || 0) > 0 ||
-    Number(minEff || 0) > 0;
+    activeNumFilterEntries.length > 0 ||
+    Boolean(sortField);
 
   const clearFilters = () => {
     onChangeSearchSector('');
     onSelectSector('TODAS');
-    setMinTechs('');
-    setMinTotal('');
-    setMinEff('');
-    setOpenPopover(null);
+    setNumMinFilters({});
+    setSortField(null);
+    setActiveNumTarget(null);
+  };
+
+  const renderArrow = (field: SectorSortField) => {
+    if (!sortField || getSectorSortId(sortField) !== getSectorSortId(field)) return null;
+    return sortDir === 'asc' ? (
+      <ArrowUp size={10} className="text-[#FF5500] shrink-0" />
+    ) : (
+      <ArrowDown size={10} className="text-[#FF5500] shrink-0" />
+    );
   };
 
   const sectorStateTotals: Record<string, number> = {};
@@ -194,58 +280,176 @@ export function SectoresEstadosMatrix({
         <table className="w-full text-xs min-w-[1020px]">
           <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-[10.5px] font-semibold uppercase text-slate-500">
             <tr>
-              <th className="py-2.5 px-3 text-left">Sector</th>
-
-              <th className="py-2.5 px-2 text-center">
+              <th className="py-2.5 px-3 text-left">
                 <button
                   type="button"
-                  onClick={(e) => toggleSectorPopover('techs', e)}
+                  onClick={() => handleToggleSort({ kind: 'sector' }, 'asc')}
+                  title="Ordenar por sector (clic para invertir)"
                   className={`inline-flex items-center gap-1 uppercase cursor-pointer ${
-                    Number(minTechs || 0) > 0 ? 'text-[#FF5500]' : 'text-slate-600 hover:text-slate-900'
+                    sortField?.kind === 'sector'
+                      ? 'text-[#FF5500]'
+                      : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  <span>Téc.</span>
-                  <Filter size={10} className={Number(minTechs || 0) > 0 ? 'text-[#FF5500]' : 'text-slate-400'} />
+                  <span>Sector</span>
+                  {renderArrow({ kind: 'sector' })}
                 </button>
+              </th>
+
+              <th className="py-2.5 px-2 text-center">
+                <div className="inline-flex items-center justify-center gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSort({ kind: 'techs' }, 'desc')}
+                    title="Ordenar por técnicos (clic para invertir)"
+                    className={`inline-flex items-center gap-0.5 uppercase cursor-pointer ${
+                      sortField?.kind === 'techs'
+                        ? 'text-[#FF5500]'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <span>Téc.</span>
+                    {renderArrow({ kind: 'techs' })}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => toggleNumPopover({ id: 'techs', label: 'Téc.' }, e)}
+                    title="Filtrar mín. técnicos"
+                    className="p-0.5 rounded hover:bg-slate-200/70 cursor-pointer"
+                  >
+                    <Filter
+                      size={10}
+                      className={Number(numMinFilters['techs'] || 0) > 0 ? 'text-[#FF5500]' : 'text-slate-400'}
+                    />
+                  </button>
+                </div>
               </th>
 
               <th className="py-2.5 px-2.5 text-right bg-slate-100/70 text-slate-800">
+                <div className="inline-flex items-center justify-end gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSort({ kind: 'total' }, 'desc')}
+                    title="Ordenar por Total (clic para invertir)"
+                    className={`inline-flex items-center gap-0.5 uppercase cursor-pointer ${
+                      sortField?.kind === 'total' ? 'text-[#FF5500]' : 'text-slate-700 hover:text-slate-900'
+                    }`}
+                  >
+                    <span>Total</span>
+                    {renderArrow({ kind: 'total' })}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => toggleNumPopover({ id: 'total', label: 'Total' }, e)}
+                    title="Filtrar mín. Total"
+                    className="p-0.5 rounded hover:bg-slate-200/70 cursor-pointer"
+                  >
+                    <Filter
+                      size={10}
+                      className={Number(numMinFilters['total'] || 0) > 0 ? 'text-[#FF5500]' : 'text-slate-400'}
+                    />
+                  </button>
+                </div>
+              </th>
+
+              {allStates.map((st) => {
+                const keyId = `state:${st.estado}`;
+                const field: SectorSortField = { kind: 'state_col', estado: st.estado };
+                const isSorted = sortField && getSectorSortId(sortField) === keyId;
+                return (
+                  <th
+                    key={st.estado}
+                    title={`${st.estado} — Clic ordena mayor/menor o inverso, embudo filtra`}
+                    className="py-2.5 px-2 text-right whitespace-nowrap"
+                  >
+                    <div className="inline-flex items-center justify-end gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSort(field, 'desc')}
+                        className={`inline-flex items-center gap-0.5 uppercase cursor-pointer ${
+                          isSorted ? 'text-[#FF5500]' : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        <span>{shortSectorCol(st.estado)}</span>
+                        {renderArrow(field)}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) =>
+                          toggleNumPopover({ id: keyId, label: shortSectorCol(st.estado) }, e)
+                        }
+                        title={`Filtrar mín. ${st.estado}`}
+                        className="p-0.5 rounded hover:bg-slate-200/70 cursor-pointer"
+                      >
+                        <Filter
+                          size={10}
+                          className={Number(numMinFilters[keyId] || 0) > 0 ? 'text-[#FF5500]' : 'text-slate-400'}
+                        />
+                      </button>
+                    </div>
+                  </th>
+                );
+              })}
+
+              <th className="py-2.5 px-2 text-right whitespace-nowrap">
                 <button
                   type="button"
-                  onClick={(e) => toggleSectorPopover('total', e)}
-                  className={`inline-flex items-center justify-end gap-1 uppercase cursor-pointer ${
-                    Number(minTotal || 0) > 0 ? 'text-[#FF5500]' : 'text-slate-700'
+                  onClick={() => handleToggleSort({ kind: 'sin_tec' }, 'desc')}
+                  title="Ordenar por Sin Téc. (clic para invertir)"
+                  className={`inline-flex items-center justify-end gap-0.5 uppercase cursor-pointer ${
+                    sortField?.kind === 'sin_tec'
+                      ? 'text-[#FF5500]'
+                      : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  <span>Total</span>
-                  <Filter size={10} className={Number(minTotal || 0) > 0 ? 'text-[#FF5500]' : 'text-slate-400'} />
+                  <span>Sin Téc.</span>
+                  {renderArrow({ kind: 'sin_tec' })}
                 </button>
               </th>
 
-              {allStates.map((st) => (
-                <th
-                  key={st.estado}
-                  title={st.estado}
-                  className="py-2.5 px-2 text-right whitespace-nowrap"
-                >
-                  {shortSectorCol(st.estado)}
-                </th>
-              ))}
-
-              <th className="py-2.5 px-2 text-right whitespace-nowrap">Sin Téc.</th>
-              <th className="py-2.5 px-2.5 text-right whitespace-nowrap">Fin / Téc.</th>
-
-              <th className="py-2.5 px-3 text-right whitespace-nowrap">
+              <th className="py-2.5 px-2.5 text-right whitespace-nowrap">
                 <button
                   type="button"
-                  onClick={(e) => toggleSectorPopover('eff', e)}
-                  className={`inline-flex items-center justify-end gap-1 uppercase cursor-pointer ${
-                    Number(minEff || 0) > 0 ? 'text-[#FF5500]' : 'text-slate-600 hover:text-slate-900'
+                  onClick={() => handleToggleSort({ kind: 'fin_tec' }, 'desc')}
+                  title="Ordenar por Fin / Téc. (clic para invertir)"
+                  className={`inline-flex items-center justify-end gap-0.5 uppercase cursor-pointer ${
+                    sortField?.kind === 'fin_tec'
+                      ? 'text-[#FF5500]'
+                      : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  <span>% Efect.</span>
-                  <Filter size={10} className={Number(minEff || 0) > 0 ? 'text-[#FF5500]' : 'text-slate-400'} />
+                  <span>Fin / Téc.</span>
+                  {renderArrow({ kind: 'fin_tec' })}
                 </button>
+              </th>
+
+              <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                <div className="inline-flex items-center justify-end gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSort({ kind: 'eff' }, 'desc')}
+                    title="Ordenar por % Efect. (clic para invertir)"
+                    className={`inline-flex items-center justify-end gap-0.5 uppercase cursor-pointer ${
+                      sortField?.kind === 'eff'
+                        ? 'text-[#FF5500]'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <span>% Efect.</span>
+                    {renderArrow({ kind: 'eff' })}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => toggleNumPopover({ id: 'eff', label: '% Efect.' }, e)}
+                    title="Filtrar % efectividad mínimo"
+                    className="p-0.5 rounded hover:bg-slate-200/70 cursor-pointer"
+                  >
+                    <Filter
+                      size={10}
+                      className={Number(numMinFilters['eff'] || 0) > 0 ? 'text-[#FF5500]' : 'text-slate-400'}
+                    />
+                  </button>
+                </div>
               </th>
             </tr>
           </thead>
@@ -331,81 +535,79 @@ export function SectoresEstadosMatrix({
         </table>
       </div>
 
-      {openPopover && popoverCoords && (
+      {activeNumTarget && popoverCoords && (
         <div
           onMouseDown={(e) => e.stopPropagation()}
           style={{ top: popoverCoords.top, left: popoverCoords.left }}
-          className="fixed z-50 w-48 bg-white border border-slate-200 rounded-2xl shadow-2xl p-3 text-xs text-slate-700 space-y-2"
+          className="fixed z-50 w-52 bg-white border border-slate-200 rounded-2xl shadow-2xl p-3 text-xs text-slate-700 space-y-2"
         >
-          {openPopover === 'techs' && (
-            <>
-              <label className="block text-[11px] text-slate-500">Mín. técnicos activos</label>
-              <input
-                type="number"
-                autoFocus
-                min={0}
-                placeholder="Ej. 5"
-                value={minTechs}
-                onChange={(e) => setMinTechs(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2 py-1 text-xs focus:outline-none focus:border-[#FF5500]"
-              />
-              <div className="flex justify-between text-[11px]">
-                <button type="button" onClick={() => setMinTechs('')} className="text-slate-400 cursor-pointer">
-                  Limpiar
-                </button>
-                <button type="button" onClick={() => setOpenPopover(null)} className="text-[#FF5500] font-medium cursor-pointer">
-                  Listo
-                </button>
-              </div>
-            </>
-          )}
-
-          {openPopover === 'total' && (
-            <>
-              <label className="block text-[11px] text-slate-500">Mínimo de órdenes</label>
-              <input
-                type="number"
-                autoFocus
-                min={0}
-                placeholder="Ej. 20"
-                value={minTotal}
-                onChange={(e) => setMinTotal(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2 py-1 text-xs focus:outline-none focus:border-[#FF5500]"
-              />
-              <div className="flex justify-between text-[11px]">
-                <button type="button" onClick={() => setMinTotal('')} className="text-slate-400 cursor-pointer">
-                  Limpiar
-                </button>
-                <button type="button" onClick={() => setOpenPopover(null)} className="text-[#FF5500] font-medium cursor-pointer">
-                  Listo
-                </button>
-              </div>
-            </>
-          )}
-
-          {openPopover === 'eff' && (
-            <>
-              <label className="block text-[11px] text-slate-500">% efectividad mínimo</label>
-              <input
-                type="number"
-                autoFocus
-                min={0}
-                max={100}
-                placeholder="Ej. 30"
-                value={minEff}
-                onChange={(e) => setMinEff(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2 py-1 text-xs focus:outline-none focus:border-[#FF5500]"
-              />
-              <div className="flex justify-between text-[11px]">
-                <button type="button" onClick={() => setMinEff('')} className="text-slate-400 cursor-pointer">
-                  Limpiar
-                </button>
-                <button type="button" onClick={() => setOpenPopover(null)} className="text-[#FF5500] font-medium cursor-pointer">
-                  Listo
-                </button>
-              </div>
-            </>
-          )}
+          <div className="text-[11px] font-semibold text-slate-800">
+            {activeNumTarget.label} — Orden y filtro
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                const f: SectorSortField =
+                  activeNumTarget.id === 'techs'
+                    ? { kind: 'techs' }
+                    : activeNumTarget.id === 'total'
+                      ? { kind: 'total' }
+                      : activeNumTarget.id === 'eff'
+                        ? { kind: 'eff' }
+                        : { kind: 'state_col', estado: activeNumTarget.id.slice(6) };
+                applySort(f, 'desc');
+              }}
+              className="px-2 py-1 rounded-lg bg-slate-50 hover:bg-[#FFF0E5] hover:text-[#FF5500] border border-slate-200 text-[10.5px] font-medium cursor-pointer"
+            >
+              Mayor a menor
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const f: SectorSortField =
+                  activeNumTarget.id === 'techs'
+                    ? { kind: 'techs' }
+                    : activeNumTarget.id === 'total'
+                      ? { kind: 'total' }
+                      : activeNumTarget.id === 'eff'
+                        ? { kind: 'eff' }
+                        : { kind: 'state_col', estado: activeNumTarget.id.slice(6) };
+                applySort(f, 'asc');
+              }}
+              className="px-2 py-1 rounded-lg bg-slate-50 hover:bg-[#FFF0E5] hover:text-[#FF5500] border border-slate-200 text-[10.5px] font-medium cursor-pointer"
+            >
+              Menor a mayor
+            </button>
+          </div>
+          <div>
+            <label className="block text-[10.5px] text-slate-500 mb-1">Valor mínimo</label>
+            <input
+              type="number"
+              autoFocus
+              min={0}
+              placeholder="Ej. 5"
+              value={numMinFilters[activeNumTarget.id] || ''}
+              onChange={(e) => setNumMin(activeNumTarget.id, e.target.value)}
+              className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2 py-1 text-xs focus:outline-none focus:border-[#FF5500]"
+            />
+          </div>
+          <div className="flex justify-between text-[11px]">
+            <button
+              type="button"
+              onClick={() => setNumMin(activeNumTarget.id, '')}
+              className="text-slate-400 hover:text-slate-700 cursor-pointer"
+            >
+              Limpiar
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveNumTarget(null)}
+              className="text-[#FF5500] font-medium cursor-pointer"
+            >
+              Listo
+            </button>
+          </div>
         </div>
       )}
     </div>

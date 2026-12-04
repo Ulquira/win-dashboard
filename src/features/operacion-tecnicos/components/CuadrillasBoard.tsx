@@ -8,6 +8,8 @@ import {
   Filter,
   RotateCcw,
   Check,
+  ArrowUp,
+  ArrowDown,
 } from 'lucide-react';
 import {
   CrewItem,
@@ -17,7 +19,7 @@ import {
   EstadoSummaryItem,
 } from '../types/tecnicos.types';
 
-// === SEGMENTO: TIPOS Y CONSTANTES COMPACTAS DE CUADRILLAS ===
+// === SEGMENTO: TIPOS DE ORDENAMIENTO Y FILTROS DE TABLA ===
 interface CuadrillasBoardProps {
   crews: CrewItem[];
   allStates: EstadoSummaryItem[];
@@ -33,11 +35,26 @@ interface CuadrillasBoardProps {
   onSelectCrew: (crew: CrewItem) => void;
 }
 
-type ColumnPopoverKey = 'cuadrilla' | 'partner' | 'estado' | 'total' | null;
+type SortDirection = 'asc' | 'desc';
+type SortField =
+  | { kind: 'cuadrilla' }
+  | { kind: 'partner' }
+  | { kind: 'estado_op' }
+  | { kind: 'total' }
+  | { kind: 'prod' }
+  | { kind: 'state_col'; estado: string };
+
+type ColumnPopoverKey = 'cuadrilla' | 'partner' | 'estado' | 'num_col' | null;
 
 interface PopoverCoords {
   top: number;
   left: number;
+}
+
+interface NumFilterTarget {
+  id: string;
+  label: string;
+  getValue: (c: CrewItem) => number;
 }
 
 const STATE_BADGE: Record<CrewOperationalState, { label: string; cls: string }> = {
@@ -70,7 +87,29 @@ function shortHeaderLabel(raw: string): string {
   return raw.length > 10 ? `${raw.slice(0, 9)}.` : raw;
 }
 
-// === SEGMENTO: TABLERO DE PRODUCTIVIDAD SIN CORTES DE POPOVER ===
+function getSortKeyId(field: SortField): string {
+  if (field.kind === 'state_col') return `state:${field.estado}`;
+  return field.kind;
+}
+
+function getCrewSortValue(c: CrewItem, field: SortField): string | number {
+  switch (field.kind) {
+    case 'cuadrilla':
+      return String(c.cuadrilla || '').toLowerCase();
+    case 'partner':
+      return `${c.partner || ''} ${c.zona || ''}`.toLowerCase();
+    case 'estado_op':
+      return STATE_BADGE[c.estado_operativo]?.label.toLowerCase() || '';
+    case 'total':
+      return Number(c.total || 0);
+    case 'prod':
+      return Number(c.efectividad_pct || 0);
+    case 'state_col':
+      return Number(c.estados?.[field.estado] || 0);
+  }
+}
+
+// === SEGMENTO: TABLERO DE PRODUCTIVIDAD CON DOBLE ACCIÓN (ORDENAR AL CLIC + FILTRO EN EMBUDO) ===
 export function CuadrillasBoard({
   crews,
   allStates,
@@ -85,11 +124,16 @@ export function CuadrillasBoard({
   onChangeLayoutMode,
   onSelectCrew,
 }: CuadrillasBoardProps) {
+  const [sortField, setSortField] = useState<SortField | null>(null);
+  const [sortDir, setSortDir] = useState<SortDirection>('desc');
+
   const [openPopover, setOpenPopover] = useState<ColumnPopoverKey>(null);
   const [popoverCoords, setPopoverCoords] = useState<PopoverCoords | null>(null);
+  const [activeNumTarget, setActiveNumTarget] = useState<NumFilterTarget | null>(null);
+
   const [selectedPartners, setSelectedPartners] = useState<string[]>([]);
   const [selectedEstadosOperativos, setSelectedEstadosOperativos] = useState<CrewOperationalState[]>([]);
-  const [minTotal, setMinTotal] = useState<string>('');
+  const [numMinFilters, setNumMinFilters] = useState<Record<string, string>>({});
   const [partnerSearch, setPartnerSearch] = useState<string>('');
 
   const boardRef = useRef<HTMLDivElement | null>(null);
@@ -99,6 +143,7 @@ export function CuadrillasBoard({
     const onDocClick = (e: MouseEvent) => {
       if (boardRef.current && !boardRef.current.contains(e.target as Node)) {
         setOpenPopover(null);
+        setActiveNumTarget(null);
       }
     };
     document.addEventListener('mousedown', onDocClick);
@@ -108,33 +153,57 @@ export function CuadrillasBoard({
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const closeOnScroll = () => setOpenPopover(null);
+    const closeOnScroll = () => {
+      setOpenPopover(null);
+      setActiveNumTarget(null);
+    };
     el.addEventListener('scroll', closeOnScroll, { passive: true });
     return () => el.removeEventListener('scroll', closeOnScroll);
   }, []);
 
-  const openColPopover = (key: Exclude<ColumnPopoverKey, null>, e: React.MouseEvent<HTMLButtonElement>) => {
+  const fmt = (n?: number) => Number(n || 0).toLocaleString('es-PE');
+  const pct = (n?: number | null) =>
+    n === null || n === undefined ? '-' : `${n.toFixed(1).replace('.', ',')}%`;
+
+  // === SEGMENTO: ORDENAMIENTO INVERSIBLE AL HACER CLIC EN LA ETIQUETA DE COLUMNA ===
+  const handleToggleSort = (field: SortField, defaultDir: SortDirection = 'desc') => {
+    const currentId = sortField ? getSortKeyId(sortField) : null;
+    const nextId = getSortKeyId(field);
+    if (currentId === nextId) {
+      setSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setSortField(field);
+      setSortDir(defaultDir);
+    }
+  };
+
+  const applySortDirection = (field: SortField, dir: SortDirection) => {
+    setSortField(field);
+    setSortDir(dir);
+  };
+
+  const openPopoverAt = (
+    key: Exclude<ColumnPopoverKey, null>,
+    e: React.MouseEvent<HTMLButtonElement>,
+    numTarget?: NumFilterTarget
+  ) => {
     e.stopPropagation();
-    if (openPopover === key) {
+    const nextTargetId = numTarget?.id || null;
+    if (openPopover === key && (activeNumTarget?.id || null) === nextTargetId) {
       setOpenPopover(null);
+      setActiveNumTarget(null);
       return;
     }
     const rect = e.currentTarget.getBoundingClientRect();
-    const popWidth = key === 'partner' || key === 'cuadrilla' ? 256 : 196;
-    const clampedLeft = Math.max(
-      12,
-      Math.min(rect.left, window.innerWidth - popWidth - 16)
-    );
+    const popWidth = key === 'partner' || key === 'cuadrilla' ? 256 : 210;
+    const clampedLeft = Math.max(12, Math.min(rect.left, window.innerWidth - popWidth - 16));
     setPopoverCoords({
       top: rect.bottom + 6,
       left: clampedLeft,
     });
+    setActiveNumTarget(numTarget || null);
     setOpenPopover(key);
   };
-
-  const fmt = (n?: number) => Number(n || 0).toLocaleString('es-PE');
-  const pct = (n?: number | null) =>
-    n === null || n === undefined ? '-' : `${n.toFixed(1).replace('.', ',')}%`;
 
   const partnerOptions = useMemo(() => {
     const set = new Set<string>();
@@ -150,9 +219,24 @@ export function CuadrillasBoard({
     return partnerOptions.filter((p) => p.toLowerCase().includes(q));
   }, [partnerOptions, partnerSearch]);
 
+  const getNumColValue = (c: CrewItem, keyId: string): number => {
+    if (keyId === 'total') return Number(c.total || 0);
+    if (keyId === 'prod') return Number(c.efectividad_pct || 0);
+    if (keyId.startsWith('state:')) {
+      const estName = keyId.slice(6);
+      return Number(c.estados?.[estName] || 0);
+    }
+    return 0;
+  };
+
+  const activeNumFilterKeys = useMemo(
+    () => Object.entries(numMinFilters).filter(([, v]) => String(v).trim() !== '' && Number(v) > 0),
+    [numMinFilters]
+  );
+
+  // === SEGMENTO: FILTRADO Y ORDENAMIENTO COMBINADO EN MEMORIA ===
   const visibleCrews = useMemo(() => {
-    const minVal = Number(minTotal || 0);
-    return crews.filter((c) => {
+    const filtered = crews.filter((c) => {
       if (selectedPartners.length > 0 && !selectedPartners.includes(c.partner)) return false;
       if (selectedEstadosOperativos.length > 0) {
         const matchesAny = selectedEstadosOperativos.some((st) => {
@@ -170,18 +254,38 @@ export function CuadrillasBoard({
         });
         if (!matchesAny) return false;
       }
-      if (minVal > 0 && c.total < minVal) return false;
+
+      for (const [kId, rawMin] of activeNumFilterKeys) {
+        if (getNumColValue(c, kId) < Number(rawMin)) return false;
+      }
+
       return true;
     });
-  }, [crews, selectedPartners, selectedEstadosOperativos, minTotal]);
+
+    if (!sortField) return filtered;
+
+    const factor = sortDir === 'asc' ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      if (a.is_unassigned !== b.is_unassigned && sortField.kind !== 'cuadrilla') {
+        return a.is_unassigned ? 1 : -1;
+      }
+      const va = getCrewSortValue(a, sortField);
+      const vb = getCrewSortValue(b, sortField);
+      if (typeof va === 'number' && typeof vb === 'number') {
+        return (va - vb) * factor || String(a.cuadrilla).localeCompare(String(b.cuadrilla));
+      }
+      return String(va).localeCompare(String(vb), 'es') * factor;
+    });
+  }, [crews, selectedPartners, selectedEstadosOperativos, activeNumFilterKeys, sortField, sortDir]);
 
   const hasColumnFilters =
     Boolean(localSearch.trim()) ||
     selectedPartners.length > 0 ||
     selectedEstadosOperativos.length > 0 ||
-    Number(minTotal || 0) > 0 ||
+    activeNumFilterKeys.length > 0 ||
     quickFilter !== 'TODAS' ||
-    zonaFilter !== 'TODAS';
+    zonaFilter !== 'TODAS' ||
+    Boolean(sortField);
 
   const clearColumnFilters = () => {
     onChangeLocalSearch('');
@@ -189,9 +293,11 @@ export function CuadrillasBoard({
     onChangeZona('TODAS');
     setSelectedPartners([]);
     setSelectedEstadosOperativos([]);
-    setMinTotal('');
+    setNumMinFilters({});
     setPartnerSearch('');
+    setSortField(null);
     setOpenPopover(null);
+    setActiveNumTarget(null);
   };
 
   const togglePartner = (p: string) => {
@@ -203,6 +309,28 @@ export function CuadrillasBoard({
   const toggleEstadoOp = (st: CrewOperationalState) => {
     setSelectedEstadosOperativos((prev) =>
       prev.includes(st) ? prev.filter((x) => x !== st) : [...prev, st]
+    );
+  };
+
+  const setNumMinForKey = (keyId: string, val: string) => {
+    setNumMinFilters((prev) => {
+      const next = { ...prev };
+      if (val === '' || Number(val) <= 0) {
+        delete next[keyId];
+      } else {
+        next[keyId] = val;
+      }
+      return next;
+    });
+  };
+
+  const renderSortArrow = (field: SortField) => {
+    const isSorted = sortField && getSortKeyId(sortField) === getSortKeyId(field);
+    if (!isSorted) return null;
+    return sortDir === 'asc' ? (
+      <ArrowUp size={11} className="text-[#FF5500] shrink-0" />
+    ) : (
+      <ArrowDown size={11} className="text-[#FF5500] shrink-0" />
     );
   };
 
@@ -272,7 +400,7 @@ export function CuadrillasBoard({
               onClick={clearColumnFilters}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10.5px] font-medium cursor-pointer"
             >
-              <RotateCcw size={11} /> Limpiar filtros
+              <RotateCcw size={11} /> Limpiar filtros y orden
             </button>
           )}
         </div>
@@ -356,90 +484,228 @@ export function CuadrillasBoard({
         ))}
       </div>
 
-      {/* === SEGMENTO: TABLA CON CABECERA LIMPIA === */}
+      {/* === SEGMENTO: TABLA CON DOBLE ACCIÓN EN CABECERA (CLIC ORDENA / EMBUDO FILTRA) === */}
       {layoutMode === 'TABLE' ? (
         <div ref={scrollRef} className="overflow-x-auto max-h-[560px] border border-slate-100 rounded-xl">
           <table className="w-full text-xs min-w-[1040px]">
             <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-[10.5px] font-semibold uppercase text-slate-500">
               <tr>
+                {/* Cuadrilla: clic ordena texto A-Z/Z-A, embudo filtra por texto */}
                 <th className="py-2.5 px-3 text-left">
-                  <button
-                    type="button"
-                    onClick={(e) => openColPopover('cuadrilla', e)}
-                    className={`inline-flex items-center gap-1 uppercase cursor-pointer ${
-                      localSearch.trim() ? 'text-[#FF5500]' : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    <span>Cuadrilla</span>
-                    <Filter size={11} className={localSearch.trim() ? 'text-[#FF5500]' : 'text-slate-400'} />
-                  </button>
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSort({ kind: 'cuadrilla' }, 'asc')}
+                      title="Ordenar por cuadrilla (clic para invertir)"
+                      className={`inline-flex items-center gap-1 uppercase cursor-pointer ${
+                        sortField?.kind === 'cuadrilla'
+                          ? 'text-[#FF5500]'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <span>Cuadrilla</span>
+                      {renderSortArrow({ kind: 'cuadrilla' })}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => openPopoverAt('cuadrilla', e)}
+                      title="Filtrar cuadrilla"
+                      className="p-0.5 rounded hover:bg-slate-200/70 cursor-pointer"
+                    >
+                      <Filter
+                        size={11}
+                        className={localSearch.trim() ? 'text-[#FF5500]' : 'text-slate-400'}
+                      />
+                    </button>
+                  </div>
                 </th>
 
+                {/* Partner / Sector: clic ordena, embudo filtra selección */}
                 <th className="py-2.5 px-2.5 text-left">
-                  <button
-                    type="button"
-                    onClick={(e) => openColPopover('partner', e)}
-                    className={`inline-flex items-center gap-1 uppercase cursor-pointer ${
-                      selectedPartners.length > 0
-                        ? 'text-[#FF5500]'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    <span>Partner / Sector</span>
-                    <Filter
-                      size={11}
-                      className={selectedPartners.length > 0 ? 'text-[#FF5500]' : 'text-slate-400'}
-                    />
-                  </button>
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSort({ kind: 'partner' }, 'asc')}
+                      title="Ordenar por partner / sector (clic para invertir)"
+                      className={`inline-flex items-center gap-1 uppercase cursor-pointer ${
+                        sortField?.kind === 'partner'
+                          ? 'text-[#FF5500]'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <span>Partner / Sector</span>
+                      {renderSortArrow({ kind: 'partner' })}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => openPopoverAt('partner', e)}
+                      title="Filtrar por partner"
+                      className="p-0.5 rounded hover:bg-slate-200/70 cursor-pointer"
+                    >
+                      <Filter
+                        size={11}
+                        className={selectedPartners.length > 0 ? 'text-[#FF5500]' : 'text-slate-400'}
+                      />
+                    </button>
+                  </div>
                 </th>
 
+                {/* Estado: clic ordena, embudo filtra condición */}
                 <th className="py-2.5 px-2 text-center">
-                  <button
-                    type="button"
-                    onClick={(e) => openColPopover('estado', e)}
-                    className={`inline-flex items-center gap-1 uppercase cursor-pointer ${
-                      selectedEstadosOperativos.length > 0
-                        ? 'text-[#FF5500]'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    <span>Estado</span>
-                    <Filter
-                      size={11}
-                      className={
-                        selectedEstadosOperativos.length > 0 ? 'text-[#FF5500]' : 'text-slate-400'
-                      }
-                    />
-                  </button>
+                  <div className="inline-flex items-center justify-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSort({ kind: 'estado_op' }, 'asc')}
+                      title="Ordenar por estado (clic para invertir)"
+                      className={`inline-flex items-center gap-1 uppercase cursor-pointer ${
+                        sortField?.kind === 'estado_op'
+                          ? 'text-[#FF5500]'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <span>Estado</span>
+                      {renderSortArrow({ kind: 'estado_op' })}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => openPopoverAt('estado', e)}
+                      title="Filtrar por estado"
+                      className="p-0.5 rounded hover:bg-slate-200/70 cursor-pointer"
+                    >
+                      <Filter
+                        size={11}
+                        className={
+                          selectedEstadosOperativos.length > 0 ? 'text-[#FF5500]' : 'text-slate-400'
+                        }
+                      />
+                    </button>
+                  </div>
                 </th>
 
+                {/* Total: clic ordena mayor/menor e inverso, embudo filtra mínimo y ordena */}
                 <th className="py-2.5 px-2.5 text-right bg-slate-100/70 text-slate-800">
-                  <button
-                    type="button"
-                    onClick={(e) => openColPopover('total', e)}
-                    className={`inline-flex items-center justify-end gap-1 uppercase cursor-pointer ${
-                      Number(minTotal || 0) > 0 ? 'text-[#FF5500]' : 'text-slate-700'
-                    }`}
-                  >
-                    <span>Total</span>
-                    <Filter
-                      size={11}
-                      className={Number(minTotal || 0) > 0 ? 'text-[#FF5500]' : 'text-slate-400'}
-                    />
-                  </button>
+                  <div className="inline-flex items-center justify-end gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSort({ kind: 'total' }, 'desc')}
+                      title="Ordenar por Total (clic para invertir)"
+                      className={`inline-flex items-center gap-1 uppercase cursor-pointer ${
+                        sortField?.kind === 'total' ? 'text-[#FF5500]' : 'text-slate-700 hover:text-slate-900'
+                      }`}
+                    >
+                      <span>Total</span>
+                      {renderSortArrow({ kind: 'total' })}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) =>
+                        openPopoverAt('num_col', e, {
+                          id: 'total',
+                          label: 'Total',
+                          getValue: (c) => Number(c.total || 0),
+                        })
+                      }
+                      title="Filtrar u ordenar Total"
+                      className="p-0.5 rounded hover:bg-slate-200/70 cursor-pointer"
+                    >
+                      <Filter
+                        size={11}
+                        className={
+                          Number(numMinFilters['total'] || 0) > 0
+                            ? 'text-[#FF5500]'
+                            : 'text-slate-400'
+                        }
+                      />
+                    </button>
+                  </div>
                 </th>
 
-                {allStates.map((st) => (
-                  <th
-                    key={st.estado}
-                    title={st.estado}
-                    className="py-2.5 px-2 text-right whitespace-nowrap"
-                  >
-                    {shortHeaderLabel(st.estado)}
-                  </th>
-                ))}
+                {/* Columnas numéricas de cada estado OT: clic ordena mayor/menor e inverso, embudo filtra mínimo */}
+                {allStates.map((st) => {
+                  const keyId = `state:${st.estado}`;
+                  const field: SortField = { kind: 'state_col', estado: st.estado };
+                  const isSorted = sortField && getSortKeyId(sortField) === keyId;
+                  const hasMin = Number(numMinFilters[keyId] || 0) > 0;
 
-                <th className="py-2.5 px-2.5 text-right whitespace-nowrap">% Prod.</th>
+                  return (
+                    <th
+                      key={st.estado}
+                      title={`${st.estado} — Clic ordena mayor/menor o inverso, embudo filtra`}
+                      className="py-2.5 px-2 text-right whitespace-nowrap"
+                    >
+                      <div className="inline-flex items-center justify-end gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleSort(field, 'desc')}
+                          className={`inline-flex items-center gap-0.5 uppercase cursor-pointer ${
+                            isSorted ? 'text-[#FF5500]' : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <span>{shortHeaderLabel(st.estado)}</span>
+                          {renderSortArrow(field)}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) =>
+                            openPopoverAt('num_col', e, {
+                              id: keyId,
+                              label: shortHeaderLabel(st.estado),
+                              getValue: (c) => Number(c.estados?.[st.estado] || 0),
+                            })
+                          }
+                          title={`Filtrar u ordenar ${st.estado}`}
+                          className="p-0.5 rounded hover:bg-slate-200/70 cursor-pointer"
+                        >
+                          <Filter
+                            size={10}
+                            className={hasMin ? 'text-[#FF5500]' : 'text-slate-400'}
+                          />
+                        </button>
+                      </div>
+                    </th>
+                  );
+                })}
+
+                {/* % Prod.: clic ordena mayor/menor e inverso, embudo filtra % mínimo */}
+                <th className="py-2.5 px-2.5 text-right whitespace-nowrap">
+                  <div className="inline-flex items-center justify-end gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSort({ kind: 'prod' }, 'desc')}
+                      title="Ordenar por % Productividad (clic para invertir)"
+                      className={`inline-flex items-center gap-1 uppercase cursor-pointer ${
+                        sortField?.kind === 'prod'
+                          ? 'text-[#FF5500]'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <span>% Prod.</span>
+                      {renderSortArrow({ kind: 'prod' })}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) =>
+                        openPopoverAt('num_col', e, {
+                          id: 'prod',
+                          label: '% Prod.',
+                          getValue: (c) => Number(c.efectividad_pct || 0),
+                        })
+                      }
+                      title="Filtrar u ordenar % Productividad"
+                      className="p-0.5 rounded hover:bg-slate-200/70 cursor-pointer"
+                    >
+                      <Filter
+                        size={10}
+                        className={
+                          Number(numMinFilters['prod'] || 0) > 0
+                            ? 'text-[#FF5500]'
+                            : 'text-slate-400'
+                        }
+                      />
+                    </button>
+                  </div>
+                </th>
+
                 <th className="py-2.5 px-2.5 text-right whitespace-nowrap">Horarios</th>
               </tr>
             </thead>
@@ -591,15 +857,31 @@ export function CuadrillasBoard({
         </div>
       )}
 
-      {/* === SEGMENTO: POPOVER FLOTANTE SIN RECORTE POR SCROLL === */}
+      {/* === SEGMENTO: POPOVER FLOTANTE DE ORDENAMIENTO Y FILTRO POR COLUMNA === */}
       {openPopover && popoverCoords && (
         <div
           onMouseDown={(e) => e.stopPropagation()}
           style={{ top: popoverCoords.top, left: popoverCoords.left }}
-          className="fixed z-50 w-64 bg-white border border-slate-200 rounded-2xl shadow-2xl p-3 text-xs text-slate-700 space-y-2"
+          className="fixed z-50 w-60 bg-white border border-slate-200 rounded-2xl shadow-2xl p-3 text-xs text-slate-700 space-y-2.5"
         >
           {openPopover === 'cuadrilla' && (
             <>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => applySortDirection({ kind: 'cuadrilla' }, 'asc')}
+                  className="px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-[#FFF0E5] hover:text-[#FF5500] border border-slate-200 text-[11px] font-medium cursor-pointer"
+                >
+                  A → Z
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applySortDirection({ kind: 'cuadrilla' }, 'desc')}
+                  className="px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-[#FFF0E5] hover:text-[#FF5500] border border-slate-200 text-[11px] font-medium cursor-pointer"
+                >
+                  Z → A
+                </button>
+              </div>
               <input
                 type="text"
                 autoFocus
@@ -629,6 +911,22 @@ export function CuadrillasBoard({
 
           {openPopover === 'partner' && (
             <>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => applySortDirection({ kind: 'partner' }, 'asc')}
+                  className="px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-[#FFF0E5] hover:text-[#FF5500] border border-slate-200 text-[11px] font-medium cursor-pointer"
+                >
+                  A → Z
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applySortDirection({ kind: 'partner' }, 'desc')}
+                  className="px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-[#FFF0E5] hover:text-[#FF5500] border border-slate-200 text-[11px] font-medium cursor-pointer"
+                >
+                  Z → A
+                </button>
+              </div>
               <input
                 type="text"
                 autoFocus
@@ -637,7 +935,7 @@ export function CuadrillasBoard({
                 onChange={(e) => setPartnerSearch(e.target.value)}
                 className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#FF5500]"
               />
-              <div className="max-h-48 overflow-y-auto space-y-1 pr-0.5">
+              <div className="max-h-44 overflow-y-auto space-y-1 pr-0.5">
                 {filteredPartnerOptions.map((p) => {
                   const checked = selectedPartners.includes(p);
                   return (
@@ -676,6 +974,22 @@ export function CuadrillasBoard({
 
           {openPopover === 'estado' && (
             <>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => applySortDirection({ kind: 'estado_op' }, 'asc')}
+                  className="px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-[#FFF0E5] hover:text-[#FF5500] border border-slate-200 text-[11px] font-medium cursor-pointer"
+                >
+                  A → Z
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applySortDirection({ kind: 'estado_op' }, 'desc')}
+                  className="px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-[#FFF0E5] hover:text-[#FF5500] border border-slate-200 text-[11px] font-medium cursor-pointer"
+                >
+                  Z → A
+                </button>
+              </div>
               <div className="space-y-1">
                 {(Object.keys(STATE_BADGE) as CrewOperationalState[]).map((stKey) => {
                   const checked = selectedEstadosOperativos.includes(stKey);
@@ -713,29 +1027,69 @@ export function CuadrillasBoard({
             </>
           )}
 
-          {openPopover === 'total' && (
+          {openPopover === 'num_col' && activeNumTarget && (
             <>
-              <label className="block text-[11px] text-slate-500">Mínimo de órdenes</label>
-              <input
-                type="number"
-                autoFocus
-                min={0}
-                placeholder="Ej. 3"
-                value={minTotal}
-                onChange={(e) => setMinTotal(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#FF5500]"
-              />
+              <div className="text-[11px] font-semibold text-slate-800">
+                {activeNumTarget.label} — Orden y filtro
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const f: SortField =
+                      activeNumTarget.id === 'total'
+                        ? { kind: 'total' }
+                        : activeNumTarget.id === 'prod'
+                          ? { kind: 'prod' }
+                          : { kind: 'state_col', estado: activeNumTarget.id.slice(6) };
+                    applySortDirection(f, 'desc');
+                  }}
+                  className="px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-[#FFF0E5] hover:text-[#FF5500] border border-slate-200 text-[11px] font-medium cursor-pointer"
+                >
+                  Mayor a menor
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const f: SortField =
+                      activeNumTarget.id === 'total'
+                        ? { kind: 'total' }
+                        : activeNumTarget.id === 'prod'
+                          ? { kind: 'prod' }
+                          : { kind: 'state_col', estado: activeNumTarget.id.slice(6) };
+                    applySortDirection(f, 'asc');
+                  }}
+                  className="px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-[#FFF0E5] hover:text-[#FF5500] border border-slate-200 text-[11px] font-medium cursor-pointer"
+                >
+                  Menor a mayor
+                </button>
+              </div>
+              <div>
+                <label className="block text-[10.5px] text-slate-500 mb-1">Valor mínimo</label>
+                <input
+                  type="number"
+                  autoFocus
+                  min={0}
+                  placeholder="Ej. 1"
+                  value={numMinFilters[activeNumTarget.id] || ''}
+                  onChange={(e) => setNumMinForKey(activeNumTarget.id, e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#FF5500]"
+                />
+              </div>
               <div className="flex justify-between text-[11px]">
                 <button
                   type="button"
-                  onClick={() => setMinTotal('')}
+                  onClick={() => setNumMinForKey(activeNumTarget.id, '')}
                   className="text-slate-400 hover:text-slate-700 cursor-pointer"
                 >
                   Limpiar
                 </button>
                 <button
                   type="button"
-                  onClick={() => setOpenPopover(null)}
+                  onClick={() => {
+                    setOpenPopover(null);
+                    setActiveNumTarget(null);
+                  }}
                   className="text-[#FF5500] font-medium cursor-pointer"
                 >
                   Listo
