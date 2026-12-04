@@ -586,7 +586,7 @@ router.get('/operations/tecnicos', async (req: Request, res: Response) => {
 
   const service = enforceRoleServiceScope(req, rawService);
   const searchQ = String(q || '').trim();
-  const cacheKey = `ops_tecnicos_v1_${startDate}_${endDate}_${service}_${searchQ}_${ignoreDates}`;
+  const cacheKey = `ops_tecnicos_v2_${startDate}_${endDate}_${service}_${searchQ}_${ignoreDates}`;
 
   try {
     await loadTipoServicioCacheIfNeeded();

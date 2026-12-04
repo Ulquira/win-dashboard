@@ -1,9 +1,9 @@
 import { useState, useMemo, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { fetchOperacionTecnicos } from '../services/tecnicosService';
-import { CrewItem, CrewQuickFilter } from '../types/tecnicos.types';
+import type { CrewItem, CrewQuickFilter } from '../types/tecnicos.types';
 
-// === SEGMENTO: HOOK DE ESTADO, CONSULTA Y FILTRADO REACTIVO EN MEMORIA ===
+// === SEGMENTO: ESTADO LOCAL Y PARÁMETROS DEL HOOK ===
 export function useOperacionTecnicos(params: {
   startDate: string;
   endDate: string;
@@ -12,12 +12,14 @@ export function useOperacionTecnicos(params: {
   ignoreDates: boolean;
   consultTrigger: number;
 }) {
-  const [debouncedQ, setDebouncedQ] = useState(params.globalSearch);
+  const [debouncedQ, setDebouncedQ] = useState<string>(params.globalSearch);
   const [quickFilter, setQuickFilter] = useState<CrewQuickFilter>('TODAS');
+  const [estadoFilter, setEstadoFilter] = useState<string>('TODOS');
   const [partnerFilter, setPartnerFilter] = useState<string>('TODOS');
   const [zonaFilter, setZonaFilter] = useState<string>('TODAS');
   const [localCrewSearch, setLocalCrewSearch] = useState<string>('');
-  const [layoutMode, setLayoutMode] = useState<'CARDS' | 'TABLE'>('CARDS');
+  const [localSectorSearch, setLocalSectorSearch] = useState<string>('');
+  const [layoutMode, setLayoutMode] = useState<'TABLE' | 'CARDS'>('TABLE');
   const [selectedCrew, setSelectedCrew] = useState<CrewItem | null>(null);
 
   useEffect(() => {
@@ -25,6 +27,7 @@ export function useOperacionTecnicos(params: {
     return () => clearTimeout(t);
   }, [params.globalSearch]);
 
+  // === SEGMENTO: CONSULTA REACT QUERY AL BACKEND DE TÉCNICOS ===
   const query = useQuery({
     queryKey: [
       'operacionTecnicos',
@@ -49,12 +52,9 @@ export function useOperacionTecnicos(params: {
     staleTime: 1000 * 45,
   });
 
+  // === SEGMENTO: CATÁLOGO DE SECTORES Y FILTRADO EN MEMORIA ===
   const zonesList = useMemo(() => {
-    const set = new Set<string>();
-    for (const c of query.data?.crews || []) {
-      if (c.zona) set.add(c.zona);
-    }
-    return Array.from(set).sort();
+    return (query.data?.bySector || []).map((s) => s.sector);
   }, [query.data]);
 
   const filteredCrews = useMemo(() => {
@@ -63,18 +63,18 @@ export function useOperacionTecnicos(params: {
 
     return all.filter((c) => {
       if (partnerFilter !== 'TODOS' && c.partner !== partnerFilter) return false;
-      if (zonaFilter !== 'TODAS' && c.zona !== zonaFilter) return false;
+      if (zonaFilter !== 'TODAS' && !c.sectores.includes(zonaFilter) && c.zona !== zonaFilter) {
+        return false;
+      }
+      if (estadoFilter !== 'TODOS' && !(Number(c.estados?.[estadoFilter] || 0) > 0)) {
+        return false;
+      }
 
       if (quickFilter === 'SIN_MOVIMIENTO' && c.estado_operativo !== 'SIN_MOVIMIENTO') return false;
       if (quickFilter === 'PARADA' && c.estado_operativo !== 'PARADA') return false;
       if (quickFilter === 'EN_EJECUCION' && c.estado_operativo !== 'EN_EJECUCION') return false;
       if (quickFilter === 'COMPLETADA' && c.estado_operativo !== 'COMPLETADA') return false;
-      if (
-        quickFilter === 'INCUMPLE_PRIMER_TRAMO' &&
-        (c.primer_tramo_pct === null || c.primer_tramo_pct >= 100)
-      ) {
-        return false;
-      }
+      if (quickFilter === 'SIN_ASIGNAR' && !c.is_unassigned) return false;
 
       if (needle) {
         const hay = `${c.cuadrilla} ${c.partner} ${c.zona} ${c.servicios.join(' ')}`.toLowerCase();
@@ -83,7 +83,27 @@ export function useOperacionTecnicos(params: {
 
       return true;
     });
-  }, [query.data, partnerFilter, zonaFilter, quickFilter, localCrewSearch]);
+  }, [query.data, partnerFilter, zonaFilter, estadoFilter, quickFilter, localCrewSearch]);
+
+  const filteredSectors = useMemo(() => {
+    const all = query.data?.bySector || [];
+    const needle = localSectorSearch.trim().toLowerCase();
+    return all.filter((s) => {
+      if (estadoFilter !== 'TODOS' && !(Number(s.estados?.[estadoFilter] || 0) > 0)) return false;
+      if (needle && !s.sector.toLowerCase().includes(needle)) return false;
+      return true;
+    });
+  }, [query.data, estadoFilter, localSectorSearch]);
+
+  // === SEGMENTO: REINICIO RÁPIDO DE FILTROS INTERNOS ===
+  const resetAllLocalFilters = () => {
+    setQuickFilter('TODAS');
+    setEstadoFilter('TODOS');
+    setPartnerFilter('TODOS');
+    setZonaFilter('TODAS');
+    setLocalCrewSearch('');
+    setLocalSectorSearch('');
+  };
 
   return {
     data: query.data,
@@ -91,6 +111,8 @@ export function useOperacionTecnicos(params: {
     error: query.error ? (query.error as Error).message : null,
     quickFilter,
     setQuickFilter,
+    estadoFilter,
+    setEstadoFilter,
     partnerFilter,
     setPartnerFilter,
     zonaFilter,
@@ -98,10 +120,14 @@ export function useOperacionTecnicos(params: {
     zonesList,
     localCrewSearch,
     setLocalCrewSearch,
+    localSectorSearch,
+    setLocalSectorSearch,
     layoutMode,
     setLayoutMode,
     filteredCrews,
+    filteredSectors,
     selectedCrew,
     setSelectedCrew,
+    resetAllLocalFilters,
   };
 }

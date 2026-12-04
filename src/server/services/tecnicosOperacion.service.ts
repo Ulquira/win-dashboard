@@ -20,6 +20,8 @@ interface ScheduleColumnsMeta {
   wObsCol: string | null;
 }
 
+export type EstadoCategory = 'FIN' | 'CURSO' | 'PEND' | 'REGESTION' | 'CANCEL';
+
 let cachedSchemaMeta: ScheduleColumnsMeta | null = null;
 
 function classifyTableScheduleCols(cols: string[]) {
@@ -117,7 +119,7 @@ async function getScheduleColumnsMeta(): Promise<ScheduleColumnsMeta> {
   return cachedSchemaMeta;
 }
 
-// === SEGMENTO: UTILIDADES DE ZONA HORARIA PERÚ Y PARSEO DE TRAMOS / LLEGADAS ===
+// === SEGMENTO: UTILIDADES DE ZONA HORARIA PERÚ Y CLASIFICACIÓN DE ESTADOS ===
 function getLimaNow(): { todayYmd: string; nowMinutes: number; nowHm: string } {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Lima',
@@ -156,6 +158,56 @@ function cleanVal(raw: unknown): string {
     return '';
   }
   return s;
+}
+
+function classifyEstadoCategory(estRaw: string): EstadoCategory {
+  const lower = String(estRaw || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  if (
+    lower.includes('finaliz') ||
+    lower.includes('atendid') ||
+    lower.includes('complet') ||
+    lower.includes('cerrad') ||
+    lower.includes('instalad') ||
+    lower.includes('liquidad') ||
+    lower === 'ok'
+  ) {
+    return 'FIN';
+  }
+  if (
+    lower.includes('iniciad') ||
+    lower.includes('camino') ||
+    lower.includes('ruta') ||
+    lower.includes('ejecuc') ||
+    lower.includes('proceso') ||
+    lower.includes('sitio')
+  ) {
+    return 'CURSO';
+  }
+  if (
+    lower.includes('regesti') ||
+    lower.includes('reprogram') ||
+    lower.includes('derivad') ||
+    lower.includes('suspend') ||
+    lower.includes('suspens') ||
+    lower.includes('observad')
+  ) {
+    return 'REGESTION';
+  }
+  if (
+    lower.includes('cancel') ||
+    lower.includes('anul') ||
+    lower.includes('rechaz') ||
+    lower.includes('quiebre') ||
+    lower.includes('baja') ||
+    lower.includes('desist')
+  ) {
+    return 'CANCEL';
+  }
+  return 'PEND';
 }
 
 function parseHmToMinutes(raw: string): { minutes: number; hm: string } | null {
@@ -264,10 +316,7 @@ function extractTimestampsFromHistory(rawHist: string): {
     if (!hm) continue;
     lastChange = hm;
     const up = seg.toUpperCase();
-    if (
-      !arrival &&
-      /INICIAD|PROCESO|EN\s*SITIO|LLEGAD|EJECUC|CAMINO|RUTA/.test(up)
-    ) {
+    if (!arrival && /INICIAD|PROCESO|EN\s*SITIO|LLEGAD|EJECUC|CAMINO|RUTA/.test(up)) {
       arrival = hm;
     }
     if (/FINALIZ|ATENDID|COMPLET|CERRAD|LIQUIDAD/.test(up)) {
@@ -278,41 +327,7 @@ function extractTimestampsFromHistory(rawHist: string): {
   return { arrival, end, lastChange };
 }
 
-function classifyOrderBucket(estRaw: string): 'FIN' | 'CURSO' | 'CANCEL' | 'AGEND' {
-  const lower = String(estRaw || '').toLowerCase();
-  if (
-    lower.includes('finaliz') ||
-    lower.includes('atendid') ||
-    lower.includes('complet') ||
-    lower.includes('cerrad') ||
-    lower.includes('ok')
-  ) {
-    return 'FIN';
-  }
-  if (
-    lower.includes('iniciad') ||
-    lower.includes('camino') ||
-    lower.includes('ruta') ||
-    lower.includes('ejecuc') ||
-    lower.includes('proceso') ||
-    lower.includes('sitio')
-  ) {
-    return 'CURSO';
-  }
-  if (
-    lower.includes('cancel') ||
-    lower.includes('anul') ||
-    lower.includes('rechaz') ||
-    lower.includes('quiebre') ||
-    lower.includes('suspens') ||
-    lower.includes('regesti')
-  ) {
-    return 'CANCEL';
-  }
-  return 'AGEND';
-}
-
-// === SEGMENTO: CONSULTA Y MOTOR PRINCIPAL DE OPERACIÓN TÉCNICOS ===
+// === SEGMENTO: MOTOR PRINCIPAL DE PRODUCTIVIDAD TÉCNICOS Y SECTORES (TODOS LOS ESTADOS, CERO WSP) ===
 export async function queryTecnicosOperacion(
   startDate: string,
   endDate: string,
@@ -323,26 +338,16 @@ export async function queryTecnicosOperacion(
   const { todayYmd, nowMinutes, nowHm } = getLimaNow();
   const meta = await getScheduleColumnsMeta();
 
-  // Acotación inteligente a ventana táctica de hasta 15 días en modo histórico para proteger el pool MySQL
   let effStart = startDate;
   let effEnd = endDate;
   let rangeClamped = false;
 
   if (ignoreDates === 'true') {
     const d = new Date(`${todayYmd}T00:00:00Z`);
-    d.setUTCDate(d.getUTCDate() - 14);
+    d.setUTCDate(d.getUTCDate() - 29);
     effStart = d.toISOString().slice(0, 10);
     effEnd = todayYmd;
     rangeClamped = true;
-  } else {
-    const dStart = Date.parse(`${startDate}T00:00:00Z`);
-    const dEnd = Date.parse(`${endDate}T00:00:00Z`);
-    if (!Number.isNaN(dStart) && !Number.isNaN(dEnd) && (dEnd - dStart) / 86400000 > 31) {
-      const clampD = new Date(dEnd);
-      clampD.setUTCDate(clampD.getUTCDate() - 30);
-      effStart = clampD.toISOString().slice(0, 10);
-      rangeClamped = true;
-    }
   }
 
   const whereClauses: string[] = [`v.fecha_solicitud_dia >= ? AND v.fecha_solicitud_dia <= ?`];
@@ -364,8 +369,8 @@ export async function queryTecnicosOperacion(
       v.cuadrilla LIKE ? OR
       v.ops_partner LIKE ? OR
       v.partner LIKE ? OR
-      v.ops_zona LIKE ? OR
-      v.sector_operativo LIKE ?
+      v.sector_operativo LIKE ? OR
+      v.ops_zona LIKE ?
     )`);
     params.push(likeQ, likeQ, likeQ, likeQ, likeQ, likeQ, likeQ, likeQ, likeQ);
   }
@@ -386,18 +391,17 @@ export async function queryTecnicosOperacion(
       v.cliente,
       DATE_FORMAT(v.fecha_solicitud_dia, '%Y-%m-%d') AS fecha_sol,
       ${virtualTipoSql} AS servicio,
-      COALESCE(NULLIF(TRIM(v.ops_estado), ''), NULLIF(TRIM(v.estado_ot), ''), 'AGENDADA') AS estado_raw,
+      COALESCE(NULLIF(TRIM(v.ops_estado), ''), NULLIF(TRIM(v.estado_ot), ''), 'SIN ESTADO') AS estado_raw,
       COALESCE(NULLIF(TRIM(v.ops_partner), ''), NULLIF(TRIM(v.partner), ''), 'SIN PARTNER') AS partner_raw,
-      COALESCE(NULLIF(TRIM(v.ops_cuadrilla), ''), NULLIF(TRIM(v.cuadrilla), ''), 'SIN ASIGNAR') AS cuadrilla_raw,
-      COALESCE(NULLIF(TRIM(v.ops_zona), ''), NULLIF(TRIM(v.sector_operativo), ''), 'SIN ZONA') AS zona_raw,
+      COALESCE(NULLIF(TRIM(v.ops_cuadrilla), ''), NULLIF(TRIM(v.cuadrilla), ''), 'SIN CUADRILLA') AS cuadrilla_raw,
+      COALESCE(NULLIF(TRIM(v.sector_operativo), ''), NULLIF(TRIM(v.ops_zona), ''), 'SIN SECTOR') AS sector_raw,
       v.distrito,
-      v.ops_motivo_fin AS motivo_fin,
-      COALESCE(v.ingreso_tracking, 'NO') AS ingreso_tracking
+      v.ops_motivo_fin AS motivo_fin
       ${mfExtras.length > 0 ? `, ${mfExtras.join(', ')}` : ''}
     FROM mat_funnel_casos_360 v
     WHERE ${whereClauses.join(' AND ')}
     ORDER BY v.orden_id DESC
-    LIMIT 15000
+    LIMIT 40000
     `,
     params
   );
@@ -405,11 +409,11 @@ export async function queryTecnicosOperacion(
   const baseOrders: any[] = baseRowsRes || [];
   const orderIds = baseOrders.map((o) => Number(o.orden_id)).filter(Boolean);
 
-  // Enriquecimiento por lotes indexados sobre vw_winordetraba y logs móviles
+  // Enriquecimiento por lotes indexados de tramos y horas de llegada (para volúmenes tácticos)
   const winMap = new Map<number, any>();
   const mobileLogMap = new Map<number, { minHm: string | null; maxHm: string | null }>();
 
-  if (orderIds.length > 0) {
+  if (orderIds.length > 0 && orderIds.length <= 12000) {
     const wSelects: string[] = ['w.OrdenId AS _oid'];
     meta.wTramoCols.forEach((c, i) => wSelects.push(`CAST(w.\`${c.replace(/`/g, '``')}\` AS CHAR) AS _wt_${i}`));
     meta.wVisitaCols.forEach((c, i) => wSelects.push(`CAST(w.\`${c.replace(/`/g, '``')}\` AS CHAR) AS _wv_${i}`));
@@ -419,7 +423,7 @@ export async function queryTecnicosOperacion(
     if (meta.wObsCol) wSelects.push(`CAST(w.\`${meta.wObsCol.replace(/`/g, '``')}\` AS CHAR) AS _wobs`);
 
     const CHUNK = 800;
-    for (let i = 0; i < Math.min(orderIds.length, 12000); i += CHUNK) {
+    for (let i = 0; i < orderIds.length; i += CHUNK) {
       const slice = orderIds.slice(i, i + CHUNK);
       const ph = slice.map(() => '?').join(',');
 
@@ -434,7 +438,7 @@ export async function queryTecnicosOperacion(
             if (!winMap.has(oid)) winMap.set(oid, wr);
           }
         } catch {
-          // Continuar si vw_winordetraba no expone alguna columna opcional
+          // Continuar si vista externa omite algún campo opcional
         }
       }
 
@@ -460,10 +464,27 @@ export async function queryTecnicosOperacion(
     }
   }
 
-  // === SEGMENTO: AGREGACIÓN POR CUADRILLA, TRAMO Y PARTNER ===
-  let ordenesSinCuadrilla = 0;
-  let timestampVerifiedCount = 0;
-
+  // === SEGMENTO: AGREGACIÓN COMPLETA DE ESTADOS POR UNIVERSO, SECTOR Y TÉCNICO ===
+  const canonicalStateLabels = new Map<string, string>();
+  const globalStatesMap = new Map<
+    string,
+    { estado: string; category: EstadoCategory; total: number; crewsSet: Set<string> }
+  >();
+  const sectorMap = new Map<
+    string,
+    {
+      sector: string;
+      crewsSet: Set<string>;
+      total: number;
+      sin_asignar: number;
+      finalizadas: number;
+      en_curso: number;
+      pendientes: number;
+      regestion: number;
+      canceladas: number;
+      estados: Record<string, number>;
+    }
+  >();
   const crewMap = new Map<string, any>();
   const tramoAggMap = new Map<
     string,
@@ -479,7 +500,34 @@ export async function queryTecnicosOperacion(
     }
   >();
 
+  let ordenesSinCuadrilla = 0;
+  let timestampVerifiedCount = 0;
+
+  let globalTotalOrdenes = 0;
+  let globalFinalizadas = 0;
+  let globalEnCurso = 0;
+  let globalPendientes = 0;
+  let globalRegestion = 0;
+  let globalCanceladas = 0;
+
   for (const o of baseOrders) {
+    globalTotalOrdenes++;
+
+    // Normalizar etiqueta del estado sin perder ni fusionar estados distintos
+    const rawEstClean = String(o.estado_raw || '').trim().replace(/\s+/g, ' ') || 'SIN ESTADO';
+    const estUpperKey = rawEstClean.toUpperCase();
+    if (!canonicalStateLabels.has(estUpperKey)) {
+      canonicalStateLabels.set(estUpperKey, rawEstClean);
+    }
+    const estadoLabel = canonicalStateLabels.get(estUpperKey)!;
+    const category = classifyEstadoCategory(estadoLabel);
+
+    if (category === 'FIN') globalFinalizadas++;
+    else if (category === 'CURSO') globalEnCurso++;
+    else if (category === 'REGESTION') globalRegestion++;
+    else if (category === 'CANCEL') globalCanceladas++;
+    else globalPendientes++;
+
     const rawCrew = String(o.cuadrilla_raw || '').trim();
     const upperCrew = rawCrew.toUpperCase();
     const isUnassigned =
@@ -489,17 +537,53 @@ export async function queryTecnicosOperacion(
       upperCrew === 'NO ASIGNADO' ||
       upperCrew === '-';
 
-    if (isUnassigned) {
-      ordenesSinCuadrilla++;
-      continue;
-    }
+    const crewKey = isUnassigned ? 'SIN CUADRILLA ASIGNADA' : rawCrew;
+    if (isUnassigned) ordenesSinCuadrilla++;
 
+    const sectorClean = String(o.sector_raw || 'SIN SECTOR').trim().toUpperCase() || 'SIN SECTOR';
+    const partnerClean = isUnassigned ? 'SIN ASIGNAR' : cleanPartnerName(o.partner_raw);
+
+    // 1. Acumular Estado Global
+    let stGlobal = globalStatesMap.get(estadoLabel);
+    if (!stGlobal) {
+      stGlobal = { estado: estadoLabel, category, total: 0, crewsSet: new Set() };
+      globalStatesMap.set(estadoLabel, stGlobal);
+    }
+    stGlobal.total++;
+    if (!isUnassigned) stGlobal.crewsSet.add(crewKey);
+
+    // 2. Acumular Sector Operativo con TODOS los estados
+    let secNode = sectorMap.get(sectorClean);
+    if (!secNode) {
+      secNode = {
+        sector: sectorClean,
+        crewsSet: new Set(),
+        total: 0,
+        sin_asignar: 0,
+        finalizadas: 0,
+        en_curso: 0,
+        pendientes: 0,
+        regestion: 0,
+        canceladas: 0,
+        estados: {},
+      };
+      sectorMap.set(sectorClean, secNode);
+    }
+    secNode.total++;
+    if (isUnassigned) secNode.sin_asignar++;
+    else secNode.crewsSet.add(crewKey);
+
+    if (category === 'FIN') secNode.finalizadas++;
+    else if (category === 'CURSO') secNode.en_curso++;
+    else if (category === 'REGESTION') secNode.regestion++;
+    else if (category === 'CANCEL') secNode.canceladas++;
+    else secNode.pendientes++;
+    secNode.estados[estadoLabel] = (secNode.estados[estadoLabel] || 0) + 1;
+
+    // 3. Evaluar Horarios y Tramos
     const oid = Number(o.orden_id);
     const wRow = winMap.get(oid) || null;
     const mobRow = mobileLogMap.get(oid) || null;
-    const partnerClean = cleanPartnerName(o.partner_raw);
-    const zonaClean = String(o.zona_raw || 'SIN ZONA').trim().toUpperCase();
-    const bucket = classifyOrderBucket(o.estado_raw);
 
     let rawTramo = '';
     for (let i = 0; i < meta.mfTramoCols.length; i++) {
@@ -558,13 +642,11 @@ export async function queryTecnicosOperacion(
     const endObj =
       parseHmToMinutes(rawEnd) ||
       histParsed.end ||
-      (bucket === 'FIN' && mobRow?.maxHm ? parseHmToMinutes(mobRow.maxHm) : null);
+      (category === 'FIN' && mobRow?.maxHm ? parseHmToMinutes(mobRow.maxHm) : null);
 
     const lastActObj = endObj || histParsed.lastChange || arrivalObj;
-
     const tramoWin = parseTramoWindow(rawTramo, rawVisita, cleanVal(wRow?._wobs));
 
-    // Evaluación de Llegada vs. Orden Asignada dentro del Tramo
     let slaStatus:
       | 'EN_TRAMO'
       | 'FUERA_TRAMO'
@@ -573,7 +655,7 @@ export async function queryTecnicosOperacion(
       | 'SIN_TRAMO' = 'SIN_TRAMO';
     let desvioMin: number | null = null;
 
-    if (tramoWin.label && tramoWin.endMin !== null) {
+    if (!isUnassigned && tramoWin.label && tramoWin.endMin !== null) {
       const isPastDay = o.fecha_sol < todayYmd;
       const isTodayExpired = o.fecha_sol === todayYmd && nowMinutes > tramoWin.endMin;
 
@@ -590,12 +672,10 @@ export async function queryTecnicosOperacion(
         timestampVerifiedCount++;
         slaStatus = 'EN_TRAMO';
         desvioMin = 0;
-      } else if ((bucket === 'FIN' || bucket === 'CURSO') && o.fecha_sol === todayYmd && nowMinutes <= tramoWin.endMin) {
+      } else if (category === 'FIN' || category === 'CURSO') {
         slaStatus = 'EN_TRAMO';
         desvioMin = 0;
-      } else if (bucket === 'FIN' || bucket === 'CURSO') {
-        slaStatus = 'EN_TRAMO';
-      } else if (isPastDay || isTodayExpired || bucket === 'CANCEL') {
+      } else if (isPastDay || isTodayExpired || category === 'CANCEL' || category === 'REGESTION') {
         slaStatus = 'SIN_LLEGADA_VENCIDA';
       } else {
         slaStatus = 'EN_VENTANA';
@@ -622,18 +702,22 @@ export async function queryTecnicosOperacion(
       else if (slaStatus === 'EN_VENTANA') tNode.en_ventana++;
     }
 
-    let cNode = crewMap.get(rawCrew);
+    // 4. Acumular Técnico / Cuadrilla con TODOS sus estados actuales
+    let cNode = crewMap.get(crewKey);
     if (!cNode) {
       cNode = {
-        cuadrilla: rawCrew,
+        cuadrilla: crewKey,
+        is_unassigned: isUnassigned,
         partner: partnerClean,
-        zona: zonaClean,
+        sectoresCounts: new Map<string, number>(),
         serviciosSet: new Set<string>(),
         total: 0,
         finalizadas: 0,
         en_curso: 0,
         agendadas: 0,
+        regestion: 0,
         canceladas: 0,
+        estados: {} as Record<string, number>,
         minStartMin: null as number | null,
         minStartHm: null as string | null,
         maxActMin: null as number | null,
@@ -648,77 +732,130 @@ export async function queryTecnicosOperacion(
         tramo_cumple: 0,
         tramo_fuera: 0,
         tramo_vencido: 0,
-        sumDesvioMin: 0,
-        countDesvio: 0,
         ordenes: [] as any[],
       };
-      crewMap.set(rawCrew, cNode);
+      crewMap.set(crewKey, cNode);
     }
 
     cNode.total++;
     cNode.serviciosSet.add(o.servicio);
-    if (bucket === 'FIN') cNode.finalizadas++;
-    else if (bucket === 'CURSO') cNode.en_curso++;
-    else if (bucket === 'CANCEL') cNode.canceladas++;
+    cNode.sectoresCounts.set(sectorClean, (cNode.sectoresCounts.get(sectorClean) || 0) + 1);
+    cNode.estados[estadoLabel] = (cNode.estados[estadoLabel] || 0) + 1;
+
+    if (category === 'FIN') cNode.finalizadas++;
+    else if (category === 'CURSO') cNode.en_curso++;
+    else if (category === 'REGESTION') cNode.regestion++;
+    else if (category === 'CANCEL') cNode.canceladas++;
     else cNode.agendadas++;
 
-    if (arrivalObj && (cNode.minStartMin === null || arrivalObj.minutes < cNode.minStartMin)) {
-      cNode.minStartMin = arrivalObj.minutes;
-      cNode.minStartHm = arrivalObj.hm;
-    }
-    if (lastActObj && (cNode.maxActMin === null || lastActObj.minutes > cNode.maxActMin)) {
-      cNode.maxActMin = lastActObj.minutes;
-      cNode.maxActHm = lastActObj.hm;
-    }
-    if (bucket === 'CURSO') {
-      cNode.activeOrderId = oid;
-      if (arrivalObj) cNode.activeStartMin = arrivalObj.minutes;
+    if (!isUnassigned) {
+      if (arrivalObj && (cNode.minStartMin === null || arrivalObj.minutes < cNode.minStartMin)) {
+        cNode.minStartMin = arrivalObj.minutes;
+        cNode.minStartHm = arrivalObj.hm;
+      }
+      if (lastActObj && (cNode.maxActMin === null || lastActObj.minutes > cNode.maxActMin)) {
+        cNode.maxActMin = lastActObj.minutes;
+        cNode.maxActHm = lastActObj.hm;
+      }
+      if (category === 'CURSO') {
+        cNode.activeOrderId = oid;
+        if (arrivalObj) cNode.activeStartMin = arrivalObj.minutes;
+      }
+
+      if (tramoWin.isFirstTramo) {
+        cNode.primer_tramo_total++;
+        if (slaStatus === 'EN_TRAMO') cNode.primer_tramo_cumple++;
+        else if (slaStatus === 'FUERA_TRAMO') cNode.primer_tramo_atraso++;
+        else if (slaStatus === 'SIN_LLEGADA_VENCIDA') cNode.primer_tramo_vencido++;
+      }
+
+      if (
+        slaStatus === 'EN_TRAMO' ||
+        slaStatus === 'FUERA_TRAMO' ||
+        slaStatus === 'SIN_LLEGADA_VENCIDA'
+      ) {
+        cNode.tramo_evaluables++;
+        if (slaStatus === 'EN_TRAMO') cNode.tramo_cumple++;
+        else if (slaStatus === 'FUERA_TRAMO') cNode.tramo_fuera++;
+        else cNode.tramo_vencido++;
+      }
     }
 
-    if (tramoWin.isFirstTramo) {
-      cNode.primer_tramo_total++;
-      if (slaStatus === 'EN_TRAMO') cNode.primer_tramo_cumple++;
-      else if (slaStatus === 'FUERA_TRAMO') cNode.primer_tramo_atraso++;
-      else if (slaStatus === 'SIN_LLEGADA_VENCIDA') cNode.primer_tramo_vencido++;
+    if (cNode.ordenes.length < 80) {
+      cNode.ordenes.push({
+        orden_id: oid,
+        ticket: o.ticket || '-',
+        cliente: o.cliente || 'Cliente WIN',
+        fecha_sol: o.fecha_sol,
+        servicio: o.servicio,
+        sector: sectorClean,
+        distrito: o.distrito || '-',
+        estado_ot: estadoLabel,
+        category,
+        motivo_fin: cleanVal(o.motivo_fin) || null,
+        tramo: tramoWin.label,
+        is_first_tramo: tramoWin.isFirstTramo,
+        tramo_start_min: tramoWin.startMin ?? 9999,
+        hora_llegada: arrivalObj?.hm || null,
+        hora_fin: endObj?.hm || null,
+        sla_status: slaStatus,
+        desvio_min: desvioMin,
+      });
     }
-
-    if (slaStatus === 'EN_TRAMO' || slaStatus === 'FUERA_TRAMO' || slaStatus === 'SIN_LLEGADA_VENCIDA') {
-      cNode.tramo_evaluables++;
-      if (slaStatus === 'EN_TRAMO') cNode.tramo_cumple++;
-      else if (slaStatus === 'FUERA_TRAMO') cNode.tramo_fuera++;
-      else cNode.tramo_vencido++;
-    }
-
-    if (desvioMin !== null && desvioMin > 0) {
-      cNode.sumDesvioMin += desvioMin;
-      cNode.countDesvio++;
-    }
-
-    cNode.ordenes.push({
-      orden_id: oid,
-      ticket: o.ticket || '-',
-      cliente: o.cliente || 'Cliente WIN',
-      fecha_sol: o.fecha_sol,
-      servicio: o.servicio,
-      distrito: o.distrito || '-',
-      estado_ot: o.estado_raw,
-      bucket,
-      tramo: tramoWin.label,
-      is_first_tramo: tramoWin.isFirstTramo,
-      tramo_start_min: tramoWin.startMin ?? 9999,
-      hora_llegada: arrivalObj?.hm || null,
-      hora_fin: endObj?.hm || null,
-      sla_status: slaStatus,
-      desvio_min: desvioMin,
-      ingreso_tracking: o.ingreso_tracking,
-    });
   }
 
-  // === SEGMENTO: CLASIFICACIÓN OPERATIVA DE CUADRILLAS Y KPIs GLOBALES ===
+  // Ordenar columnas dinámicas de Estados (primero Finalizadas/En Curso/Pendientes/Regestión/Canceladas y por volumen)
+  const categoryOrder: Record<EstadoCategory, number> = {
+    FIN: 1,
+    CURSO: 2,
+    PEND: 3,
+    REGESTION: 4,
+    CANCEL: 5,
+  };
+
+  const allStates = Array.from(globalStatesMap.values())
+    .map((s) => ({
+      estado: s.estado,
+      category: s.category,
+      total: s.total,
+      pct: globalTotalOrdenes > 0 ? Number(((s.total / globalTotalOrdenes) * 100).toFixed(1)) : 0,
+      tecnicos_involucrados: s.crewsSet.size,
+    }))
+    .sort(
+      (a, b) =>
+        categoryOrder[a.category] - categoryOrder[b.category] || b.total - a.total
+    );
+
+  // Construir Matriz por Sector Operativo
+  const bySector = Array.from(sectorMap.values())
+    .map((sec) => {
+      const tecActivos = sec.crewsSet.size;
+      const ordenesConTec = sec.total - sec.sin_asignar;
+      return {
+        sector: sec.sector,
+        tecnicos_activos: tecActivos,
+        total: sec.total,
+        sin_asignar: sec.sin_asignar,
+        finalizadas: sec.finalizadas,
+        en_curso: sec.en_curso,
+        pendientes: sec.pendientes,
+        regestion: sec.regestion,
+        canceladas: sec.canceladas,
+        ots_por_tecnico: tecActivos > 0 ? Number((ordenesConTec / tecActivos).toFixed(1)) : 0,
+        fin_por_tecnico: tecActivos > 0 ? Number((sec.finalizadas / tecActivos).toFixed(1)) : 0,
+        efectividad_pct: sec.total > 0 ? Number(((sec.finalizadas / sec.total) * 100).toFixed(1)) : 0,
+        estados: sec.estados,
+      };
+    })
+    .sort((a, b) => b.total - a.total);
+
+  // Construir Matriz de Productividad de Técnicos / Cuadrillas
   const isLiveToday = effEnd >= todayYmd;
   const crewsList: any[] = [];
   const partnerMap = new Map<string, any>();
+  const allPartnersSet = new Set<string>();
 
+  let totalRealCrews = 0;
   let kpiAsistencia = 0;
   let kpiSinMovimiento = 0;
   let kpiOrdenesRetenidasSinMov = 0;
@@ -734,70 +871,84 @@ export async function queryTecnicosOperacion(
   let globalTramoFuera = 0;
   let globalTramoVencido = 0;
 
-  let globalTotalAsignadas = 0;
-  let globalTotalFinalizadas = 0;
-  let globalTotalCurso = 0;
-  let globalTotalAgendadas = 0;
-  let globalTotalCanceladas = 0;
-
   for (const c of crewMap.values()) {
-    const tieneAsistencia = c.finalizadas > 0 || c.en_curso > 0 || c.minStartMin !== null;
+    let mainSector = 'SIN SECTOR';
+    let maxSecCnt = 0;
+    c.sectoresCounts.forEach((cnt: number, secName: string) => {
+      if (cnt > maxSecCnt) {
+        maxSecCnt = cnt;
+        mainSector = secName;
+      }
+    });
+
+    const sectoresList = Array.from(c.sectoresCounts.keys());
 
     let estadoOperativo:
       | 'SIN_MOVIMIENTO'
       | 'PARADA'
       | 'EN_EJECUCION'
       | 'COMPLETADA'
-      | 'SOLO_QUIEBRES' = 'EN_EJECUCION';
+      | 'SOLO_QUIEBRES'
+      | 'SIN_ASIGNAR' = 'EN_EJECUCION';
     let motivoParada: string | null = null;
     let minutosInactividad: number | null = null;
+    let tieneAsistencia = false;
 
-    if (!tieneAsistencia) {
-      if (c.agendadas > 0) {
-        estadoOperativo = 'SIN_MOVIMIENTO';
-        motivoParada = `No inicia ninguna orden (${c.agendadas} en carga pendiente)`;
-        kpiSinMovimiento++;
-        kpiOrdenesRetenidasSinMov += c.agendadas;
-      } else {
-        estadoOperativo = 'SOLO_QUIEBRES';
-        motivoParada = `Carga cerrada solo con cancelaciones (${c.canceladas})`;
-        kpiSoloQuiebres++;
-      }
+    if (c.is_unassigned) {
+      estadoOperativo = 'SIN_ASIGNAR';
+      motivoParada = `${c.total} órdenes en bolsa sin técnico asignado`;
     } else {
-      kpiAsistencia++;
-      const stuckActiveMin =
-        isLiveToday && c.en_curso > 0 && c.activeStartMin !== null
-          ? nowMinutes - c.activeStartMin
-          : 0;
-      const idleSinceLastMin =
-        isLiveToday && c.en_curso === 0 && c.maxActMin !== null
-          ? Math.max(0, nowMinutes - c.maxActMin)
-          : null;
+      totalRealCrews++;
+      allPartnersSet.add(c.partner);
+      tieneAsistencia = c.finalizadas > 0 || c.en_curso > 0 || c.minStartMin !== null;
 
-      if (c.en_curso === 0 && c.agendadas > 0) {
-        estadoOperativo = 'PARADA';
-        minutosInactividad = idleSinceLastMin;
-        motivoParada =
-          idleSinceLastMin !== null && idleSinceLastMin > 0
-            ? `Sin tomar siguiente OT hace ${idleSinceLastMin} min (${c.agendadas} pend.)`
-            : `Finalizó ${c.finalizadas} OT y sigue sin activar las ${c.agendadas} pendientes`;
-        kpiParadas++;
-      } else if (stuckActiveMin > 180) {
-        estadoOperativo = 'PARADA';
-        minutosInactividad = stuckActiveMin;
-        motivoParada = `OT #${c.activeOrderId} estancada en curso hace ${stuckActiveMin} min`;
-        kpiParadas++;
-      } else if (c.en_curso > 0) {
-        estadoOperativo = 'EN_EJECUCION';
-        kpiEnEjecucion++;
+      if (!tieneAsistencia) {
+        if (c.agendadas > 0) {
+          estadoOperativo = 'SIN_MOVIMIENTO';
+          motivoParada = `No inicia ninguna orden (${c.agendadas} pendientes)`;
+          kpiSinMovimiento++;
+          kpiOrdenesRetenidasSinMov += c.agendadas;
+        } else {
+          estadoOperativo = 'SOLO_QUIEBRES';
+          motivoParada = `Sin órdenes efectivas (${c.canceladas + c.regestion} cancel./regest.)`;
+          kpiSoloQuiebres++;
+        }
       } else {
-        estadoOperativo = 'COMPLETADA';
-        kpiCompletadas++;
+        kpiAsistencia++;
+        const stuckActiveMin =
+          isLiveToday && c.en_curso > 0 && c.activeStartMin !== null
+            ? nowMinutes - c.activeStartMin
+            : 0;
+        const idleSinceLastMin =
+          isLiveToday && c.en_curso === 0 && c.maxActMin !== null
+            ? Math.max(0, nowMinutes - c.maxActMin)
+            : null;
+
+        if (c.en_curso === 0 && c.agendadas > 0) {
+          estadoOperativo = 'PARADA';
+          minutosInactividad = idleSinceLastMin;
+          motivoParada =
+            idleSinceLastMin !== null && idleSinceLastMin > 0
+              ? `Detenida hace ${idleSinceLastMin} min (${c.agendadas} pendientes)`
+              : `Con ${c.agendadas} OT pendientes sin activar en ruta`;
+          kpiParadas++;
+        } else if (stuckActiveMin > 180) {
+          estadoOperativo = 'PARADA';
+          minutosInactividad = stuckActiveMin;
+          motivoParada = `OT #${c.activeOrderId} estancada hace ${stuckActiveMin} min`;
+          kpiParadas++;
+        } else if (c.en_curso > 0) {
+          estadoOperativo = 'EN_EJECUCION';
+          kpiEnEjecucion++;
+        } else {
+          estadoOperativo = 'COMPLETADA';
+          kpiCompletadas++;
+        }
       }
     }
 
-    const gestionadas = c.finalizadas + c.canceladas;
-    const avancePct = c.total > 0 ? Number(((gestionadas / c.total) * 100).toFixed(1)) : 0;
+    const cerradas = c.finalizadas + c.canceladas + c.regestion;
+    const avancePct = c.total > 0 ? Number(((cerradas / c.total) * 100).toFixed(1)) : 0;
     const efectividadPct = c.total > 0 ? Number(((c.finalizadas / c.total) * 100).toFixed(1)) : 0;
 
     const ptEval = c.primer_tramo_cumple + c.primer_tramo_atraso + c.primer_tramo_vencido;
@@ -809,57 +960,57 @@ export async function queryTecnicosOperacion(
         ? Number(((c.tramo_cumple / c.tramo_evaluables) * 100).toFixed(1))
         : null;
 
-    globalPrimerTramoEval += ptEval;
-    globalPrimerTramoCumple += c.primer_tramo_cumple;
-    globalTramoEval += c.tramo_evaluables;
-    globalTramoCumple += c.tramo_cumple;
-    globalTramoFuera += c.tramo_fuera;
-    globalTramoVencido += c.tramo_vencido;
+    if (!c.is_unassigned) {
+      globalPrimerTramoEval += ptEval;
+      globalPrimerTramoCumple += c.primer_tramo_cumple;
+      globalTramoEval += c.tramo_evaluables;
+      globalTramoCumple += c.tramo_cumple;
+      globalTramoFuera += c.tramo_fuera;
+      globalTramoVencido += c.tramo_vencido;
 
-    globalTotalAsignadas += c.total;
-    globalTotalFinalizadas += c.finalizadas;
-    globalTotalCurso += c.en_curso;
-    globalTotalAgendadas += c.agendadas;
-    globalTotalCanceladas += c.canceladas;
-
-    let pNode = partnerMap.get(c.partner);
-    if (!pNode) {
-      pNode = {
-        partner: c.partner,
-        cuadrillas_carga: 0,
-        asistencia: 0,
-        sin_movimiento: 0,
-        paradas: 0,
-        en_ejecucion: 0,
-        completadas: 0,
-        total_ordenes: 0,
-        finalizadas: 0,
-        pt_eval: 0,
-        pt_cumple: 0,
-        tramo_eval: 0,
-        tramo_cumple: 0,
-      };
-      partnerMap.set(c.partner, pNode);
+      let pNode = partnerMap.get(c.partner);
+      if (!pNode) {
+        pNode = {
+          partner: c.partner,
+          cuadrillas_carga: 0,
+          asistencia: 0,
+          sin_movimiento: 0,
+          paradas: 0,
+          en_ejecucion: 0,
+          completadas: 0,
+          total_ordenes: 0,
+          finalizadas: 0,
+          pt_eval: 0,
+          pt_cumple: 0,
+          tramo_eval: 0,
+          tramo_cumple: 0,
+        };
+        partnerMap.set(c.partner, pNode);
+      }
+      pNode.cuadrillas_carga++;
+      if (tieneAsistencia) pNode.asistencia++;
+      if (estadoOperativo === 'SIN_MOVIMIENTO') pNode.sin_movimiento++;
+      if (estadoOperativo === 'PARADA') pNode.paradas++;
+      if (estadoOperativo === 'EN_EJECUCION') pNode.en_ejecucion++;
+      if (estadoOperativo === 'COMPLETADA') pNode.completadas++;
+      pNode.total_ordenes += c.total;
+      pNode.finalizadas += c.finalizadas;
+      pNode.pt_eval += ptEval;
+      pNode.pt_cumple += c.primer_tramo_cumple;
+      pNode.tramo_eval += c.tramo_evaluables;
+      pNode.tramo_cumple += c.tramo_cumple;
     }
-    pNode.cuadrillas_carga++;
-    if (tieneAsistencia) pNode.asistencia++;
-    if (estadoOperativo === 'SIN_MOVIMIENTO') pNode.sin_movimiento++;
-    if (estadoOperativo === 'PARADA') pNode.paradas++;
-    if (estadoOperativo === 'EN_EJECUCION') pNode.en_ejecucion++;
-    if (estadoOperativo === 'COMPLETADA') pNode.completadas++;
-    pNode.total_ordenes += c.total;
-    pNode.finalizadas += c.finalizadas;
-    pNode.pt_eval += ptEval;
-    pNode.pt_cumple += c.primer_tramo_cumple;
-    pNode.tramo_eval += c.tramo_evaluables;
-    pNode.tramo_cumple += c.tramo_cumple;
 
-    c.ordenes.sort((a: any, b: any) => a.tramo_start_min - b.tramo_start_min || a.orden_id - b.orden_id);
+    c.ordenes.sort(
+      (a: any, b: any) => a.tramo_start_min - b.tramo_start_min || b.orden_id - a.orden_id
+    );
 
     crewsList.push({
       cuadrilla: c.cuadrilla,
+      is_unassigned: c.is_unassigned,
       partner: c.partner,
-      zona: c.zona,
+      zona: mainSector,
+      sectores: sectoresList,
       servicios: Array.from(c.serviciosSet),
       tiene_asistencia: tieneAsistencia,
       estado_operativo: estadoOperativo,
@@ -871,7 +1022,9 @@ export async function queryTecnicosOperacion(
       finalizadas: c.finalizadas,
       en_curso: c.en_curso,
       agendadas: c.agendadas,
+      regestion: c.regestion,
       canceladas: c.canceladas,
+      estados: c.estados,
       avance_pct: avancePct,
       efectividad_pct: efectividadPct,
       primer_tramo_total: c.primer_tramo_total,
@@ -882,28 +1035,17 @@ export async function queryTecnicosOperacion(
       tramo_fuera: c.tramo_fuera,
       tramo_vencido: c.tramo_vencido,
       tramo_pct: tramoPct,
-      desvio_promedio_min:
-        c.countDesvio > 0 ? Math.round(c.sumDesvioMin / c.countDesvio) : 0,
-      ordenes: c.ordenes.slice(0, 40),
+      ordenes: c.ordenes,
     });
   }
 
-  // Priorizar cuadrillas críticas (Sin Movimiento -> Paradas -> En Ejecución -> Completadas)
-  const priorityWeight: Record<string, number> = {
-    SIN_MOVIMIENTO: 0,
-    PARADA: 1,
-    EN_EJECUCION: 2,
-    COMPLETADA: 3,
-    SOLO_QUIEBRES: 4,
-  };
-  crewsList.sort(
-    (a, b) =>
-      (priorityWeight[a.estado_operativo] ?? 9) - (priorityWeight[b.estado_operativo] ?? 9) ||
-      b.agendadas - a.agendadas ||
-      b.total - a.total
-  );
+  // Ordenar técnicos por productividad/volumen (dejando la bolsa sin asignar al final)
+  crewsList.sort((a, b) => {
+    if (a.is_unassigned !== b.is_unassigned) return a.is_unassigned ? 1 : -1;
+    return b.finalizadas - a.finalizadas || b.total - a.total;
+  });
 
-  const totalCuadrillas = crewsList.length;
+  const ordenesAsignadas = globalTotalOrdenes - ordenesSinCuadrilla;
 
   return {
     ok: true,
@@ -916,16 +1058,40 @@ export async function queryTecnicosOperacion(
       timestampVerifiedCount,
     },
     kpis: {
-      cuadrillas_con_carga: totalCuadrillas,
+      total_ordenes: globalTotalOrdenes,
+      ordenes_asignadas: ordenesAsignadas,
+      ordenes_sin_asignar: ordenesSinCuadrilla,
+      cuadrillas_con_carga: totalRealCrews,
       cuadrillas_asistencia: kpiAsistencia,
       asistencia_pct:
-        totalCuadrillas > 0 ? Number(((kpiAsistencia / totalCuadrillas) * 100).toFixed(1)) : 0,
+        totalRealCrews > 0 ? Number(((kpiAsistencia / totalRealCrews) * 100).toFixed(1)) : 0,
+      partners_activos: allPartnersSet.size,
+      sectores_activos: bySector.length,
       cuadrillas_sin_movimiento: kpiSinMovimiento,
       ordenes_retenidas_sin_mov: kpiOrdenesRetenidasSinMov,
       cuadrillas_paradas: kpiParadas,
       cuadrillas_en_ejecucion: kpiEnEjecucion,
       cuadrillas_completadas: kpiCompletadas,
       cuadrillas_solo_quiebres: kpiSoloQuiebres,
+      total_finalizadas: globalFinalizadas,
+      total_en_curso: globalEnCurso,
+      total_agendadas: globalPendientes,
+      total_regestion: globalRegestion,
+      total_canceladas: globalCanceladas,
+      efectividad_global_pct:
+        globalTotalOrdenes > 0
+          ? Number(((globalFinalizadas / globalTotalOrdenes) * 100).toFixed(1))
+          : 0,
+      avance_global_pct:
+        globalTotalOrdenes > 0
+          ? Number(
+              (((globalFinalizadas + globalCanceladas + globalRegestion) / globalTotalOrdenes) * 100).toFixed(1)
+            )
+          : 0,
+      prod_carga_por_tecnico:
+        totalRealCrews > 0 ? Number((ordenesAsignadas / totalRealCrews).toFixed(1)) : 0,
+      prod_fin_por_tecnico:
+        totalRealCrews > 0 ? Number((globalFinalizadas / totalRealCrews).toFixed(1)) : 0,
       primer_tramo_eval: globalPrimerTramoEval,
       primer_tramo_cumple: globalPrimerTramoCumple,
       primer_tramo_pct:
@@ -940,24 +1106,9 @@ export async function queryTecnicosOperacion(
         globalTramoEval > 0
           ? Number(((globalTramoCumple / globalTramoEval) * 100).toFixed(1))
           : 0,
-      total_asignadas: globalTotalAsignadas,
-      total_finalizadas: globalTotalFinalizadas,
-      total_en_curso: globalTotalCurso,
-      total_agendadas: globalTotalAgendadas,
-      total_canceladas: globalTotalCanceladas,
-      avance_global_pct:
-        globalTotalAsignadas > 0
-          ? Number(
-              (((globalTotalFinalizadas + globalTotalCanceladas) / globalTotalAsignadas) * 100).toFixed(1)
-            )
-          : 0,
-      efectividad_global_pct:
-        globalTotalAsignadas > 0
-          ? Number(((globalTotalFinalizadas / globalTotalAsignadas) * 100).toFixed(1))
-          : 0,
-      prod_fin_por_cuadrilla:
-        kpiAsistencia > 0 ? Number((globalTotalFinalizadas / kpiAsistencia).toFixed(1)) : 0,
     },
+    allStates,
+    bySector,
     byTramo: Array.from(tramoAggMap.values())
       .map((t) => {
         const evalCnt = t.en_tramo + t.fuera_tramo + t.vencidas;
@@ -980,6 +1131,10 @@ export async function queryTecnicosOperacion(
         completadas: p.completadas,
         total_ordenes: p.total_ordenes,
         finalizadas: p.finalizadas,
+        ots_por_tecnico:
+          p.cuadrillas_carga > 0 ? Number((p.total_ordenes / p.cuadrillas_carga).toFixed(1)) : 0,
+        fin_por_tecnico:
+          p.cuadrillas_carga > 0 ? Number((p.finalizadas / p.cuadrillas_carga).toFixed(1)) : 0,
         avance_pct:
           p.total_ordenes > 0 ? Number(((p.finalizadas / p.total_ordenes) * 100).toFixed(1)) : 0,
         primer_tramo_pct:
@@ -987,7 +1142,7 @@ export async function queryTecnicosOperacion(
         cumplimiento_tramo_pct:
           p.tramo_eval > 0 ? Number(((p.tramo_cumple / p.tramo_eval) * 100).toFixed(1)) : 0,
       }))
-      .sort((a, b) => b.sin_movimiento + b.paradas - (a.sin_movimiento + a.paradas) || b.total_ordenes - a.total_ordenes),
+      .sort((a, b) => b.total_ordenes - a.total_ordenes),
     crews: crewsList,
   };
 }
