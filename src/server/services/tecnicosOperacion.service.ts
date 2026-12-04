@@ -915,16 +915,15 @@ export async function queryTecnicosOperacion(
         }
       } else {
         kpiAsistencia++;
-        const stuckActiveMin =
-          isLiveToday && c.en_curso > 0 && c.activeStartMin !== null
-            ? nowMinutes - c.activeStartMin
-            : 0;
         const idleSinceLastMin =
           isLiveToday && c.en_curso === 0 && c.maxActMin !== null
             ? Math.max(0, nowMinutes - c.maxActMin)
             : null;
 
-        if (c.en_curso === 0 && c.agendadas > 0) {
+        if (c.en_curso > 0) {
+          estadoOperativo = 'EN_EJECUCION';
+          kpiEnEjecucion++;
+        } else if (c.agendadas > 0) {
           estadoOperativo = 'PARADA';
           minutosInactividad = idleSinceLastMin;
           motivoParada =
@@ -932,14 +931,6 @@ export async function queryTecnicosOperacion(
               ? `Detenida hace ${idleSinceLastMin} min (${c.agendadas} pendientes)`
               : `Con ${c.agendadas} OT pendientes sin activar en ruta`;
           kpiParadas++;
-        } else if (stuckActiveMin > 180) {
-          estadoOperativo = 'PARADA';
-          minutosInactividad = stuckActiveMin;
-          motivoParada = `OT #${c.activeOrderId} estancada hace ${stuckActiveMin} min`;
-          kpiParadas++;
-        } else if (c.en_curso > 0) {
-          estadoOperativo = 'EN_EJECUCION';
-          kpiEnEjecucion++;
         } else {
           estadoOperativo = 'COMPLETADA';
           kpiCompletadas++;

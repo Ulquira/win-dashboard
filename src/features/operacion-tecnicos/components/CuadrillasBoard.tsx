@@ -155,11 +155,19 @@ export function CuadrillasBoard({
     return crews.filter((c) => {
       if (selectedPartners.length > 0 && !selectedPartners.includes(c.partner)) return false;
       if (selectedEstadosOperativos.length > 0) {
-        const matchesAny = selectedEstadosOperativos.some((st) =>
-          st === 'EN_EJECUCION'
-            ? c.estado_operativo === 'EN_EJECUCION' || Number(c.en_curso || 0) > 0
-            : c.estado_operativo === st
-        );
+        const matchesAny = selectedEstadosOperativos.some((st) => {
+          if (st === 'EN_EJECUCION') {
+            return c.estado_operativo === 'EN_EJECUCION' || Number(c.en_curso || 0) > 0;
+          }
+          if (st === 'PARADA') {
+            return (
+              c.estado_operativo === 'PARADA' &&
+              Number(c.en_curso || 0) === 0 &&
+              Number(c.agendadas || 0) > 0
+            );
+          }
+          return c.estado_operativo === st;
+        });
         if (!matchesAny) return false;
       }
       if (minVal > 0 && c.total < minVal) return false;

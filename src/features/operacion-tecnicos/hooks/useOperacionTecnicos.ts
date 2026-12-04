@@ -70,8 +70,14 @@ export function useOperacionTecnicos(params: {
         return false;
       }
 
+      // === SEGMENTO: FILTRO PARADA ESTRICTO (CERO EN CURSO / CAMINO / INICIADA) ===
       if (quickFilter === 'SIN_MOVIMIENTO' && c.estado_operativo !== 'SIN_MOVIMIENTO') return false;
-      if (quickFilter === 'PARADA' && c.estado_operativo !== 'PARADA') return false;
+      if (
+        quickFilter === 'PARADA' &&
+        (c.estado_operativo !== 'PARADA' || Number(c.en_curso || 0) > 0 || Number(c.agendadas || 0) === 0)
+      ) {
+        return false;
+      }
       if (
         quickFilter === 'EN_EJECUCION' &&
         c.estado_operativo !== 'EN_EJECUCION' &&
