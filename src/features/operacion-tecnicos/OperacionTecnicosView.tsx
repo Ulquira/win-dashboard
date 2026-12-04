@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertCircle, Clock, RotateCcw } from 'lucide-react';
+import { AlertCircle, Clock, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import type { OperacionTecnicosViewProps } from './types/tecnicos.types';
 import { useOperacionTecnicos } from './hooks/useOperacionTecnicos';
 import { TecnicosKpiStrip } from './components/TecnicosKpiStrip';
@@ -20,6 +20,11 @@ export function OperacionTecnicosView({
 }: OperacionTecnicosViewProps) {
   const {
     data,
+    kpis,
+    allStates,
+    regestionCount,
+    includeRegestion,
+    setIncludeRegestion,
     loading,
     error,
     quickFilter,
@@ -61,13 +66,32 @@ export function OperacionTecnicosView({
 
   return (
     <div className={`space-y-5 transition-opacity ${loading ? 'opacity-75' : 'opacity-100'}`}>
-      {/* === SEGMENTO: CINTA SUPERIOR DE CORTE OPERATIVO Y FILTROS ACTIVOS === */}
+      {/* === SEGMENTO: CINTA DE CORTE, BOTÓN CON / SIN REGESTIÓN Y FILTROS === */}
       <div className="bg-white border border-slate-100 rounded-2xl px-4 py-3 shadow-2xs flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FFF0E5] text-[#FF5500] font-extrabold text-[11px]">
             <Clock size={12} />
             Corte Operativo Lima: {data?.meta?.limaHoraCorte || '--:--'} hrs
           </span>
+
+          <button
+            type="button"
+            onClick={() => setIncludeRegestion((prev) => !prev)}
+            title="Alternar cálculo del reporte incluyendo o excluyendo el estado Regestión"
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[11px] font-bold transition cursor-pointer ${
+              includeRegestion
+                ? 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+                : 'bg-slate-900 text-white border-slate-900 hover:bg-slate-800'
+            }`}
+          >
+            <SlidersHorizontal size={12} />
+            <span>
+              {includeRegestion
+                ? `Con Regestión (${regestionCount.toLocaleString('es-PE')})`
+                : `Sin Regestión (excluye ${regestionCount.toLocaleString('es-PE')})`}
+            </span>
+          </button>
+
           {data?.meta?.rangeClamped && (
             <span className="px-2.5 py-1 rounded-full bg-sky-50 text-sky-800 border border-sky-200 text-[11px] font-semibold">
               Periodo evaluado: {data.meta.effectiveStartDate} al {data.meta.effectiveEndDate}
@@ -104,10 +128,10 @@ export function OperacionTecnicosView({
         </div>
       )}
 
-      {/* === SEGMENTO: KPIS Y DISTRIBUCIÓN DE TODOS LOS ESTADOS OT === */}
+      {/* === SEGMENTO: KPIS Y DISTRIBUCIÓN DE ESTADOS OT === */}
       <TecnicosKpiStrip
-        kpis={data?.kpis}
-        allStates={data?.allStates || []}
+        kpis={kpis}
+        allStates={allStates}
         quickFilter={quickFilter}
         estadoFilter={estadoFilter}
         onSelectFilter={setQuickFilter}
@@ -117,7 +141,7 @@ export function OperacionTecnicosView({
       {/* === SEGMENTO: MATRIZ DE PRODUCTIVIDAD DE TÉCNICOS === */}
       <CuadrillasBoard
         crews={filteredCrews}
-        allStates={data?.allStates || []}
+        allStates={allStates}
         zonesList={zonesList}
         quickFilter={quickFilter}
         onChangeQuickFilter={setQuickFilter}
@@ -133,7 +157,7 @@ export function OperacionTecnicosView({
       {/* === SEGMENTO: MATRIZ DE ESTADOS Y PRODUCTIVIDAD POR SECTOR OPERATIVO === */}
       <SectoresEstadosMatrix
         sectors={filteredSectors}
-        allStates={data?.allStates || []}
+        allStates={allStates}
         selectedSector={zonaFilter}
         onSelectSector={setZonaFilter}
         searchSector={localSectorSearch}
@@ -151,7 +175,7 @@ export function OperacionTecnicosView({
       {/* === SEGMENTO: DRAWER LATERAL DE ÓRDENES DEL TÉCNICO === */}
       <CrewDetailModal
         crew={selectedCrew}
-        allStates={data?.allStates || []}
+        allStates={allStates}
         onClose={() => setSelectedCrew(null)}
         onSelectOrder={onSelectOrder}
       />
