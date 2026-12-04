@@ -177,12 +177,7 @@ export function CuadrillasBoard({
     }
   };
 
-  const applySortDirection = (field: SortField, dir: SortDirection) => {
-    setSortField(field);
-    setSortDir(dir);
-  };
-
-  const openPopoverAt = (
+    const openPopoverAt = (
     key: Exclude<ColumnPopoverKey, null>,
     e: React.MouseEvent<HTMLButtonElement>,
     numTarget?: NumFilterTarget
@@ -857,7 +852,7 @@ export function CuadrillasBoard({
         </div>
       )}
 
-      {/* === SEGMENTO: POPOVER FLOTANTE DE ORDENAMIENTO Y FILTRO POR COLUMNA === */}
+      {/* === SEGMENTO: POPOVER FLOTANTE DE FILTRO POR COLUMNA === */}
       {openPopover && popoverCoords && (
         <div
           onMouseDown={(e) => e.stopPropagation()}
@@ -866,22 +861,6 @@ export function CuadrillasBoard({
         >
           {openPopover === 'cuadrilla' && (
             <>
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => applySortDirection({ kind: 'cuadrilla' }, 'asc')}
-                  className="px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-[#FFF0E5] hover:text-[#FF5500] border border-slate-200 text-[11px] font-medium cursor-pointer"
-                >
-                  A → Z
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applySortDirection({ kind: 'cuadrilla' }, 'desc')}
-                  className="px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-[#FFF0E5] hover:text-[#FF5500] border border-slate-200 text-[11px] font-medium cursor-pointer"
-                >
-                  Z → A
-                </button>
-              </div>
               <input
                 type="text"
                 autoFocus
@@ -911,22 +890,6 @@ export function CuadrillasBoard({
 
           {openPopover === 'partner' && (
             <>
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => applySortDirection({ kind: 'partner' }, 'asc')}
-                  className="px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-[#FFF0E5] hover:text-[#FF5500] border border-slate-200 text-[11px] font-medium cursor-pointer"
-                >
-                  A → Z
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applySortDirection({ kind: 'partner' }, 'desc')}
-                  className="px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-[#FFF0E5] hover:text-[#FF5500] border border-slate-200 text-[11px] font-medium cursor-pointer"
-                >
-                  Z → A
-                </button>
-              </div>
               <input
                 type="text"
                 autoFocus
@@ -974,22 +937,6 @@ export function CuadrillasBoard({
 
           {openPopover === 'estado' && (
             <>
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => applySortDirection({ kind: 'estado_op' }, 'asc')}
-                  className="px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-[#FFF0E5] hover:text-[#FF5500] border border-slate-200 text-[11px] font-medium cursor-pointer"
-                >
-                  A → Z
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applySortDirection({ kind: 'estado_op' }, 'desc')}
-                  className="px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-[#FFF0E5] hover:text-[#FF5500] border border-slate-200 text-[11px] font-medium cursor-pointer"
-                >
-                  Z → A
-                </button>
-              </div>
               <div className="space-y-1">
                 {(Object.keys(STATE_BADGE) as CrewOperationalState[]).map((stKey) => {
                   const checked = selectedEstadosOperativos.includes(stKey);
@@ -1029,43 +976,10 @@ export function CuadrillasBoard({
 
           {openPopover === 'num_col' && activeNumTarget && (
             <>
-              <div className="text-[11px] font-semibold text-slate-800">
-                {activeNumTarget.label} — Orden y filtro
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const f: SortField =
-                      activeNumTarget.id === 'total'
-                        ? { kind: 'total' }
-                        : activeNumTarget.id === 'prod'
-                          ? { kind: 'prod' }
-                          : { kind: 'state_col', estado: activeNumTarget.id.slice(6) };
-                    applySortDirection(f, 'desc');
-                  }}
-                  className="px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-[#FFF0E5] hover:text-[#FF5500] border border-slate-200 text-[11px] font-medium cursor-pointer"
-                >
-                  Mayor a menor
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const f: SortField =
-                      activeNumTarget.id === 'total'
-                        ? { kind: 'total' }
-                        : activeNumTarget.id === 'prod'
-                          ? { kind: 'prod' }
-                          : { kind: 'state_col', estado: activeNumTarget.id.slice(6) };
-                    applySortDirection(f, 'asc');
-                  }}
-                  className="px-2 py-1.5 rounded-lg bg-slate-50 hover:bg-[#FFF0E5] hover:text-[#FF5500] border border-slate-200 text-[11px] font-medium cursor-pointer"
-                >
-                  Menor a mayor
-                </button>
-              </div>
               <div>
-                <label className="block text-[10.5px] text-slate-500 mb-1">Valor mínimo</label>
+                <label className="block text-[10.5px] text-slate-500 mb-1">
+                  {activeNumTarget.label} — Valor mínimo
+                </label>
                 <input
                   type="number"
                   autoFocus

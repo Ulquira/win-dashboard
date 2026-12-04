@@ -130,12 +130,7 @@ export function SectoresEstadosMatrix({
     }
   };
 
-  const applySort = (field: SectorSortField, dir: SortDir) => {
-    setSortField(field);
-    setSortDir(dir);
-  };
-
-  const toggleNumPopover = (target: SectorNumTarget, e: React.MouseEvent<HTMLButtonElement>) => {
+    const toggleNumPopover = (target: SectorNumTarget, e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     if (activeNumTarget?.id === target.id) {
       setActiveNumTarget(null);
@@ -541,47 +536,10 @@ export function SectoresEstadosMatrix({
           style={{ top: popoverCoords.top, left: popoverCoords.left }}
           className="fixed z-50 w-52 bg-white border border-slate-200 rounded-2xl shadow-2xl p-3 text-xs text-slate-700 space-y-2"
         >
-          <div className="text-[11px] font-semibold text-slate-800">
-            {activeNumTarget.label} — Orden y filtro
-          </div>
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                const f: SectorSortField =
-                  activeNumTarget.id === 'techs'
-                    ? { kind: 'techs' }
-                    : activeNumTarget.id === 'total'
-                      ? { kind: 'total' }
-                      : activeNumTarget.id === 'eff'
-                        ? { kind: 'eff' }
-                        : { kind: 'state_col', estado: activeNumTarget.id.slice(6) };
-                applySort(f, 'desc');
-              }}
-              className="px-2 py-1 rounded-lg bg-slate-50 hover:bg-[#FFF0E5] hover:text-[#FF5500] border border-slate-200 text-[10.5px] font-medium cursor-pointer"
-            >
-              Mayor a menor
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const f: SectorSortField =
-                  activeNumTarget.id === 'techs'
-                    ? { kind: 'techs' }
-                    : activeNumTarget.id === 'total'
-                      ? { kind: 'total' }
-                      : activeNumTarget.id === 'eff'
-                        ? { kind: 'eff' }
-                        : { kind: 'state_col', estado: activeNumTarget.id.slice(6) };
-                applySort(f, 'asc');
-              }}
-              className="px-2 py-1 rounded-lg bg-slate-50 hover:bg-[#FFF0E5] hover:text-[#FF5500] border border-slate-200 text-[10.5px] font-medium cursor-pointer"
-            >
-              Menor a mayor
-            </button>
-          </div>
           <div>
-            <label className="block text-[10.5px] text-slate-500 mb-1">Valor mínimo</label>
+            <label className="block text-[10.5px] text-slate-500 mb-1">
+              {activeNumTarget.label} — Valor mínimo
+            </label>
             <input
               type="number"
               autoFocus
