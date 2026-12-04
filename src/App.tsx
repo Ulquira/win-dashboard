@@ -37,7 +37,8 @@ const VALID_NAVS: NavSection[] = [
   'ATC Llamadas',
   'Accesos',
 ];
-const VALID_VIEWS: ViewMode[] = ['ejecutiva', 'operativa', 'operaciones', 'impacto'];
+// === SEGMENTO: REGISTRO DE SUBVISTAS INCLUYENDO OPERACIÓN TÉCNICOS ===
+const VALID_VIEWS: ViewMode[] = ['ejecutiva', 'operativa', 'operaciones', 'tecnicos', 'impacto'];
 
 const DEFAULT_SERVICES = [
   'INSTA - LIMA',
@@ -273,9 +274,13 @@ export default function App() {
   const sectorOptions: string[] = filtersData?.sectores || filtersData?.zonas || EMPTY_ARRAY;
   const partnerOptions: string[] = filtersData?.partners || EMPTY_ARRAY;
 
+  // === SEGMENTO: EVITAR CONSULTA DE DASHBOARD WSP EN OPERACIÓN TÉCNICOS ===
   const needsMainDashboard =
     activeNav === 'Inicio' ||
-    (activeNav === 'Dashboard' && viewMode !== 'operaciones' && viewMode !== 'impacto');
+    (activeNav === 'Dashboard' &&
+      viewMode !== 'operaciones' &&
+      viewMode !== 'tecnicos' &&
+      viewMode !== 'impacto');
 
   const {
     data: dashData,
@@ -896,6 +901,18 @@ export default function App() {
                       <span>Operaciones Campo</span>
                     </button>
                   )}
+                  {canSeeSubview('tecnicos') && (
+                    <button
+                      onClick={() => setViewMode('tecnicos')}
+                      className={`flex items-center gap-2 px-4 py-2 font-bold text-xs rounded-xl transition ${viewMode === 'tecnicos'
+                        ? 'bg-white text-[#FF5500] shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                    >
+                      <Wrench size={14} className={viewMode === 'tecnicos' ? 'text-[#FF5500]' : 'text-slate-400'} />
+                      <span>Operación Técnicos</span>
+                    </button>
+                  )}
                   {canSeeSubview('impacto') && (
                     <button
                       onClick={() => setViewMode('impacto')}
@@ -911,7 +928,19 @@ export default function App() {
                 </div>
               </div>
 
-              {viewMode === 'operaciones' ? (
+              {/* === SEGMENTO: RENDERIZADO AISLADO DE OPERACIÓN TÉCNICOS (CERO WSP) === */}
+              {viewMode === 'tecnicos' ? (
+                <OperacionTecnicosView
+                  startDate={startDate}
+                  endDate={endDate}
+                  service={service}
+                  globalSearch={globalSearch}
+                  ignoreDates={ignoreDates}
+                  consultTrigger={consultTrigger}
+                  onSelectOrder={setSelectedOrder}
+                />
+              ) : null}
+               : viewMode === 'operaciones' ? (
                 <OperationsDashboardView
                   startDate={startDate}
                   endDate={endDate}
@@ -951,7 +980,7 @@ export default function App() {
                     />
                   )}
                 </>
-              )}
+              )
             </>
           )}
 
