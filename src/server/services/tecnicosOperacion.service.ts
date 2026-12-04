@@ -902,17 +902,31 @@ export async function queryTecnicosOperacion(
     } else {
       totalRealCrews++;
       allPartnersSet.add(c.partner);
-      tieneAsistencia = c.finalizadas > 0 || c.en_curso > 0 || c.minStartMin !== null;
+      const salioACampo = c.finalizadas > 0 || c.en_curso > 0 || c.minStartMin !== null;
+      const tieneSoloRegestion =
+        !salioACampo && c.regestion > 0 && c.finalizadas === 0 && c.en_curso === 0;
+      const tieneSoloCancelAnul =
+        !salioACampo &&
+        c.canceladas > 0 &&
+        c.finalizadas === 0 &&
+        c.en_curso === 0 &&
+        c.agendadas === 0;
+
+      tieneAsistencia = salioACampo;
 
       if (!tieneAsistencia) {
-        if (c.agendadas > 0) {
+        if (c.agendadas > 0 || tieneSoloRegestion || tieneSoloCancelAnul) {
           estadoOperativo = 'SIN_MOVIMIENTO';
-          motivoParada = `No inicia ninguna orden (${c.agendadas} pendientes)`;
+          motivoParada = tieneSoloRegestion
+            ? `Inasistencia: solo Regestión (${c.regestion} OTs)`
+            : tieneSoloCancelAnul
+              ? `Inasistencia: solo canceladas/anuladas (${c.canceladas} OTs)`
+              : `Inasistencia / sin salida a campo (${c.agendadas} pendientes)`;
           kpiSinMovimiento++;
-          kpiOrdenesRetenidasSinMov += c.agendadas;
+          kpiOrdenesRetenidasSinMov += c.agendadas + c.regestion;
         } else {
           estadoOperativo = 'SOLO_QUIEBRES';
-          motivoParada = `Sin órdenes efectivas (${c.canceladas + c.regestion} cancel./regest.)`;
+          motivoParada = `Sin salida a campo (${c.canceladas + c.regestion} cancel./regest.)`;
           kpiSoloQuiebres++;
         }
       } else {

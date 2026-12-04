@@ -106,11 +106,12 @@ export function TramosPartnerSummary({
           <div className="flex items-center gap-2">
             <Layers size={16} className="text-[#FF5500]" />
             <div>
+              {/* === SEGMENTO: CONTROL POR PARTNER CON INASISTENCIA (SIN MOV. + FULL REGESTIÓN / ANULADAS) === */}
               <h3 className="text-xs font-extrabold text-slate-900 uppercase tracking-wide">
                 Control de Cuadrillas por Partner
               </h3>
               <p className="text-[10.5px] text-slate-400">
-                Haz clic en una contrata para filtrar sus cuadrillas abajo
+                Sin Mov. incluye no salidas a campo y full Regestión / anuladas (inasistencia) • Clic para filtrar
               </p>
             </div>
           </div>
