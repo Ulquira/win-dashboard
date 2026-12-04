@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import {
   Home, BarChart2, Layers, MessageSquare, Sparkles, Star,
   ChevronDown, Activity, ClipboardList, X, Wrench, Shield,
-  LogOut, Menu, TrendingUp, PhoneCall
+  LogOut, Menu, TrendingUp, PhoneCall, Users
 } from 'lucide-react';
 import { AuthUser, NavSection, ViewMode } from '../types/dashboard';
 
@@ -46,7 +46,9 @@ export function Sidebar({
     allowedViews.includes(v);
 
   const canSeeSubview = (sv: ViewMode) =>
-    allowedSubviews.includes('*') || allowedSubviews.includes(sv);
+    allowedSubviews.includes('*') ||
+    allowedSubviews.includes(sv) ||
+    (sv === 'tecnicos' && allowedSubviews.includes('operaciones'));
 
   const handleSelectNav = (nav: NavSection) => {
     setActiveNav(nav);
@@ -203,6 +205,20 @@ export function Sidebar({
                     >
                       <Wrench size={13} />
                       <span>Operaciones Campo</span>
+                    </button>
+                  )}
+                  {canSeeSubview('tecnicos') && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectSubView('tecnicos')}
+                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left transition ${
+                        activeNav === 'Dashboard' && viewMode === 'tecnicos'
+                          ? 'bg-[#FF5500] text-white font-semibold shadow-xs'
+                          : 'text-slate-500 hover:text-slate-900 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Users size={13} />
+                      <span>Operación Técnicos</span>
                     </button>
                   )}
                   {canSeeSubview('impacto') && (

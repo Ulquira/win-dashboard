@@ -1,13 +1,14 @@
 import { Router, Request, Response } from 'express';
 import { pool } from '../config/db';
 import { buildStrictOrderTypeSql, getVirtualTipoOperacionSql, SERVICIOS_PERMITIDOS } from '../domain/index';
-import { enforceRoleServiceScope } from '../auth/middleware';
+import { requireAuth, enforceRoleServiceScope } from '../auth/middleware';
 import {
   getServicioToTipoMap,
   loadTipoServicioCacheIfNeeded,
   syncMatFunnelIncremental,
   withSingleFlightSwr,
 } from '../services/matFunnel.sync';
+import { queryTecnicosOperacion } from '../services/tecnicosOperacion.service';
 
 const router = Router();
 
@@ -563,6 +564,49 @@ router.get('/operations', async (req: Request, res: Response) => {
     return res.json(payload);
   } catch (error: any) {
     console.error('❌ Error en /api/operations:', error.message);
+    return res.status(500).json({ ok: false, error: error.message });
+  }
+});
+
+// === SEGMENTO: ENDPOINT EXCLUSIVO OPERACIÓN TÉCNICOS (ASISTENCIA, PARADAS, TRAMOS Y AVANCE) ===
+router.get('/operations/tecnicos', async (req: Request, res: Response) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+
+  const startTime = Date.now();
+  const todayDefault = new Date().toLocaleDateString('en-CA');
+  const {
+    startDate = todayDefault,
+    endDate = todayDefault,
+    service: rawService = 'Todos los servicios',
+    q = '',
+    ignoreDates = 'false',
+    refresh = 'false',
+  } = req.query as Record<string, string>;
+
+  const service = enforceRoleServiceScope(req, rawService);
+  const searchQ = String(q || '').trim();
+  const cacheKey = `ops_tecnicos_v1_${startDate}_${endDate}_${service}_${searchQ}_${ignoreDates}`;
+
+  try {
+    await loadTipoServicioCacheIfNeeded();
+
+    const payload = await withSingleFlightSwr(
+      cacheKey,
+      60,
+      refresh === 'true',
+      async () => {
+        if (refresh === 'true') {
+          await syncMatFunnelIncremental(startDate, endDate);
+        }
+        return queryTecnicosOperacion(startDate, endDate, service, searchQ, ignoreDates);
+      }
+    );
+
+    console.log(`✅ /api/operations/tecnicos completado en ${Date.now() - startTime}ms`);
+    return res.json(payload);
+  } catch (error: any) {
+    console.error('❌ Error en /api/operations/tecnicos:', error.message);
     return res.status(500).json({ ok: false, error: error.message });
   }
 });

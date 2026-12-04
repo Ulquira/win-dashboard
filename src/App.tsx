@@ -23,6 +23,9 @@ const CsatView = lazy(() => import('./views/CsatView').then((m) => ({ default: m
 const EfficiencyView = lazy(() => import('./views/EfficiencyView').then((m) => ({ default: m.EfficiencyView })));
 const CohortComparisonView = lazy(() => import('./views/CohortComparisonView').then((m) => ({ default: m.CohortComparisonView })));
 const AtcLlamadasView = lazy(() => import('./views/AtcLlamadasView').then((m) => ({ default: m.AtcLlamadasView })));
+const OperacionTecnicosView = React.lazy(() =>
+  import('./features/operacion-tecnicos').then((m) => ({ default: m.OperacionTecnicosView }))
+);
 
 const VALID_NAVS: NavSection[] = [
   'Inicio',

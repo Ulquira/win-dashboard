@@ -97,9 +97,11 @@ export function Header({
                   ? 'Vista Ejecutiva'
                   : viewMode === 'operativa'
                     ? 'Vista Operativa'
-                    : viewMode === 'impacto'
-                      ? 'Impacto'
-                      : 'Operaciones de Campo';
+                    : viewMode === 'tecnicos'
+                      ? 'Operación Técnicos'
+                      : viewMode === 'impacto'
+                        ? 'Impacto'
+                        : 'Operaciones de Campo';
 
   return (
     <header className="flex flex-col sm:flex-row flex-wrap items-start sm:items-center justify-between gap-4 border-b border-slate-200/80 pb-4">
