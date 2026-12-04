@@ -863,73 +863,103 @@ export default function App() {
 
           {activeNav === 'Dashboard' && (
             <>
+              {/* === SEGMENTO: SUBPESTAÑAS DE DASHBOARD === */}
               <div className="flex items-center justify-between">
                 <div className="flex flex-wrap items-center gap-2 bg-slate-200/60 p-1 rounded-2xl border border-slate-200/60">
                   {canSeeSubview('ejecutiva') && (
                     <button
+                      type="button"
                       onClick={() => setViewMode('ejecutiva')}
-                      className={`flex items-center gap-2 px-4 py-2 font-bold text-xs rounded-xl transition ${viewMode === 'ejecutiva'
-                        ? 'bg-white text-[#FF5500] shadow-sm'
-                        : 'text-slate-600 hover:text-slate-900'
-                        }`}
+                      className={`flex items-center gap-2 px-4 py-2 font-bold text-xs rounded-xl transition ${
+                        viewMode === 'ejecutiva'
+                          ? 'bg-white text-[#FF5500] shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
                     >
-                      <Activity size={14} className={viewMode === 'ejecutiva' ? 'text-[#FF5500]' : 'text-slate-400'} />
+                      <Activity
+                        size={14}
+                        className={viewMode === 'ejecutiva' ? 'text-[#FF5500]' : 'text-slate-400'}
+                      />
                       <span>Vista Ejecutiva</span>
                     </button>
                   )}
+
                   {canSeeSubview('operativa') && (
                     <button
+                      type="button"
                       onClick={() => setViewMode('operativa')}
-                      className={`flex items-center gap-2 px-4 py-2 font-bold text-xs rounded-xl transition ${viewMode === 'operativa'
-                        ? 'bg-white text-[#FF5500] shadow-sm'
-                        : 'text-slate-600 hover:text-slate-900'
-                        }`}
+                      className={`flex items-center gap-2 px-4 py-2 font-bold text-xs rounded-xl transition ${
+                        viewMode === 'operativa'
+                          ? 'bg-white text-[#FF5500] shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
                     >
-                      <ClipboardList size={14} className={viewMode === 'operativa' ? 'text-[#FF5500]' : 'text-slate-400'} />
+                      <ClipboardList
+                        size={14}
+                        className={viewMode === 'operativa' ? 'text-[#FF5500]' : 'text-slate-400'}
+                      />
                       <span>Vista Operativa</span>
                     </button>
                   )}
+
                   {canSeeSubview('operaciones') && (
                     <button
+                      type="button"
                       onClick={() => setViewMode('operaciones')}
-                      className={`flex items-center gap-2 px-4 py-2 font-bold text-xs rounded-xl transition ${viewMode === 'operaciones'
-                        ? 'bg-white text-[#FF5500] shadow-sm'
-                        : 'text-slate-600 hover:text-slate-900'
-                        }`}
+                      className={`flex items-center gap-2 px-4 py-2 font-bold text-xs rounded-xl transition ${
+                        viewMode === 'operaciones'
+                          ? 'bg-white text-[#FF5500] shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
                     >
-                      <Wrench size={14} className={viewMode === 'operaciones' ? 'text-[#FF5500]' : 'text-slate-400'} />
+                      <Wrench
+                        size={14}
+                        className={viewMode === 'operaciones' ? 'text-[#FF5500]' : 'text-slate-400'}
+                      />
                       <span>Operaciones Campo</span>
                     </button>
                   )}
+
                   {canSeeSubview('tecnicos') && (
                     <button
+                      type="button"
                       onClick={() => setViewMode('tecnicos')}
-                      className={`flex items-center gap-2 px-4 py-2 font-bold text-xs rounded-xl transition ${viewMode === 'tecnicos'
-                        ? 'bg-white text-[#FF5500] shadow-sm'
-                        : 'text-slate-600 hover:text-slate-900'
-                        }`}
+                      className={`flex items-center gap-2 px-4 py-2 font-bold text-xs rounded-xl transition ${
+                        viewMode === 'tecnicos'
+                          ? 'bg-white text-[#FF5500] shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
                     >
-                      <Wrench size={14} className={viewMode === 'tecnicos' ? 'text-[#FF5500]' : 'text-slate-400'} />
+                      <Wrench
+                        size={14}
+                        className={viewMode === 'tecnicos' ? 'text-[#FF5500]' : 'text-slate-400'}
+                      />
                       <span>Operación Técnicos</span>
                     </button>
                   )}
+
                   {canSeeSubview('impacto') && (
                     <button
+                      type="button"
                       onClick={() => setViewMode('impacto')}
-                      className={`flex items-center gap-2 px-4 py-2 font-bold text-xs rounded-xl transition ${viewMode === 'impacto'
-                        ? 'bg-white text-[#FF5500] shadow-sm'
-                        : 'text-slate-600 hover:text-slate-900'
-                        }`}
+                      className={`flex items-center gap-2 px-4 py-2 font-bold text-xs rounded-xl transition ${
+                        viewMode === 'impacto'
+                          ? 'bg-white text-[#FF5500] shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
                     >
-                      <GitCompare size={14} className={viewMode === 'impacto' ? 'text-[#FF5500]' : 'text-slate-400'} />
+                      <GitCompare
+                        size={14}
+                        className={viewMode === 'impacto' ? 'text-[#FF5500]' : 'text-slate-400'}
+                      />
                       <span>Impacto WIN en Ruta (A/B)</span>
                     </button>
                   )}
                 </div>
               </div>
 
-              {/* === SEGMENTO: RENDERIZADO AISLADO DE OPERACIÓN TÉCNICOS (CERO WSP) === */}
-              {viewMode === 'tecnicos' ? (
+              {/* === SEGMENTO: RUTEO EXCLUSIVO POR SUBVISTA SIN MEZCLA === */}
+              {viewMode === 'tecnicos' && (
                 <OperacionTecnicosView
                   startDate={startDate}
                   endDate={endDate}
@@ -939,8 +969,9 @@ export default function App() {
                   consultTrigger={consultTrigger}
                   onSelectOrder={setSelectedOrder}
                 />
-              ) : null}
-               : viewMode === 'operaciones' ? (
+              )}
+
+              {viewMode === 'operaciones' && (
                 <OperationsDashboardView
                   startDate={startDate}
                   endDate={endDate}
@@ -950,7 +981,9 @@ export default function App() {
                   ignoreDates={ignoreDates}
                   consultTrigger={consultTrigger}
                 />
-              ) : viewMode === 'impacto' ? (
+              )}
+
+              {viewMode === 'impacto' && (
                 <CohortComparisonView
                   startDate={startDate}
                   endDate={endDate}
@@ -964,7 +997,9 @@ export default function App() {
                     setEndDate(e);
                   }}
                 />
-              ) : (
+              )}
+
+              {(viewMode === 'ejecutiva' || viewMode === 'operativa') && (
                 <>
                   <KpiCards calc={calc} kpis={kpis} />
                   {viewMode === 'ejecutiva' ? (
@@ -980,7 +1015,7 @@ export default function App() {
                     />
                   )}
                 </>
-              )
+              )}
             </>
           )}
 
