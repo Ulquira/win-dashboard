@@ -185,3 +185,13 @@ export interface OperacionTecnicosViewProps {
   consultTrigger?: number;
   onSelectOrder?: (order: RealOrder) => void;
 }
+
+export interface OperacionTecnicosViewProps {
+  startDate: string;
+  endDate: string;
+  service: string;
+  globalSearch: string;
+  ignoreDates: boolean;
+  consultTrigger?: number;
+  onSelectOrder?: (order: RealOrder) => void;
+}
