@@ -97,53 +97,25 @@ export function CrewDetailModal({
     activeFetchIdRef.current = ordenId;
     onSelectOrder(instantOrder);
 
-    // 2. Hidratar datos completos en segundo plano usando el índice de fechas (~80 ms)
+    // === SEGMENTO: HIDRATACIÓN DIRECTA POR PRIMARY KEY (< 15 MS) ===
     try {
-      const orderYmd = /^\d{4}-\d{2}-\d{2}$/.test(String(rawOrder.fecha_sol || ''))
-        ? String(rawOrder.fecha_sol)
-        : undefined;
-      const effStart = orderYmd || startDate || '';
-      const effEnd = orderYmd || endDate || '';
-      const hasDateBounds = Boolean(effStart && effEnd);
-
       const fastParams = new URLSearchParams({
-        ...(hasDateBounds ? { startDate: effStart, endDate: effEnd } : {}),
         service: 'Todos los servicios',
-        q: String(ordenId),
         orden: String(ordenId),
-        ignoreDates: hasDateBounds ? 'false' : 'true',
+        exactOrden: 'true',
+        ignoreDates: 'true',
         page: '1',
-        pageSize: '5',
+        pageSize: '1',
       });
 
       const res: any = await apiFetch(`/api/orders/search?${fastParams.toString()}`);
-      const list: RealOrder[] = Array.isArray(res?.orders) ? res.orders : [];
-      let exact = list.find((item) => Number(item.orden_id) === ordenId);
-
-      // Fallback sin fechas solo si la orden pertenece a otro periodo fuera del rango
-      if (!exact && hasDateBounds) {
-        const fallbackParams = new URLSearchParams({
-          service: 'Todos los servicios',
-          q: String(ordenId),
-          orden: String(ordenId),
-          ignoreDates: 'true',
-          page: '1',
-          pageSize: '5',
-        });
-        const resFallback: any = await apiFetch(
-          `/api/orders/search?${fallbackParams.toString()}`
-        );
-        const fbList: RealOrder[] = Array.isArray(resFallback?.orders)
-          ? resFallback.orders
-          : [];
-        exact = fbList.find((item) => Number(item.orden_id) === ordenId);
-      }
+      const exact: RealOrder | undefined = Array.isArray(res?.orders) ? res.orders[0] : undefined;
 
       if (exact && activeFetchIdRef.current === ordenId) {
         onSelectOrder(exact);
       }
     } catch {
-      // Si falla la hidratación opcional, la ficha ya está abierta con los datos base
+      // La ficha ya se encuentra abierta con los datos en memoria
     }
   };
 

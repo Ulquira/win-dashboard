@@ -1,13 +1,206 @@
 import { Router, Request, Response } from 'express';
 import { pool } from '../config/db';
-import { queryCache, cacheGet, cacheSet } from '../config/cache';
+import { queryCache } from '../config/cache';
 import { buildStrictOrderTypeSql, classifyOrderServiceType } from '../domain/index';
-import { requireAuth, enforceRoleServiceScope } from '../auth/middleware';
-import { getServicioToTipoMap, resolveProductosFromServiceFilter } from '../services/matFunnel.sync';
+import { enforceRoleServiceScope } from '../auth/middleware';
+import {
+  getServicioToTipoMap,
+  loadTipoServicioCacheIfNeeded,
+} from '../services/matFunnel.sync';
 
 const router = Router();
 
-// GET /api/orders/search -> Endpoint de Búsqueda Paginada de Órdenes
+// === SEGMENTO: UTILIDADES DE LIMPIEZA E HIDRATACIÓN PARALELA SIN LEFT JOIN A VISTAS ===
+function pickNonEmpty(...vals: unknown[]): any {
+  for (const val of vals) {
+    if (val !== null && val !== undefined && String(val).trim() !== '') {
+      return val;
+    }
+  }
+  return null;
+}
+
+async function hydrateOrdersByIds(pageIds: number[]): Promise<any[]> {
+  if (pageIds.length === 0) return [];
+  const idPh = pageIds.map(() => '?').join(',');
+
+  const [vRes, wRes]: [any, any] = await Promise.all([
+    pool.query(
+      `
+      SELECT
+        v.*,
+        DATE_FORMAT(v.fecha_solicitud_dia, '%d/%m/%Y') AS fecha_solicitud_fmt
+      FROM mat_funnel_casos_360 v
+      WHERE v.orden_id IN (${idPh})
+      `,
+      pageIds
+    ),
+    pool
+      .query(
+        `
+        SELECT
+          w.OrdenId AS _orden_id,
+          w.\`Número Documento\` AS w_numero_documento,
+          w.\`Tipo Documento\` AS tipo_documento,
+          w.CodiSeguiClien AS w_codi_segui_clien,
+          w.CodiClien AS w_codi_clien,
+          w.CodiSegui AS codi_segui_ot,
+          w.Cuadrilla AS w_cuadrilla,
+          w.Proveedeor AS w_proveedor,
+          w.Direccion AS direccion_cliente,
+          w.IdenServi AS plan_contratado,
+          w.Email AS email_cliente,
+          w.\`Diagnóstico Técnico\` AS diagnostico_tecnico,
+          w.\`Observaciones Tareas\` AS observaciones_tareas,
+          w.\`Historial Estados\` AS historial_estados,
+          w.\`Datos Técnicos\` AS datos_tecnicos,
+          w.Georeferencia AS georeferencia_cliente,
+          w.\`Motivo Finalización\` AS motivo_finalizacion,
+          w.\`Usuario Asignó\` AS usuario_asigno
+        FROM vw_winordetraba w
+        WHERE w.OrdenId IN (${idPh})
+        `,
+        pageIds
+      )
+      .catch((err: any) => {
+        console.warn('⚠️ Fallback sin vw_winordetraba en hydrateOrdersByIds:', err.message);
+        return [[]];
+      }),
+  ]);
+
+  const vMap = new Map<number, any>();
+  for (const row of vRes?.[0] || []) {
+    vMap.set(Number(row.orden_id), row);
+  }
+
+  const wMap = new Map<number, any>();
+  for (const wr of wRes?.[0] || []) {
+    const oid = Number(wr._orden_id);
+    if (!wMap.has(oid)) {
+      wMap.set(oid, wr);
+    }
+  }
+
+  const srvMap = getServicioToTipoMap();
+  const result: any[] = [];
+
+  for (const rawId of pageIds) {
+    const oid = Number(rawId);
+    const v = vMap.get(oid);
+    if (!v) continue;
+    const w = wMap.get(oid) || null;
+
+    result.push({
+      ...v,
+      numero_documento: pickNonEmpty(w?.w_numero_documento, v.ops_num_doc),
+      tipo_documento: w?.tipo_documento ?? null,
+      codi_segui_clien: pickNonEmpty(w?.w_codi_segui_clien, v.ops_codi_segui_clien),
+      codi_clien: pickNonEmpty(w?.w_codi_clien, v.ops_codi_clien),
+      codi_segui_ot: pickNonEmpty(w?.codi_segui_ot, v.ticket),
+      cuadrilla_completa: pickNonEmpty(w?.w_cuadrilla, v.ops_cuadrilla, v.cuadrilla),
+      proveedor_ot: pickNonEmpty(w?.w_proveedor, v.ops_partner, v.partner),
+      direccion_cliente: w?.direccion_cliente ?? null,
+      plan_contratado: w?.plan_contratado ?? null,
+      email_cliente: w?.email_cliente ?? null,
+      diagnostico_tecnico: w?.diagnostico_tecnico ?? null,
+      observaciones_tareas: w?.observaciones_tareas ?? null,
+      historial_estados: w?.historial_estados ?? null,
+      datos_tecnicos: w?.datos_tecnicos ?? null,
+      georeferencia_cliente: w?.georeferencia_cliente ?? null,
+      motivo_finalizacion: pickNonEmpty(w?.motivo_finalizacion, v.ops_motivo_fin),
+      usuario_asigno: w?.usuario_asigno ?? null,
+      servicio_tipo: classifyOrderServiceType(
+        v.producto,
+        v.tipo_operacion,
+        srvMap,
+        v.tipo_trabajo
+      ),
+    });
+  }
+
+  return result;
+}
+
+// === SEGMENTO: PRE-RESOLUCIÓN INDEXADA PARA CÓDIGOS, ÓRDENES, TICKETS, DNI Y CELULAR ===
+async function resolveExactIdentifierIds(
+  token: string,
+  onlyOrderOrTicket: boolean,
+  ignoreDates: boolean,
+  startDate: string,
+  endDate: string
+): Promise<number[]> {
+  const isNumeric = /^\d{4,13}$/.test(token);
+  const foundSet = new Set<number>();
+
+  if (isNumeric) {
+    const numVal = Number(token);
+    const [pkAndTicketRows]: any = await pool.query(
+      `
+      SELECT orden_id FROM mat_funnel_casos_360 WHERE orden_id = ?
+      UNION
+      SELECT orden_id FROM mat_funnel_casos_360 WHERE ticket = ?
+      `,
+      [numVal, token]
+    );
+
+    for (const r of pkAndTicketRows || []) {
+      if (r.orden_id) foundSet.add(Number(r.orden_id));
+    }
+
+    if (onlyOrderOrTicket || foundSet.size > 0) {
+      return Array.from(foundSet);
+    }
+
+    const dateSql = !ignoreDates
+      ? `v.fecha_solicitud_dia >= ? AND v.fecha_solicitud_dia <= ? AND `
+      : '';
+    const dateArgs = !ignoreDates ? [startDate, endDate] : [];
+    const phone51 = token.length === 9 ? `51${token}` : token;
+
+    const [customerHits]: any = await pool.query(
+      `
+      SELECT v.orden_id
+      FROM mat_funnel_casos_360 v
+      WHERE ${dateSql}(
+        v.ops_num_doc = ?
+        OR v.telefono = ?
+        OR v.telefono = ?
+        OR v.ops_codi_segui_clien = ?
+        OR v.ops_codi_clien = ?
+      )
+      ORDER BY v.orden_id DESC
+      LIMIT 50
+      `,
+      [...dateArgs, token, token, phone51, token, token]
+    );
+
+    for (const r of customerHits || []) {
+      if (r.orden_id) foundSet.add(Number(r.orden_id));
+    }
+    return Array.from(foundSet);
+  }
+
+  // Código alfanumérico (ej. ticket VTR/AT/GAR o carnet de extranjería)
+  const [codeHits]: any = await pool.query(
+    onlyOrderOrTicket
+      ? `SELECT v.orden_id FROM mat_funnel_casos_360 v WHERE v.ticket = ? ORDER BY v.orden_id DESC LIMIT 30`
+      : `
+        SELECT v.orden_id
+        FROM mat_funnel_casos_360 v
+        WHERE v.ticket = ? OR v.ops_num_doc = ? OR v.ops_codi_segui_clien = ?
+        ORDER BY v.orden_id DESC
+        LIMIT 30
+      `,
+    onlyOrderOrTicket ? [token] : [token, token, token]
+  );
+
+  for (const r of codeHits || []) {
+    if (r.orden_id) foundSet.add(Number(r.orden_id));
+  }
+  return Array.from(foundSet);
+}
+
+// === SEGMENTO: ENDPOINT GET /api/orders/search OPTIMIZADO (< 20 MS EN BÚSQUEDAS POR ID) ===
 router.get('/orders/search', async (req: Request, res: Response) => {
   try {
     await loadTipoServicioCacheIfNeeded();
@@ -19,11 +212,17 @@ router.get('/orders/search', async (req: Request, res: Response) => {
     const startDate = /^\d{4}-\d{2}-\d{2}$/.test(rawStart) ? rawStart : todayIso;
     const endDate = /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) ? rawEnd : todayIso;
 
-    const service = enforceRoleServiceScope(req, String(req.query.service || 'Todos los servicios').trim());
+    const service = enforceRoleServiceScope(
+      req,
+      String(req.query.service || 'Todos los servicios').trim()
+    );
     const q = String(req.query.q || '').trim();
+    const cleanQ = q.replace(/^#/, '').trim();
     const ignoreDates = req.query.ignoreDates === 'true';
+    const exactOrden = req.query.exactOrden === 'true';
 
     const fOrden = String(req.query.orden || '').trim();
+    const cleanFOrden = fOrden.replace(/^#/, '').trim();
     const fCliente = String(req.query.cliente || '').trim();
     const fOperacion = String(req.query.operacion || 'Todos').trim();
     const fSector = String(req.query.sector || 'Todos').trim();
@@ -33,42 +232,74 @@ router.get('/orders/search', async (req: Request, res: Response) => {
     const fTracking = String(req.query.tracking || 'Todos').trim();
 
     const page = Math.max(1, Number(req.query.page) || 1);
-    const pageSize = Math.min(100, Math.max(10, Number(req.query.pageSize) || 50));
+    const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize) || 50));
     const offset = (page - 1) * pageSize;
 
-    const whereClauses: string[] = [];
-    const params: any[] = [];
+    const ordSrvFilter = buildStrictOrderTypeSql(
+      service,
+      getServicioToTipoMap(),
+      'v.tipo_operacion'
+    );
+
+    // 1. FAST-PATH DIRECTO POR PRIMARY KEY (CLIC EN ORDEN DESDE MODALES O TABLEROS)
+    const directOrderToken = cleanFOrden || cleanQ;
+    if (exactOrden && /^\d+$/.test(directOrderToken)) {
+      const targetId = Number(directOrderToken);
+      const pkClauses = ['v.orden_id = ?'];
+      const pkParams: any[] = [targetId];
+      if (ordSrvFilter.params.length > 0) {
+        pkClauses.push(ordSrvFilter.sql);
+        pkParams.push(...ordSrvFilter.params);
+      }
+
+      const [pkRows]: any = await pool.query(
+        `SELECT v.orden_id FROM mat_funnel_casos_360 v WHERE ${pkClauses.join(' AND ')} LIMIT 1`,
+        pkParams
+      );
+      const matchedIds = (pkRows || []).map((r: any) => Number(r.orden_id));
+      const orders = await hydrateOrdersByIds(matchedIds);
+
+      return res.json({
+        ok: true,
+        total: orders.length,
+        page: 1,
+        pageSize,
+        totalPages: 1,
+        orders,
+      });
+    }
+
+    // 2. CONSTRUIR FILTROS BASE (FECHAS, RBAC Y COLUMNAS)
+    const baseClauses: string[] = [];
+    const baseParams: any[] = [];
 
     if (!ignoreDates) {
-      whereClauses.push('v.fecha_solicitud_dia >= ? AND v.fecha_solicitud_dia <= ?');
-      params.push(startDate, endDate);
+      baseClauses.push('v.fecha_solicitud_dia >= ? AND v.fecha_solicitud_dia <= ?');
+      baseParams.push(startDate, endDate);
     }
 
-    const ordSrvFilter = buildStrictOrderTypeSql(service, getServicioToTipoMap(), 'v.tipo_operacion');
     if (ordSrvFilter.params.length > 0) {
-      whereClauses.push(ordSrvFilter.sql);
-      params.push(...ordSrvFilter.params);
-    }
-
-    if (fOrden) {
-      const likeOrd = `%${fOrden}%`;
-      whereClauses.push(`(CAST(v.orden_id AS CHAR) LIKE ? OR v.ticket LIKE ?)`);
-      params.push(likeOrd, likeOrd);
+      baseClauses.push(ordSrvFilter.sql);
+      baseParams.push(...ordSrvFilter.params);
     }
 
     if (fCliente) {
       const likeCli = `%${fCliente}%`;
-      whereClauses.push(
+      baseClauses.push(
         `(v.cliente LIKE ? OR v.telefono LIKE ? OR v.ops_num_doc LIKE ? OR v.ops_codi_segui_clien LIKE ? OR v.ops_codi_clien LIKE ?)`
       );
-      params.push(likeCli, likeCli, likeCli, likeCli, likeCli);
+      baseParams.push(likeCli, likeCli, likeCli, likeCli, likeCli);
     }
 
     if (fOperacion && fOperacion !== 'Todos') {
-      const opFilter = buildStrictOrderTypeSql(fOperacion, getServicioToTipoMap(), 'v.tipo_operacion');
+      const opFilter = buildStrictOrderTypeSql(
+        fOperacion,
+        getServicioToTipoMap(),
+        'v.tipo_operacion'
+      );
       if (opFilter.params.length > 0) {
-        whereClauses.push(opFilter.sql);
-        params.push(...opFilter.params);
+        baseClauses.push(opFilter.sql);
+        baseParams.push(...opFilter.params);
       }
     }
 
@@ -76,8 +307,10 @@ router.get('/orders/search', async (req: Request, res: Response) => {
       const secItems = fSector.split(',').map((s) => s.trim()).filter(Boolean);
       if (secItems.length > 0) {
         const ph = secItems.map(() => '?').join(',');
-        whereClauses.push(`COALESCE(NULLIF(TRIM(v.sector_operativo), ''), 'SIN SECTOR') IN (${ph})`);
-        params.push(...secItems);
+        baseClauses.push(
+          `COALESCE(NULLIF(TRIM(v.sector_operativo), ''), 'SIN SECTOR') IN (${ph})`
+        );
+        baseParams.push(...secItems);
       }
     }
 
@@ -85,8 +318,10 @@ router.get('/orders/search', async (req: Request, res: Response) => {
       const partItems = fPartner.split(',').map((s) => s.trim()).filter(Boolean);
       if (partItems.length > 0) {
         const ph = partItems.map(() => '?').join(',');
-        whereClauses.push(`COALESCE(NULLIF(TRIM(v.partner), ''), NULLIF(TRIM(v.ops_partner), ''), 'SIN PARTNER') IN (${ph})`);
-        params.push(...partItems);
+        baseClauses.push(
+          `COALESCE(NULLIF(TRIM(v.partner), ''), NULLIF(TRIM(v.ops_partner), ''), 'SIN PARTNER') IN (${ph})`
+        );
+        baseParams.push(...partItems);
       }
     }
 
@@ -94,8 +329,8 @@ router.get('/orders/search', async (req: Request, res: Response) => {
       const estItems = fEstadoOt.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
       if (estItems.length > 0) {
         const ph = estItems.map(() => '?').join(',');
-        whereClauses.push(`UPPER(TRIM(COALESCE(v.estado_ot, ''))) IN (${ph})`);
-        params.push(...estItems);
+        baseClauses.push(`UPPER(TRIM(COALESCE(v.estado_ot, ''))) IN (${ph})`);
+        baseParams.push(...estItems);
       }
     }
 
@@ -116,7 +351,7 @@ router.get('/orders/search', async (req: Request, res: Response) => {
       if (rawStates.length > 0) {
         const ph = rawStates.map(() => '?').join(',');
         wspSubClauses.push(`LOWER(TRIM(COALESCE(v.estado_wsp, ''))) IN (${ph})`);
-        params.push(...rawStates);
+        baseParams.push(...rawStates);
       }
       if (includeNoEnviado) {
         wspSubClauses.push(
@@ -124,7 +359,7 @@ router.get('/orders/search', async (req: Request, res: Response) => {
         );
       }
       if (wspSubClauses.length > 0) {
-        whereClauses.push(`(${wspSubClauses.join(' OR ')})`);
+        baseClauses.push(`(${wspSubClauses.join(' OR ')})`);
       }
     }
 
@@ -133,29 +368,109 @@ router.get('/orders/search', async (req: Request, res: Response) => {
       const mappedTrk = trkItems.map((t) => (t.includes('S') ? 'SI' : 'NO'));
       if (mappedTrk.length > 0) {
         const ph = mappedTrk.map(() => '?').join(',');
-        whereClauses.push(`COALESCE(v.ingreso_tracking, 'NO') IN (${ph})`);
-        params.push(...mappedTrk);
+        baseClauses.push(`COALESCE(v.ingreso_tracking, 'NO') IN (${ph})`);
+        baseParams.push(...mappedTrk);
       }
     }
 
-    if (q) {
-      const likeQ = `%${q}%`;
-      whereClauses.push(`(
-        CAST(v.orden_id AS CHAR) LIKE ? OR
-        v.ticket LIKE ? OR
-        v.cliente LIKE ? OR
-        v.telefono LIKE ? OR
-        v.ops_num_doc LIKE ? OR
-        v.ops_codi_segui_clien LIKE ? OR
-        v.ops_codi_clien LIKE ? OR
-        v.ops_cuadrilla LIKE ? OR
-        v.cuadrilla LIKE ?
-      )`);
-      params.push(likeQ, likeQ, likeQ, likeQ, likeQ, likeQ, likeQ, likeQ, likeQ);
+    // 3. FAST-PATH DE IDENTIFICADORES EXACTOS (BUSCADOR RÁPIDO INICIO / FILTRO ORDEN / BUSCADOR GLOBAL)
+    const isSingleCodeFOrden =
+      Boolean(cleanFOrden) &&
+      /^[A-Za-z0-9_-]{4,25}$/.test(cleanFOrden) &&
+      (!cleanQ || cleanQ === cleanFOrden);
+    const isSingleCodeQ =
+      !cleanFOrden &&
+      Boolean(cleanQ) &&
+      /^[A-Za-z0-9_-]{5,25}$/.test(cleanQ) &&
+      /\d/.test(cleanQ);
+
+    if (isSingleCodeFOrden || isSingleCodeQ) {
+      const codeToken = isSingleCodeFOrden ? cleanFOrden : cleanQ;
+      const candidateIds = await resolveExactIdentifierIds(
+        codeToken,
+        isSingleCodeFOrden,
+        ignoreDates,
+        startDate,
+        endDate
+      );
+
+      if (candidateIds.length > 0) {
+        const candPh = candidateIds.map(() => '?').join(',');
+        const checkClauses = [`v.orden_id IN (${candPh})`, ...baseClauses];
+        const [validIdRows]: any = await pool.query(
+          `
+          SELECT v.orden_id
+          FROM mat_funnel_casos_360 v
+          WHERE ${checkClauses.join(' AND ')}
+          ORDER BY v.orden_id DESC
+          `,
+          [...candidateIds, ...baseParams]
+        );
+
+        const validIds: number[] = (validIdRows || []).map((x: any) => Number(x.orden_id));
+        if (validIds.length > 0) {
+          const totalExact = validIds.length;
+          const slicedIds = validIds.slice(offset, offset + pageSize);
+          const orders = await hydrateOrdersByIds(slicedIds);
+
+          return res.json({
+            ok: true,
+            total: totalExact,
+            page,
+            pageSize,
+            totalPages: Math.max(1, Math.ceil(totalExact / pageSize)),
+            orders,
+          });
+        }
+      }
+    }
+
+    // 4. BÚSQUEDA ESTÁNDAR PAGINADA (TEXTO LIBRE / RANGOS)
+    const whereClauses = [...baseClauses];
+    const params = [...baseParams];
+
+    if (cleanFOrden) {
+      const likeOrd = `%${cleanFOrden}%`;
+      if (/^\d+$/.test(cleanFOrden)) {
+        whereClauses.push(`(CAST(v.orden_id AS CHAR) LIKE ? OR v.ticket LIKE ?)`);
+        params.push(likeOrd, likeOrd);
+      } else {
+        whereClauses.push(`v.ticket LIKE ?`);
+        params.push(likeOrd);
+      }
+    }
+
+    if (cleanQ) {
+      const likeQ = `%${cleanQ}%`;
+      const hasLetters = /[A-Za-z]/.test(cleanQ);
+      if (hasLetters) {
+        whereClauses.push(`(
+          v.ticket LIKE ? OR
+          v.cliente LIKE ? OR
+          v.ops_num_doc LIKE ? OR
+          v.ops_codi_segui_clien LIKE ? OR
+          v.ops_cuadrilla LIKE ? OR
+          v.cuadrilla LIKE ?
+        )`);
+        params.push(likeQ, likeQ, likeQ, likeQ, likeQ, likeQ);
+      } else {
+        whereClauses.push(`(
+          CAST(v.orden_id AS CHAR) LIKE ? OR
+          v.ticket LIKE ? OR
+          v.cliente LIKE ? OR
+          v.telefono LIKE ? OR
+          v.ops_num_doc LIKE ? OR
+          v.ops_codi_segui_clien LIKE ? OR
+          v.ops_codi_clien LIKE ? OR
+          v.ops_cuadrilla LIKE ? OR
+          v.cuadrilla LIKE ?
+        )`);
+        params.push(likeQ, likeQ, likeQ, likeQ, likeQ, likeQ, likeQ, likeQ, likeQ);
+      }
     }
 
     const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
-    const countCacheKey = `ord_cnt_${startDate}_${endDate}_${service}_${q}_${ignoreDates}_${fOrden}_${fCliente}_${fOperacion}_${fSector}_${fPartner}_${fEstadoOt}_${fWsp}_${fTracking}`;
+    const countCacheKey = `ord_cnt_v2_${startDate}_${endDate}_${service}_${cleanQ}_${ignoreDates}_${cleanFOrden}_${fCliente}_${fOperacion}_${fSector}_${fPartner}_${fEstadoOt}_${fWsp}_${fTracking}`;
     const cachedTotal = queryCache.get<number>(countCacheKey);
 
     const [total, idRowsRes]: [number, any] = await Promise.all([
@@ -180,66 +495,8 @@ router.get('/orders/search', async (req: Request, res: Response) => {
       ),
     ]);
 
-    const pageIds: number[] = (idRowsRes?.[0] || []).map((x: any) => x.orden_id);
-    let rowsResult: any = [[]];
-
-    if (pageIds.length > 0) {
-      const idPh = pageIds.map(() => '?').join(',');
-      try {
-        rowsResult = await pool.query(
-          `
-          SELECT 
-            v.*,
-            DATE_FORMAT(v.fecha_solicitud_dia, '%d/%m/%Y') AS fecha_solicitud_fmt,
-            COALESCE(w.\`Número Documento\`, v.ops_num_doc) AS numero_documento,
-            w.\`Tipo Documento\` AS tipo_documento,
-            COALESCE(w.CodiSeguiClien, v.ops_codi_segui_clien) AS codi_segui_clien,
-            COALESCE(w.CodiClien, v.ops_codi_clien) AS codi_clien,
-            w.CodiSegui AS codi_segui_ot,
-            COALESCE(w.Cuadrilla, v.ops_cuadrilla, v.cuadrilla) AS cuadrilla_completa,
-            COALESCE(w.Proveedeor, v.ops_partner, v.partner) AS proveedor_ot,
-            w.Direccion AS direccion_cliente,
-            w.IdenServi AS plan_contratado,
-            w.Email AS email_cliente,
-            w.\`Diagnóstico Técnico\` AS diagnostico_tecnico,
-            w.\`Observaciones Tareas\` AS observaciones_tareas,
-            w.\`Historial Estados\` AS historial_estados,
-            w.\`Datos Técnicos\` AS datos_tecnicos,
-            w.Georeferencia AS georeferencia_cliente,
-            w.\`Motivo Finalización\` AS motivo_finalizacion,
-            w.\`Usuario Asignó\` AS usuario_asigno
-          FROM mat_funnel_casos_360 v
-          LEFT JOIN vw_winordetraba w ON w.OrdenId = v.orden_id
-          WHERE v.orden_id IN (${idPh})
-          ORDER BY FIELD(v.orden_id, ${idPh})
-          `,
-          [...pageIds, ...pageIds]
-        );
-      } catch (joinErr: any) {
-        console.warn('⚠️ Fallback sin JOIN a vw_winordetraba en /api/orders/search:', joinErr.message);
-        rowsResult = await pool.query(
-          `
-          SELECT 
-            v.*,
-            DATE_FORMAT(v.fecha_solicitud_dia, '%d/%m/%Y') AS fecha_solicitud_fmt,
-            v.ops_num_doc AS numero_documento,
-            v.ops_codi_segui_clien AS codi_segui_clien,
-            v.ops_codi_clien AS codi_clien,
-            COALESCE(v.ops_cuadrilla, v.cuadrilla) AS cuadrilla_completa,
-            COALESCE(v.ops_partner, v.partner) AS proveedor_ot
-          FROM mat_funnel_casos_360 v
-          WHERE v.orden_id IN (${idPh})
-          ORDER BY FIELD(v.orden_id, ${idPh})
-          `,
-          [...pageIds, ...pageIds]
-        );
-      }
-    }
-
-    const rows = (rowsResult?.[0] || []).map((o: any) => ({
-      ...o,
-      servicio_tipo: classifyOrderServiceType(o.producto, o.tipo_operacion),
-    }));
+    const pageIds: number[] = (idRowsRes?.[0] || []).map((x: any) => Number(x.orden_id));
+    const rows = await hydrateOrdersByIds(pageIds);
 
     return res.json({
       ok: true,
@@ -254,10 +511,5 @@ router.get('/orders/search', async (req: Request, res: Response) => {
     return res.status(500).json({ ok: false, error: error.message });
   }
 });
-
-async function loadTipoServicioCacheIfNeeded(): Promise<void> {
-  const { loadTipoServicioCacheIfNeeded: loadIfNeeded } = await import('../services/matFunnel.sync');
-  await loadIfNeeded();
-}
 
 export default router;
