@@ -1099,7 +1099,7 @@ export default function App() {
 
           {/* === SEGMENTO: RENDERIZADO DE SOLICITUDES TELEGRAM (SQL SERVER) === */}
           {activeNav === 'Solicitudes Telegram' && canSeeView('Solicitudes Telegram') && (
-            <TelegramSolicitudesView />
+            <TelegramSolicitudesView onSelectOrder={setSelectedOrder} />
           )}
 
           {activeNav === 'Accesos' && canSeeView('Accesos') && <UsersRolesView />}

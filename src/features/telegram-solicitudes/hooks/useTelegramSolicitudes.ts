@@ -1,11 +1,15 @@
 import { useState, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { fetchTelegramSummary, fetchTelegramTableRows } from '../services/telegramService';
-import type { TelegramTableName } from '../types/telegram.types';
+import { fetchTelegramSummary, fetchTelegramUnifiedRows } from '../services/telegramService';
+import type { TelegramOriginFilter } from '../types/telegram.types';
 
-// === SEGMENTO: HOOK DE ESTADO Y CONSULTAS PARA SOLICITUDES TELEGRAM ===
+// === SEGMENTO: HOOK DE ESTADO Y FILTRADO UNIFICADO DE LAS 3 TABLAS ===
 export function useTelegramSolicitudes() {
-  const [activeTable, setActiveTable] = useState<TelegramTableName>('solicitudes3');
+  const [origen, setOrigen] = useState<TelegramOriginFilter>('ALL');
+  const [estadoFilter, setEstadoFilter] = useState<string>('TODOS');
+  const [tipoFilter, setTipoFilter] = useState<string>('TODOS');
+  const [startDate, setStartDate] = useState<string>('');
+  const [endDate, setEndDate] = useState<string>('');
   const [searchInput, setSearchInput] = useState<string>('');
   const [debouncedQ, setDebouncedQ] = useState<string>('');
   const [page, setPage] = useState<number>(1);
@@ -19,46 +23,99 @@ export function useTelegramSolicitudes() {
     return () => clearTimeout(timer);
   }, [searchInput]);
 
-  const handleSelectTable = (tbl: TelegramTableName) => {
-    setActiveTable(tbl);
+  const updateOrigen = (next: TelegramOriginFilter) => {
+    setOrigen(next);
+    setPage(1);
+  };
+
+  const updateEstado = (next: string) => {
+    setEstadoFilter((prev) => (prev === next ? 'TODOS' : next));
+    setPage(1);
+  };
+
+  const updateTipo = (next: string) => {
+    setTipoFilter((prev) => (prev === next ? 'TODOS' : next));
+    setPage(1);
+  };
+
+  const clearFilters = () => {
+    setOrigen('ALL');
+    setEstadoFilter('TODOS');
+    setTipoFilter('TODOS');
+    setStartDate('');
+    setEndDate('');
+    setSearchInput('');
+    setDebouncedQ('');
     setPage(1);
   };
 
   const summaryQuery = useQuery({
-    queryKey: ['telegramSummary'],
-    queryFn: ({ signal }) => fetchTelegramSummary(signal),
-    staleTime: 1000 * 60 * 5,
+    queryKey: ['telegramUnifiedSummary'],
+    queryFn: ({ signal }) => fetchTelegramSummary(false, signal),
+    staleTime: 1000 * 60 * 3,
   });
 
   const rowsQuery = useQuery({
-    queryKey: ['telegramTableRows', activeTable, page, pageSize, debouncedQ],
+    queryKey: [
+      'telegramUnifiedRows',
+      origen,
+      estadoFilter,
+      tipoFilter,
+      startDate,
+      endDate,
+      page,
+      pageSize,
+      debouncedQ,
+    ],
     queryFn: ({ signal }) =>
-      fetchTelegramTableRows({
-        table: activeTable,
+      fetchTelegramUnifiedRows({
+        origen,
         page,
         pageSize,
         q: debouncedQ,
+        estado: estadoFilter,
+        tipoSolicitud: tipoFilter,
+        startDate,
+        endDate,
         signal,
       }),
     placeholderData: (prev) => prev,
     staleTime: 1000 * 60 * 2,
   });
 
+  const hasActiveFilters =
+    origen !== 'ALL' ||
+    estadoFilter !== 'TODOS' ||
+    tipoFilter !== 'TODOS' ||
+    Boolean(startDate && endDate) ||
+    Boolean(searchInput.trim());
+
   return {
-    activeTable,
-    handleSelectTable,
+    origen,
+    updateOrigen,
+    estadoFilter,
+    updateEstado,
+    tipoFilter,
+    updateTipo,
+    startDate,
+    setStartDate,
+    endDate,
+    setEndDate,
     searchInput,
     setSearchInput,
     page,
     setPage,
-    pageSize,
+    hasActiveFilters,
+    clearFilters,
     summaryData: summaryQuery.data,
     loadingSummary: summaryQuery.isFetching,
     summaryError: summaryQuery.error ? (summaryQuery.error as Error).message : null,
-    refetchSummary: summaryQuery.refetch,
     tableData: rowsQuery.data,
     loadingRows: rowsQuery.isFetching,
     rowsError: rowsQuery.error ? (rowsQuery.error as Error).message : null,
-    refetchRows: rowsQuery.refetch,
+    refetchAll: () => {
+      summaryQuery.refetch();
+      rowsQuery.refetch();
+    },
   };
 }
