@@ -1,12 +1,13 @@
 import sql from 'mssql';
+import { env } from './env';
 
 // === SEGMENTO: CONFIGURACIÓN Y POOL DE CONEXIÓN AZURE SQL SERVER (TELEGRAM) ===
 const telegramSqlConfig: sql.config = {
-  server: (process.env.TELEGRAM_SQL_SERVER || '').trim(),
-  database: (process.env.TELEGRAM_SQL_DATABASE || '').trim(),
-  user: (process.env.TELEGRAM_SQL_USER || '').trim(),
-  password: (process.env.TELEGRAM_SQL_PASSWORD || '').trim(),
-  port: Number(process.env.TELEGRAM_SQL_PORT || 1433),
+  server: env.TELEGRAM_SQL_SERVER.trim(),
+  database: env.TELEGRAM_SQL_DATABASE.trim(),
+  user: env.TELEGRAM_SQL_USER.trim(),
+  password: env.TELEGRAM_SQL_PASSWORD.trim(),
+  port: Number(env.TELEGRAM_SQL_PORT || 1433),
   options: {
     encrypt: true,
     trustServerCertificate: false,
