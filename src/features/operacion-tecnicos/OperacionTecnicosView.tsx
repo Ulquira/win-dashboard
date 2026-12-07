@@ -176,6 +176,8 @@ export function OperacionTecnicosView({
       <CrewDetailModal
         crew={selectedCrew}
         allStates={allStates}
+        startDate={startDate}
+        endDate={endDate}
         onClose={() => setSelectedCrew(null)}
         onSelectOrder={onSelectOrder}
       />
