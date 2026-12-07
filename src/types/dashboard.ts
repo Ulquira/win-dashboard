@@ -1,4 +1,5 @@
 export type ViewMode = 'ejecutiva' | 'operativa' | 'operaciones' | 'tecnicos' | 'impacto';
+// === SEGMENTO: RUTAS PRINCIPALES Y VISTAS CONFIGURABLES (INCLUYE SOLICITUDES TELEGRAM) ===
 export type NavSection =
   | 'Inicio'
   | 'Dashboard'
@@ -7,6 +8,7 @@ export type NavSection =
   | 'Eficiencia'
   | 'Experiencia (CSAT)'
   | 'ATC Llamadas'
+  | 'Solicitudes Telegram'
   | 'Accesos';
 
 export const CONFIGURABLE_VISTAS: NavSection[] = [
@@ -16,6 +18,7 @@ export const CONFIGURABLE_VISTAS: NavSection[] = [
   'Eficiencia',
   'Experiencia (CSAT)',
   'ATC Llamadas',
+  'Solicitudes Telegram',
   'Accesos',
 ];
 

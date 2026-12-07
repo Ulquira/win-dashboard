@@ -22,6 +22,7 @@ import efficiencyRoutes from './src/server/routes/efficiency';
 import filtersRoutes from './src/server/routes/filters';
 import liveChatRoutes from './src/server/routes/liveChat';
 import mobileFieldRoutes from './src/server/routes/mobileField';
+import telegramSolicitudesRoutes from './src/server/routes/telegramSolicitudes';
 import cohortsRoutes from './src/server/routes/cohorts';
 import atcLlamadasRoutes from './src/server/routes/atcLlamadas';
 
@@ -60,6 +61,7 @@ app.use('/api', cohortsRoutes);
 app.use('/api', ordersRoutes);
 app.use('/api', mobileFieldRoutes);
 app.use('/api', atcLlamadasRoutes);
+app.use('/api', telegramSolicitudesRoutes);
 
 // Middleware global de manejo de errores
 app.use(errorHandler);

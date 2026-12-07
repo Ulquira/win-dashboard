@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import {
   Home, BarChart2, Layers, MessageSquare, Sparkles, Star,
   ChevronDown, Activity, ClipboardList, X, Wrench, Shield,
-  LogOut, Menu, TrendingUp, PhoneCall, Users
+  LogOut, Menu, TrendingUp, PhoneCall, Users, Database
 } from 'lucide-react';
 import { AuthUser, NavSection, ViewMode } from '../types/dashboard';
 
@@ -283,6 +283,16 @@ export function Sidebar({
               collapsed={collapsed}
               active={activeNav === 'ATC Llamadas'}
               onClick={() => handleSelectNav('ATC Llamadas')}
+            />
+          )}
+          {/* === SEGMENTO: NAVEGACIÓN HACIA SOLICITUDES TELEGRAM (SQL SERVER) === */}
+          {canSeeView('Solicitudes Telegram') && (
+            <NavItem
+              icon={<Database size={16} />}
+              label="Solicitudes Telegram"
+              collapsed={collapsed}
+              active={activeNav === 'Solicitudes Telegram'}
+              onClick={() => handleSelectNav('Solicitudes Telegram')}
             />
           )}
           {canSeeView('Accesos') && (

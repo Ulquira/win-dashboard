@@ -9,9 +9,15 @@ import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
 import { KpiCards } from './components/KpiCards';
 import { OrderDetailDrawer } from './components/OrderDetailDrawer';
+// === SEGMENTO: IMPORTACIONES Y CARGA PEREZOSA DE VISTAS ===
 import { LoginView } from './views/LoginView';
 import { apiFetch, API_BASE_URL, AUTH_TOKEN_KEY, AUTH_USER_KEY } from './config/api';
 
+const TelegramSolicitudesView = lazy(() =>
+  import('./features/telegram-solicitudes/TelegramSolicitudesView').then((m) => ({
+    default: m.TelegramSolicitudesView,
+  }))
+);
 const HomeView = lazy(() => import('./views/HomeView').then((m) => ({ default: m.HomeView })));
 const ExecutiveView = lazy(() => import('./views/ExecutiveView').then((m) => ({ default: m.ExecutiveView })));
 const OperationalView = lazy(() => import('./views/OperationalView').then((m) => ({ default: m.OperationalView })));
@@ -1089,6 +1095,11 @@ export default function App() {
               onEnableHistory={() => setIgnoreDates(true)}
               onSelectOrder={setSelectedOrder}
             />
+          )}
+
+          {/* === SEGMENTO: RENDERIZADO DE SOLICITUDES TELEGRAM (SQL SERVER) === */}
+          {activeNav === 'Solicitudes Telegram' && canSeeView('Solicitudes Telegram') && (
+            <TelegramSolicitudesView />
           )}
 
           {activeNav === 'Accesos' && canSeeView('Accesos') && <UsersRolesView />}
