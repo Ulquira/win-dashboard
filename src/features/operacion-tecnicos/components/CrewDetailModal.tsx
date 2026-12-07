@@ -52,7 +52,13 @@ export function CrewDetailModal({
             </span>
             <h3 className="text-lg font-black text-slate-900 mt-1">{crew.cuadrilla}</h3>
             {crew.motivo_parada && (
-              <p className="text-xs font-bold text-rose-600 mt-1">{crew.motivo_parada}</p>
+              <p
+                className={`text-xs font-bold mt-1 ${
+                  crew.estado_operativo === 'PROGRAMADA' ? 'text-indigo-600' : 'text-rose-600'
+                }`}
+              >
+                {crew.motivo_parada}
+              </p>
             )}
           </div>
           <button

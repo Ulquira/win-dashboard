@@ -249,7 +249,9 @@ export function useOperacionTecnicos(params: {
         return false;
       }
 
+      // === SEGMENTO: FILTROS OPERATIVOS INCLUYENDO PROGRAMADAS EN ESPERA DE TRAMO ===
       if (quickFilter === 'SIN_MOVIMIENTO' && c.estado_operativo !== 'SIN_MOVIMIENTO') return false;
+      if (quickFilter === 'PROGRAMADA' && c.estado_operativo !== 'PROGRAMADA') return false;
       if (
         quickFilter === 'PARADA' &&
         (c.estado_operativo !== 'PARADA' ||

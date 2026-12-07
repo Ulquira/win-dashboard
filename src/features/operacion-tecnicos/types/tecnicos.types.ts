@@ -3,9 +3,11 @@ import { RealOrder } from '../../../types/dashboard';
 // === SEGMENTO: TIPOS DE PRODUCTIVIDAD DE TÉCNICOS Y SECTORES (TODOS LOS ESTADOS, CERO WSP) ===
 export type EstadoCategory = 'FIN' | 'CURSO' | 'PEND' | 'REGESTION' | 'CANCEL';
 
+// === SEGMENTO: ESTADOS OPERATIVOS CON SOPORTE PARA TRAMO FUTURO (PROGRAMADA) ===
 export type CrewOperationalState =
   | 'SIN_MOVIMIENTO'
   | 'PARADA'
+  | 'PROGRAMADA'
   | 'EN_EJECUCION'
   | 'COMPLETADA'
   | 'SOLO_QUIEBRES'
@@ -15,6 +17,7 @@ export type CrewQuickFilter =
   | 'TODAS'
   | 'SIN_MOVIMIENTO'
   | 'PARADA'
+  | 'PROGRAMADA'
   | 'EN_EJECUCION'
   | 'COMPLETADA'
   | 'SIN_ASIGNAR';
@@ -136,6 +139,7 @@ export interface TecnicosKpis {
   cuadrillas_sin_movimiento: number;
   ordenes_retenidas_sin_mov: number;
   cuadrillas_paradas: number;
+  cuadrillas_programadas: number;
   cuadrillas_en_ejecucion: number;
   cuadrillas_completadas: number;
   cuadrillas_solo_quiebres: number;

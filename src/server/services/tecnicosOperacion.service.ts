@@ -726,6 +726,10 @@ export async function queryTecnicosOperacion(
         maxActHm: null as string | null,
         activeStartMin: null as number | null,
         activeOrderId: null as number | null,
+        duePendientesHoy: 0,
+        futurePendientesHoy: 0,
+        minFutureTramoStartMin: null as number | null,
+        minFutureTramoLabel: null as string | null,
         primer_tramo_total: 0,
         primer_tramo_cumple: 0,
         primer_tramo_atraso: 0,
@@ -744,11 +748,39 @@ export async function queryTecnicosOperacion(
     cNode.sectoresCounts.set(sectorClean, (cNode.sectoresCounts.get(sectorClean) || 0) + 1);
     cNode.estados[estadoLabel] = (cNode.estados[estadoLabel] || 0) + 1;
 
-    if (category === 'FIN') cNode.finalizadas++;
-    else if (category === 'CURSO') cNode.en_curso++;
-    else if (category === 'REGESTION') cNode.regestion++;
-    else if (category === 'CANCEL') cNode.canceladas++;
-    else cNode.agendadas++;
+    // === SEGMENTO: SEPARAR PENDIENTES YA EXIGIBLES VS PENDIENTES DE TRAMO FUTURO ===
+    if (category === 'FIN') {
+      cNode.finalizadas++;
+    } else if (category === 'CURSO') {
+      cNode.en_curso++;
+    } else if (category === 'REGESTION') {
+      cNode.regestion++;
+    } else if (category === 'CANCEL') {
+      cNode.canceladas++;
+    } else {
+      cNode.agendadas++;
+      if (!isUnassigned) {
+        const isFutureDay = o.fecha_sol > todayYmd;
+        const isFutureSlotToday =
+          o.fecha_sol === todayYmd &&
+          tramoWin.startMin !== null &&
+          nowMinutes < tramoWin.startMin - 15;
+
+        if (isFutureDay || isFutureSlotToday) {
+          cNode.futurePendientesHoy++;
+          if (
+            tramoWin.startMin !== null &&
+            (cNode.minFutureTramoStartMin === null ||
+              tramoWin.startMin < cNode.minFutureTramoStartMin)
+          ) {
+            cNode.minFutureTramoStartMin = tramoWin.startMin;
+            cNode.minFutureTramoLabel = tramoWin.label;
+          }
+        } else {
+          cNode.duePendientesHoy++;
+        }
+      }
+    }
 
     if (!isUnassigned) {
       if (arrivalObj && (cNode.minStartMin === null || arrivalObj.minutes < cNode.minStartMin)) {
@@ -862,6 +894,7 @@ export async function queryTecnicosOperacion(
   let kpiSinMovimiento = 0;
   let kpiOrdenesRetenidasSinMov = 0;
   let kpiParadas = 0;
+  let kpiProgramadas = 0;
   let kpiEnEjecucion = 0;
   let kpiCompletadas = 0;
   let kpiSoloQuiebres = 0;
@@ -888,6 +921,7 @@ export async function queryTecnicosOperacion(
     let estadoOperativo:
       | 'SIN_MOVIMIENTO'
       | 'PARADA'
+      | 'PROGRAMADA'
       | 'EN_EJECUCION'
       | 'COMPLETADA'
       | 'SOLO_QUIEBRES'
@@ -896,6 +930,7 @@ export async function queryTecnicosOperacion(
     let minutosInactividad: number | null = null;
     let tieneAsistencia = false;
 
+    // === SEGMENTO: RESPETAR VENTANA HORARIA FUTURA ANTES DE MARCAR SIN MOVIMIENTO O PARADA ===
     if (c.is_unassigned) {
       estadoOperativo = 'SIN_ASIGNAR';
       motivoParada = `${c.total} órdenes en bolsa sin técnico asignado`;
@@ -903,8 +938,10 @@ export async function queryTecnicosOperacion(
       totalRealCrews++;
       allPartnersSet.add(c.partner);
       const salioACampo = c.finalizadas > 0 || c.en_curso > 0 || c.minStartMin !== null;
+      const soloTieneTramoFuturo =
+        c.agendadas > 0 && c.duePendientesHoy === 0 && c.futurePendientesHoy > 0;
       const tieneSoloRegestion =
-        !salioACampo && c.regestion > 0 && c.finalizadas === 0 && c.en_curso === 0;
+        !salioACampo && c.regestion > 0 && c.finalizadas === 0 && c.en_curso === 0 && c.agendadas === 0;
       const tieneSoloCancelAnul =
         !salioACampo &&
         c.canceladas > 0 &&
@@ -912,18 +949,24 @@ export async function queryTecnicosOperacion(
         c.en_curso === 0 &&
         c.agendadas === 0;
 
-      tieneAsistencia = salioACampo;
+      // Si su única carga empieza en un tramo futuro (ej. 12:00 - 16:00 siendo las 10:30), no es inasistencia
+      tieneAsistencia = salioACampo || soloTieneTramoFuturo;
 
-      if (!tieneAsistencia) {
-        if (c.agendadas > 0 || tieneSoloRegestion || tieneSoloCancelAnul) {
+      if (!salioACampo) {
+        if (soloTieneTramoFuturo) {
+          estadoOperativo = 'PROGRAMADA';
+          motivoParada = `Agenda programada para tramo ${c.minFutureTramoLabel || 'posterior'} (${c.futurePendientesHoy} OTs)`;
+          kpiAsistencia++;
+          kpiProgramadas++;
+        } else if (c.duePendientesHoy > 0 || tieneSoloRegestion || tieneSoloCancelAnul) {
           estadoOperativo = 'SIN_MOVIMIENTO';
           motivoParada = tieneSoloRegestion
             ? `Inasistencia: solo Regestión (${c.regestion} OTs)`
             : tieneSoloCancelAnul
               ? `Inasistencia: solo canceladas/anuladas (${c.canceladas} OTs)`
-              : `Inasistencia / sin salida a campo (${c.agendadas} pendientes)`;
+              : `Sin salida a campo (${c.duePendientesHoy} exigibles ahora)`;
           kpiSinMovimiento++;
-          kpiOrdenesRetenidasSinMov += c.agendadas + c.regestion;
+          kpiOrdenesRetenidasSinMov += c.duePendientesHoy + c.regestion;
         } else {
           estadoOperativo = 'SOLO_QUIEBRES';
           motivoParada = `Sin salida a campo (${c.canceladas + c.regestion} cancel./regest.)`;
@@ -939,14 +982,18 @@ export async function queryTecnicosOperacion(
         if (c.en_curso > 0) {
           estadoOperativo = 'EN_EJECUCION';
           kpiEnEjecucion++;
-        } else if (c.agendadas > 0) {
+        } else if (c.duePendientesHoy > 0) {
           estadoOperativo = 'PARADA';
           minutosInactividad = idleSinceLastMin;
           motivoParada =
             idleSinceLastMin !== null && idleSinceLastMin > 0
-              ? `Detenida hace ${idleSinceLastMin} min (${c.agendadas} pendientes)`
-              : `Con ${c.agendadas} OT pendientes sin activar en ruta`;
+              ? `Detenida hace ${idleSinceLastMin} min (${c.duePendientesHoy} pendientes del tramo)`
+              : `Con ${c.duePendientesHoy} OT pendientes exigibles sin activar en ruta`;
           kpiParadas++;
+        } else if (c.futurePendientesHoy > 0) {
+          estadoOperativo = 'PROGRAMADA';
+          motivoParada = `En espera de siguiente tramo ${c.minFutureTramoLabel || ''} (${c.futurePendientesHoy} OTs)`;
+          kpiProgramadas++;
         } else {
           estadoOperativo = 'COMPLETADA';
           kpiCompletadas++;
@@ -1077,6 +1124,7 @@ export async function queryTecnicosOperacion(
       cuadrillas_sin_movimiento: kpiSinMovimiento,
       ordenes_retenidas_sin_mov: kpiOrdenesRetenidasSinMov,
       cuadrillas_paradas: kpiParadas,
+      cuadrillas_programadas: kpiProgramadas,
       cuadrillas_en_ejecucion: kpiEnEjecucion,
       cuadrillas_completadas: kpiCompletadas,
       cuadrillas_solo_quiebres: kpiSoloQuiebres,
