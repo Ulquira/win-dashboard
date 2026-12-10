@@ -5,12 +5,12 @@ on:
     branches:
       - main
     paths:
-      - 'server.ts'
-      - 'src/server/**'
-      - 'package.json'
-      - 'package-lock.json'
-      - 'tsconfig*.json'
-      - '.github/workflows/deploy-backend.yml'
+      - "server.ts"
+      - "src/server/**"
+      - "package.json"
+      - "package-lock.json"
+      - "tsconfig*.json"
+      - ".github/workflows/deploy-backend.yml"
 
 jobs:
   build-and-deploy:
@@ -22,8 +22,8 @@ jobs:
       - name: Configurar Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
-          cache: 'npm'
+          node-version: "22"
+          cache: "npm"
 
       - name: Instalar dependencias completas
         run: npm ci
@@ -42,11 +42,10 @@ jobs:
       - name: Desplegar backend a Azure App Service
         uses: azure/webapps-deploy@v3
         with:
-          app-name: 'win-dashboard-api'
-          slot-name: 'production'
+          app-name: "win-dashboard-api"
+          slot-name: "production"
           publish-profile: ${{ secrets.AZURE_APP_SERVICE_BACKEND_PUBLISH_PROFILE }}
           package: release-backend
-          startup-command: 'npm start'
 
       - name: Validar healthcheck del backend
         run: |
