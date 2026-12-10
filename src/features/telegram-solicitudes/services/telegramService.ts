@@ -132,6 +132,7 @@ export function fetchTelegramHomologaciones(
 }
 
 export function saveTelegramHomologacion(payload: {
+  id?: number;
   nombreRespondedor: string;
   nombreCorto: string;
 }): Promise<TelegramHomologacionResponse> {

@@ -59,7 +59,7 @@ function invalidateHomologacionMemory(): void {
   rulesCache = null;
 }
 
-// === SEGMENTO: INICIALIZACIÓN AUTOMÁTICA Y POBLADO DE TABLA EN SQL SERVER ===
+// === SEGMENTO: INICIALIZACIÓN AUTOMÁTICA Y CARGA SEMILLA DE TB_NOMBRES ===
 async function ensureHomologacionTableAndSeed(): Promise<void> {
   if (tableInitialized) return;
   const pool = await getTelegramSqlPool();
@@ -120,7 +120,7 @@ async function ensureHomologacionTableAndSeed(): Promise<void> {
   tableInitialized = true;
 }
 
-// === SEGMENTO: LECTURA DE REGLAS Y MOTOR DE RESOLUCIÓN INTELIGENTE ===
+// === SEGMENTO: LECTURA DE REGLAS Y MOTOR DE RESOLUCIÓN ===
 export async function listHomologacionRules(
   forceRefresh: boolean = false
 ): Promise<HomologacionRuleRecord[]> {
@@ -196,7 +196,7 @@ export async function getHomologacionResolver(
   };
 }
 
-// === SEGMENTO: DESCUBRIMIENTO DE NOMBRES REALES EN LAS 3 TABLAS Y CONTEO ===
+// === SEGMENTO: CONTEO DE NOMBRES EN LAS 3 TABLAS TELEGRAM ===
 async function getRawDbAsesorCounts(
   forceRefresh: boolean = false
 ): Promise<RawDbCountsCacheEntry> {
@@ -283,7 +283,7 @@ export async function resolveRawNamesForFilter(selectedAsesor: string): Promise<
   return Array.from(rawSet);
 }
 
-// === SEGMENTO: PANEL COMPLETO Y CRUD DE LA TABLA DE CONTROL ===
+// === SEGMENTO: PANEL COMPLETO Y CRUD DE ACTUALIZACIÓN / MODIFICACIÓN ===
 export async function getHomologacionControlData(forceRefresh: boolean = false) {
   const [rules, resolver, dbInfo] = await Promise.all([
     listHomologacionRules(forceRefresh),
@@ -323,6 +323,7 @@ export async function getHomologacionControlData(forceRefresh: boolean = false) 
 }
 
 export async function upsertTelegramHomologacion(params: {
+  id?: number;
   nombreRespondedor: string;
   nombreCorto: string;
 }) {
@@ -342,19 +343,32 @@ export async function upsertTelegramHomologacion(params: {
   req.input('clave', sql.NVarChar(200), clave);
   req.input('corto', sql.NVarChar(160), corto);
 
-  await req.query(`
-    MERGE dbo.telegram_homologacion_asesores AS target
-    USING (SELECT @clave AS nombre_clave) AS src
-    ON target.nombre_clave = src.nombre_clave
-    WHEN MATCHED THEN
-      UPDATE SET
+  if (params.id && Number.isInteger(params.id) && params.id > 0) {
+    req.input('id', sql.Int, params.id);
+    await req.query(`
+      UPDATE dbo.telegram_homologacion_asesores
+      SET
         nombre_respondedor = @resp,
+        nombre_clave = @clave,
         nombre_corto = @corto,
         updated_at = SYSUTCDATETIME()
-    WHEN NOT MATCHED THEN
-      INSERT (nombre_respondedor, nombre_clave, nombre_corto)
-      VALUES (@resp, @clave, @corto);
-  `);
+      WHERE id = @id
+    `);
+  } else {
+    await req.query(`
+      MERGE dbo.telegram_homologacion_asesores AS target
+      USING (SELECT @clave AS nombre_clave) AS src
+      ON target.nombre_clave = src.nombre_clave
+      WHEN MATCHED THEN
+        UPDATE SET
+          nombre_respondedor = @resp,
+          nombre_corto = @corto,
+          updated_at = SYSUTCDATETIME()
+      WHEN NOT MATCHED THEN
+        INSERT (nombre_respondedor, nombre_clave, nombre_corto)
+        VALUES (@resp, @clave, @corto);
+    `);
+  }
 
   invalidateHomologacionMemory();
   return getHomologacionControlData(true);

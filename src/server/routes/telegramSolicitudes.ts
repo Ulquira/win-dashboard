@@ -8,9 +8,18 @@ import {
   type TelegramOriginFilter,
 } from '../services/telegramUnified.service';
 import { getTelegramAnalytics } from '../services/telegramAnalytics.service';
+import {
+  deleteTelegramHomologacion,
+  getHomologacionCacheVersion,
+  getHomologacionControlData,
+  getHomologacionResolver,
+  resolveRawNamesForFilter,
+  upsertTelegramHomologacion,
+} from '../services/telegramHomologacion.service';
 
 const router = Router();
 
+// === SEGMENTO: PARSER DE FRANJA HORARIA OPCIONAL ===
 function parseOptionalHour(raw: unknown): number | null {
   if (raw === undefined || raw === null || String(raw).trim() === '' || raw === 'TODAS') {
     return null;
@@ -18,6 +27,56 @@ function parseOptionalHour(raw: unknown): number | null {
   const num = Number(raw);
   return Number.isInteger(num) && num >= 0 && num <= 23 ? num : null;
 }
+
+// === SEGMENTO: ENDPOINTS CRUD DE TABLA DE CONTROL DE HOMOLOGACIÓN DE ASESORES ===
+router.get('/telegram-solicitudes/homologacion', async (req: Request, res: Response) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+
+  try {
+    const forceRefresh = req.query.refresh === 'true';
+    const payload = await getHomologacionControlData(forceRefresh);
+    return res.json(payload);
+  } catch (err: any) {
+    console.error('❌ Error en GET /telegram-solicitudes/homologacion:', err.message);
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+router.post('/telegram-solicitudes/homologacion', async (req: Request, res: Response) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+
+  try {
+    const rawId = Number(req.body?.id);
+    const id = Number.isInteger(rawId) && rawId > 0 ? rawId : undefined;
+    const nombreRespondedor = String(req.body?.nombreRespondedor || '').trim();
+    const nombreCorto = String(req.body?.nombreCorto || '').trim();
+    const payload = await upsertTelegramHomologacion({ id, nombreRespondedor, nombreCorto });
+    return res.json(payload);
+  } catch (err: any) {
+    console.error('❌ Error en POST /telegram-solicitudes/homologacion:', err.message);
+    return res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+router.delete('/telegram-solicitudes/homologacion/:id', async (req: Request, res: Response) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ ok: false, error: 'ID inválido' });
+  }
+
+  try {
+    const payload = await deleteTelegramHomologacion(id);
+    return res.json(payload);
+  } catch (err: any) {
+    console.error('❌ Error en DELETE /telegram-solicitudes/homologacion:', err.message);
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
 
 // === SEGMENTO: ENDPOINT DE RESUMEN DE PÍLDORAS ===
 router.get('/telegram-solicitudes/summary', async (req: Request, res: Response) => {
@@ -47,7 +106,7 @@ router.get('/telegram-solicitudes/summary', async (req: Request, res: Response) 
   }
 });
 
-// === SEGMENTO: ENDPOINT PANEL DE CONTROL (ASESORES + HORAS PICO) ===
+// === SEGMENTO: ENDPOINT PANEL DE CONTROL (ASESORES HOMOLOGADOS + HORAS PICO) ===
 router.get('/telegram-solicitudes/analytics', async (req: Request, res: Response) => {
   const user = requireAuth(req, res);
   if (!user) return;
@@ -67,6 +126,11 @@ router.get('/telegram-solicitudes/analytics', async (req: Request, res: Response
     const tzOffset = req.query.tzOffset !== undefined ? Number(req.query.tzOffset) : -5;
     const forceRefresh = req.query.refresh === 'true';
 
+    const asesorRawList =
+      asesor !== 'TODOS' && asesor !== 'SIN_ASESOR'
+        ? await resolveRawNamesForFilter(asesor)
+        : undefined;
+
     const payload = await getTelegramAnalytics({
       startDate,
       endDate,
@@ -75,6 +139,7 @@ router.get('/telegram-solicitudes/analytics', async (req: Request, res: Response
       estado,
       tipoSolicitud,
       asesor,
+      asesorRawList,
       hora,
       onlyAuto,
       tzOffset: Number.isInteger(tzOffset) ? tzOffset : -5,
@@ -107,7 +172,7 @@ router.get('/telegram-solicitudes/by-order/:ordenId', async (req: Request, res: 
   }
 });
 
-// === SEGMENTO: ENDPOINT DE TABLA PRINCIPAL CON FILTRADO CRUZADO ===
+// === SEGMENTO: ENDPOINT DE TABLA PRINCIPAL CON HOMOLOGACIÓN EN VIVO ===
 router.get('/telegram-solicitudes/unified', async (req: Request, res: Response) => {
   const user = requireAuth(req, res);
   if (!user) return;
@@ -137,6 +202,13 @@ router.get('/telegram-solicitudes/unified', async (req: Request, res: Response) 
     const endDate = /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) ? rawEnd : '';
     const ignoreDates = req.query.ignoreDates === 'true' || (!startDate && !endDate);
 
+    const [resolver, asesorRawList] = await Promise.all([
+      getHomologacionResolver(false),
+      asesor !== 'TODOS' && asesor !== 'SIN_ASESOR'
+        ? resolveRawNamesForFilter(asesor)
+        : Promise.resolve(undefined),
+    ]);
+
     const payload = await queryTelegramUnifiedRows({
       origen,
       page,
@@ -145,6 +217,9 @@ router.get('/telegram-solicitudes/unified', async (req: Request, res: Response) 
       estado,
       tipoSolicitud,
       asesor,
+      asesorRawList,
+      homologateAsesor: (raw) => resolver(raw).nombreCorto,
+      cacheVersion: getHomologacionCacheVersion(),
       hora,
       onlyAuto,
       tzOffset: Number.isInteger(tzOffset) ? tzOffset : -5,

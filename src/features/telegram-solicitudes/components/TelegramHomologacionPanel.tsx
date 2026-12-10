@@ -14,7 +14,7 @@ import { useTelegramHomologacion } from '../hooks/useTelegramHomologacion';
 import { TelegramUnmappedBanner } from './TelegramUnmappedBanner';
 import type { TelegramHomologacionRule } from '../types/telegram.types';
 
-// === SEGMENTO: PANEL Y TABLA DE CONTROL TB_NOMBRES (HOMOLOGACIÓN DE ASESORES) ===
+// === SEGMENTO: TABLA EDITABLE DE CONTROL DE HOMOLOGACIÓN DE ASESORES ===
 export function TelegramHomologacionPanel() {
   const {
     data,
@@ -32,6 +32,7 @@ export function TelegramHomologacionPanel() {
   const [newCorto, setNewCorto] = useState('');
   const [search, setSearch] = useState('');
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [editResp, setEditResp] = useState('');
   const [editCorto, setEditCorto] = useState('');
 
   const datalistId = 'tg-homolog-nombres-cortos';
@@ -57,13 +58,15 @@ export function TelegramHomologacionPanel() {
 
   const startEdit = (rule: TelegramHomologacionRule) => {
     setEditingId(rule.id);
+    setEditResp(rule.nombreRespondedor);
     setEditCorto(rule.nombreCorto);
   };
 
   const confirmEdit = async (rule: TelegramHomologacionRule) => {
-    if (!editCorto.trim()) return;
+    if (!editResp.trim() || !editCorto.trim()) return;
     await upsertRule({
-      nombreRespondedor: rule.nombreRespondedor,
+      id: rule.id,
+      nombreRespondedor: editResp.trim(),
       nombreCorto: editCorto.trim(),
     });
     setEditingId(null);
@@ -100,7 +103,7 @@ export function TelegramHomologacionPanel() {
         </div>
       )}
 
-      {/* BANDEJA DE PENDIENTES DETECTADOS EN SQL SERVER */}
+      {/* BANDEJA DE NOMBRES DETECTADOS EN SQL SERVER SIN HOMOLOGAR */}
       <TelegramUnmappedBanner
         unmapped={data?.unmapped || []}
         datalistId={datalistId}
@@ -110,7 +113,7 @@ export function TelegramHomologacionPanel() {
         }
       />
 
-      {/* FORMULARIO PARA AGREGAR O ACTUALIZAR REGLA */}
+      {/* FORMULARIO PARA AGREGAR NUEVA FILA A LA TABLA DE CONTROL */}
       <form
         onSubmit={handleAdd}
         className="bg-white border border-slate-100 rounded-2xl p-4 shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] flex flex-wrap items-end gap-3 text-xs"
@@ -148,17 +151,17 @@ export function TelegramHomologacionPanel() {
           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#FF5500] hover:bg-[#e64d00] disabled:opacity-40 text-white font-extrabold cursor-pointer transition"
         >
           <Plus size={14} />
-          <span>{saving ? 'Guardando...' : 'Agregar / Homologar'}</span>
+          <span>{saving ? 'Guardando...' : 'Agregar Fila'}</span>
         </button>
       </form>
 
-      {/* TABLA DE CONTROL TB_NOMBRES */}
+      {/* TABLA DE CONTROL EDITABLE */}
       <div className="bg-white border border-slate-100 rounded-2xl p-5 shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3 text-xs">
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FFF0E5] text-[#FF5500] font-bold text-[11px]">
               <Users size={12} />
-              TB_Nombres ({data?.totalRules || 0} alias → {data?.totalNombresCortos || 0} asesores)
+              Tabla Homologación ({data?.totalRules || 0} filas → {data?.totalNombresCortos || 0} asesores)
             </span>
           </div>
 
@@ -167,7 +170,7 @@ export function TelegramHomologacionPanel() {
               <Search size={13} className="text-slate-400 mr-1.5 shrink-0" />
               <input
                 type="text"
-                placeholder="Buscar alias o nombre corto..."
+                placeholder="Buscar respondedor o nombre corto..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 className="bg-transparent text-xs text-slate-800 focus:outline-none w-full"
@@ -198,8 +201,8 @@ export function TelegramHomologacionPanel() {
           <table className="w-full text-xs">
             <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-[10.5px] font-bold uppercase text-slate-500">
               <tr>
-                <th className="py-2.5 px-3 text-left">Nombre Respondedor (Original)</th>
-                <th className="py-2.5 px-3 text-left">Nombre Corto (Homologado)</th>
+                <th className="py-2.5 px-3 text-left">Nombre Respondedor</th>
+                <th className="py-2.5 px-3 text-left">Nombre Corto</th>
                 <th className="py-2.5 px-3 text-right">Casos Exactos BD</th>
                 <th className="py-2.5 px-3 text-right">Acciones</th>
               </tr>
@@ -209,8 +212,24 @@ export function TelegramHomologacionPanel() {
                 const isEditing = editingId === rule.id;
                 return (
                   <tr key={rule.id} className="hover:bg-slate-50/90">
-                    <td className="py-2 px-3 font-mono text-[11.5px] text-slate-700">
-                      {rule.nombreRespondedor}
+                    <td className="py-2 px-3">
+                      {isEditing ? (
+                        <input
+                          type="text"
+                          value={editResp}
+                          onChange={(e) => setEditResp(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') confirmEdit(rule);
+                            if (e.key === 'Escape') setEditingId(null);
+                          }}
+                          className="px-2.5 py-1 rounded-lg border border-[#FF5500] bg-white font-mono text-[11.5px] text-slate-900 focus:outline-none w-64"
+                          autoFocus
+                        />
+                      ) : (
+                        <span className="font-mono text-[11.5px] text-slate-700">
+                          {rule.nombreRespondedor}
+                        </span>
+                      )}
                     </td>
 
                     <td className="py-2 px-3">
@@ -225,7 +244,6 @@ export function TelegramHomologacionPanel() {
                             if (e.key === 'Escape') setEditingId(null);
                           }}
                           className="px-2.5 py-1 rounded-lg border border-[#FF5500] bg-white text-xs font-bold text-slate-900 focus:outline-none w-56"
-                          autoFocus
                         />
                       ) : (
                         <span className="font-extrabold text-slate-900">{rule.nombreCorto}</span>
@@ -244,6 +262,7 @@ export function TelegramHomologacionPanel() {
                             disabled={saving}
                             onClick={() => confirmEdit(rule)}
                             className="p-1.5 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer"
+                            title="Guardar cambios"
                           >
                             <Check size={12} />
                           </button>
@@ -251,6 +270,7 @@ export function TelegramHomologacionPanel() {
                             type="button"
                             onClick={() => setEditingId(null)}
                             className="p-1.5 rounded-lg bg-slate-200 text-slate-700 hover:bg-slate-300 cursor-pointer"
+                            title="Cancelar"
                           >
                             <X size={12} />
                           </button>
@@ -261,7 +281,7 @@ export function TelegramHomologacionPanel() {
                             type="button"
                             onClick={() => startEdit(rule)}
                             className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
-                            title="Editar Nombre Corto"
+                            title="Modificar fila"
                           >
                             <Pencil size={12} />
                           </button>
@@ -270,7 +290,7 @@ export function TelegramHomologacionPanel() {
                             disabled={deleting}
                             onClick={() => deleteRule(rule.id)}
                             className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 cursor-pointer"
-                            title="Eliminar regla"
+                            title="Eliminar fila"
                           >
                             <Trash2 size={12} />
                           </button>
