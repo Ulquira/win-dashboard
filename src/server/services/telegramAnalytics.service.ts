@@ -16,10 +16,28 @@ import {
   getHomologacionResolver,
 } from './telegramHomologacion.service';
 
-// === SEGMENTO: FORMATO DE FRANJA HORARIA ===
-function formatHourRangeLabel(hour: number): string {
-  const hh = String(hour).padStart(2, '0');
-  return `${hh}:00 - ${hh}:59`;
+// === SEGMENTO: FORMATO DINÁMICO DE TRAMOS (60M / 30M / 15M) ===
+export type TelegramIntervalMinutes = 60 | 30 | 15;
+
+export function normalizeIntervalMinutes(raw?: number): TelegramIntervalMinutes {
+  if (raw === 15 || raw === 30) return raw;
+  return 60;
+}
+
+function formatSlotRangeLabel(slotMin: number, intervalMinutes: TelegramIntervalMinutes): string {
+  const startH = String(Math.floor(slotMin / 60)).padStart(2, '0');
+  const startM = String(slotMin % 60).padStart(2, '0');
+  const endTotal = Math.min(1439, slotMin + intervalMinutes - 1);
+  const endH = String(Math.floor(endTotal / 60)).padStart(2, '0');
+  const endM = String(endTotal % 60).padStart(2, '0');
+  return `${startH}:${startM} - ${endH}:${endM}`;
+}
+
+function formatSlotShortLabel(slotMin: number, intervalMinutes: TelegramIntervalMinutes): string {
+  const hh = String(Math.floor(slotMin / 60)).padStart(2, '0');
+  if (intervalMinutes === 60) return `${hh}h`;
+  const mm = String(slotMin % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
 }
 
 // === SEGMENTO: PROYECCIÓN ANALÍTICA HOMOLOGADA ENTRE LAS 3 TABLAS ===
@@ -42,8 +60,9 @@ function buildAnalyticsUnionSql(
     const ctxCol = tblSchema.actualColByLower.get('contexto');
     const alertaCol = tblSchema.actualColByLower.get('alerta_15min_enviada');
 
+    const shiftedDate = dateCol ? `DATEADD(HOUR, @tzOffset, ${escBracket(dateCol)})` : '';
     const horaExpr = dateCol
-      ? `DATEPART(HOUR, DATEADD(HOUR, @tzOffset, ${escBracket(dateCol)}))`
+      ? `(DATEPART(HOUR, ${shiftedDate}) * 60 + (DATEPART(MINUTE, ${shiftedDate}) / @intervalMinutes) * @intervalMinutes)`
       : `CAST(NULL AS INT)`;
 
     const asesorExpr = asesorCol
@@ -115,15 +134,17 @@ export async function getTelegramAnalytics(params: {
   asesor: string;
   asesorRawList?: string[];
   hora: number | null;
+  intervalMinutes?: number;
   onlyAuto?: boolean;
   tzOffset: number;
   forceRefresh?: boolean;
 }) {
   const qClean = cleanSearchToken(params.q);
   const tzOffset = Number.isInteger(params.tzOffset) ? params.tzOffset : -5;
+  const intervalMinutes = normalizeIntervalMinutes(params.intervalMinutes);
   const onlyAuto = Boolean(params.onlyAuto);
   const hVer = getHomologacionCacheVersion();
-  const cacheKey = `tg_analytics_v3_h${hVer}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${params.hora}_${onlyAuto}_${tzOffset}`;
+  const cacheKey = `tg_analytics_v4_h${hVer}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${params.hora}_${intervalMinutes}_${onlyAuto}_${tzOffset}`;
 
   if (!params.forceRefresh) {
     const cached = queryCache.get<any>(cacheKey);
@@ -147,6 +168,7 @@ export async function getTelegramAnalytics(params: {
     asesor: params.asesor,
     asesorRawList: params.asesorRawList,
     hora: params.hora,
+    intervalMinutes,
     onlyAuto,
     tzOffset,
     startDate: params.startDate,
@@ -214,7 +236,7 @@ export async function getTelegramAnalytics(params: {
         SUM(CASE WHEN asesor_clean IS NOT NULL AND resp_sec IS NOT NULL THEN 1 ELSE 0 END) AS con_respuesta,
         SUM(CASE WHEN asesor_clean IS NOT NULL AND resp_sec IS NOT NULL THEN resp_sec ELSE 0 END) AS sum_resp_sec
       FROM (${horasUnion}) AS h
-      WHERE hora_slot IS NOT NULL AND hora_slot BETWEEN 0 AND 23
+      WHERE hora_slot IS NOT NULL AND hora_slot BETWEEN 0 AND 1439
       GROUP BY hora_slot, asesor_clean
     `),
   ]);
@@ -398,16 +420,20 @@ export async function getTelegramAnalytics(params: {
     peakRankMap.set(hNum, idx + 1);
   });
 
-  const byHora = Array.from({ length: 24 }, (_, h) => {
-    const hAcc = hourAccMap.get(h);
+  const totalSlots = Math.floor((24 * 60) / intervalMinutes);
+
+  const byHora = Array.from({ length: totalSlots }, (_, idx) => {
+    const slotMin = idx * intervalMinutes;
+    const hAcc = hourAccMap.get(slotMin);
     const total = hAcc?.total || 0;
     const atendidas = hAcc?.atendidas || 0;
     const autoaprobadas = hAcc?.autoaprobadas || 0;
     const asesoresAct = hAcc ? hAcc.homologatedAdvisors.size : 0;
 
     return {
-      hora: h,
-      label: formatHourRangeLabel(h),
+      hora: slotMin,
+      shortLabel: formatSlotShortLabel(slotMin, intervalMinutes),
+      label: formatSlotRangeLabel(slotMin, intervalMinutes),
       total,
       pct: totalHourlyTraffic > 0 ? Number(((total / totalHourlyTraffic) * 100).toFixed(1)) : 0,
       atendidasAsesor: atendidas,
@@ -419,15 +445,19 @@ export async function getTelegramAnalytics(params: {
       cargaPorAsesor: asesoresAct > 0 ? Number((atendidas / asesoresAct).toFixed(1)) : 0,
       avgRespuestaSeg:
         hAcc && hAcc.conResp > 0 ? Math.round(hAcc.sumRespSec / hAcc.conResp) : null,
-      peakRank: peakRankMap.get(h) || null,
+      peakRank: peakRankMap.get(slotMin) || null,
     };
   });
 
-  const topPeak = rankedHours.length > 0 ? byHora[rankedHours[0][0]] : null;
+  const topPeak =
+    rankedHours.length > 0
+      ? byHora.find((slot) => slot.hora === rankedHours[0][0]) || null
+      : null;
 
   const payload = {
     ok: true,
     tzOffset,
+    intervalMinutes,
     kpis: {
       totalSolicitudes: totalSol,
       atendidasAsesor: atendidasGlobal,
@@ -442,6 +472,7 @@ export async function getTelegramAnalytics(params: {
       peakHour: topPeak
         ? {
             hora: topPeak.hora,
+            shortLabel: topPeak.shortLabel,
             label: topPeak.label,
             total: topPeak.total,
             pct: topPeak.pct,

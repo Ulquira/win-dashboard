@@ -55,7 +55,7 @@ export function TelegramKpiCards({ kpis, byHora, loading }: TelegramKpiCardsProp
           </span>
         </div>
         <div className="text-[10.5px] text-slate-500 mt-1">
-          Hora pico: <strong>{kpis?.peakHour?.label || '-'}</strong> (
+          Tramo pico: <strong>{kpis?.peakHour?.label || '-'}</strong> (
           {fmt(kpis?.peakHour?.total)} sol.)
         </div>
       </div>
@@ -96,7 +96,7 @@ export function TelegramKpiCards({ kpis, byHora, loading }: TelegramKpiCardsProp
         </div>
         <div className="text-[10.5px] text-slate-500 mt-1">
           {maxConcurrentHour
-            ? `Máx. simultáneos: ${maxConcurrentHour.asesoresActivos} en ${String(maxConcurrentHour.hora).padStart(2, '0')}h`
+            ? `Máx. simultáneos: ${maxConcurrentHour.asesoresActivos} en ${maxConcurrentHour.shortLabel || maxConcurrentHour.label}`
             : 'Sin asesores activos en este filtro'}
         </div>
       </div>

@@ -20,13 +20,19 @@ import {
 
 const router = Router();
 
-// === SEGMENTO: PARSER DE FRANJA HORARIA OPCIONAL ===
+// === SEGMENTO: PARSER DE TRAMO HORARIO E INTERVALO EN MINUTOS ===
 function parseOptionalHour(raw: unknown): number | null {
   if (raw === undefined || raw === null || String(raw).trim() === '' || raw === 'TODAS') {
     return null;
   }
   const num = Number(raw);
-  return Number.isInteger(num) && num >= 0 && num <= 23 ? num : null;
+  return Number.isInteger(num) && num >= 0 && num <= 1439 ? num : null;
+}
+
+function parseIntervalMinutes(raw: unknown): 15 | 30 | 60 {
+  const num = Number(raw);
+  if (num === 15 || num === 30) return num;
+  return 60;
 }
 
 // === SEGMENTO: ENDPOINTS CRUD DE TABLA DE CONTROL DE HOMOLOGACIÓN DE ASESORES ===
@@ -137,6 +143,7 @@ router.get('/telegram-solicitudes/analytics', async (req: Request, res: Response
     const tipoSolicitud = String(req.query.tipoSolicitud || 'TODOS').trim();
     const asesor = String(req.query.asesor || 'TODOS').trim();
     const hora = parseOptionalHour(req.query.hora);
+    const intervalMinutes = parseIntervalMinutes(req.query.intervalMinutes);
     const onlyAuto = req.query.onlyAuto === 'true';
     const tzOffset = req.query.tzOffset !== undefined ? Number(req.query.tzOffset) : -5;
     const forceRefresh = req.query.refresh === 'true';
@@ -156,6 +163,7 @@ router.get('/telegram-solicitudes/analytics', async (req: Request, res: Response
       asesor,
       asesorRawList,
       hora,
+      intervalMinutes,
       onlyAuto,
       tzOffset: Number.isInteger(tzOffset) ? tzOffset : -5,
       forceRefresh,
@@ -208,6 +216,7 @@ router.get('/telegram-solicitudes/unified', async (req: Request, res: Response) 
     const tipoSolicitud = String(req.query.tipoSolicitud || 'TODOS').trim();
     const asesor = String(req.query.asesor || 'TODOS').trim();
     const hora = parseOptionalHour(req.query.hora);
+    const intervalMinutes = parseIntervalMinutes(req.query.intervalMinutes);
     const onlyAuto = req.query.onlyAuto === 'true';
     const tzOffset = req.query.tzOffset !== undefined ? Number(req.query.tzOffset) : -5;
 
@@ -236,6 +245,7 @@ router.get('/telegram-solicitudes/unified', async (req: Request, res: Response) 
       homologateAsesor: (raw) => resolver(raw).nombreCorto,
       cacheVersion: getHomologacionCacheVersion(),
       hora,
+      intervalMinutes,
       onlyAuto,
       tzOffset: Number.isInteger(tzOffset) ? tzOffset : -5,
       startDate,

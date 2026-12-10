@@ -1,25 +1,27 @@
 import { useState, useMemo } from 'react';
 import { Bot, Filter } from 'lucide-react';
-import type { TelegramHoraMetric } from '../types/telegram.types';
+import type { TelegramHoraMetric, TelegramIntervalMinutes } from '../types/telegram.types';
 
-// === SEGMENTO: GRÁFICA HORIZONTAL DE AUTOAPROBACIÓN DEL BOT POR HORA ===
+// === SEGMENTO: GRÁFICA DE AUTOAPROBACIÓN DEL BOT EMPATADA EN ALTURA 50/50 ===
 interface TelegramHourlyAutoApprovalChartProps {
   byHora: TelegramHoraMetric[];
   totalAutoaprobadas: number;
   globalAutoPct: number;
+  intervalMinutes: TelegramIntervalMinutes;
   selectedHora: number | null;
   onSelectHora: (hora: number) => void;
   onlyAuto: boolean;
   onToggleOnlyAuto: () => void;
 }
 
-const MAX_AUTO_BAR_PX = 120;
+const MAX_AUTO_BAR_PX = 185;
 const TOP_LABEL_PX = 20;
 
 export function TelegramHourlyAutoApprovalChart({
   byHora,
   totalAutoaprobadas,
   globalAutoPct,
+  intervalMinutes,
   selectedHora,
   onSelectHora,
   onlyAuto,
@@ -31,10 +33,19 @@ export function TelegramHourlyAutoApprovalChart({
   const fmt = (n?: number) => Number(n || 0).toLocaleString('es-PE');
 
   const visibleHours = useMemo(() => {
-    const base = showAll24h
-      ? byHora
-      : byHora.filter((h) => h.total > 0 || h.autoaprobadas > 0 || selectedHora === h.hora);
-    return base.length > 0 ? base : byHora;
+    if (showAll24h) return byHora;
+    let firstIdx = -1;
+    let lastIdx = -1;
+    byHora.forEach((h, idx) => {
+      if (h.total > 0 || h.autoaprobadas > 0 || selectedHora === h.hora) {
+        if (firstIdx === -1) firstIdx = idx;
+        lastIdx = idx;
+      }
+    });
+    if (firstIdx !== -1 && lastIdx !== -1) {
+      return byHora.slice(firstIdx, lastIdx + 1);
+    }
+    return byHora;
   }, [byHora, showAll24h, selectedHora]);
 
   const maxAuto = useMemo(
@@ -74,68 +85,77 @@ export function TelegramHourlyAutoApprovalChart({
     return { heights, points: pts.join(' ') };
   }, [visibleHours]);
 
+  const slotColMinPx = intervalMinutes === 60 ? 36 : 42;
+
   return (
-    <div className="bg-white border border-slate-100 rounded-2xl p-5 shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] space-y-3.5">
-      {/* === SEGMENTO: CABECERA Y FILTRO DE AUTOAPROBACIÓN === */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
-        <div className="flex items-center gap-2.5">
-          <div className="p-2 rounded-xl bg-emerald-50 text-emerald-600">
-            <Bot size={16} />
-          </div>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-xs font-extrabold text-slate-900 uppercase tracking-wide">
-                Autoaprobación por Hora (Bot)
-              </h3>
-              <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10.5px] font-extrabold tabular-nums">
-                {fmt(totalAutoaprobadas)} autoaprobadas ({globalAutoPct}%)
-              </span>
+    <div className="bg-white border border-slate-100 rounded-2xl p-5 shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] flex flex-col justify-between space-y-3.5 h-full">
+      <div className="space-y-3">
+        {/* === SEGMENTO: CABECERA Y FILTRO DE AUTOAPROBACIÓN === */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 rounded-xl bg-emerald-50 text-emerald-600">
+              <Bot size={16} />
             </div>
-            <p className="text-[10.5px] text-slate-400">
-              Volumen autoaprobado y % de automatización sobre el total recibido por hora
-            </p>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-xs font-extrabold text-slate-900 uppercase tracking-wide">
+                  Autoaprobación Bot ({intervalMinutes === 60 ? '1h' : `${intervalMinutes}m`})
+                </h3>
+                <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10.5px] font-extrabold tabular-nums">
+                  {fmt(totalAutoaprobadas)} ({globalAutoPct}%)
+                </span>
+              </div>
+              <p className="text-[10.5px] text-slate-400">
+                Volumen autoaprobado y % de automatización por tramo
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+            <button
+              type="button"
+              onClick={onToggleOnlyAuto}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl font-bold border cursor-pointer transition ${
+                onlyAuto
+                  ? 'bg-emerald-600 text-white border-emerald-600'
+                  : 'bg-white text-emerald-700 border-emerald-200 hover:bg-emerald-50'
+              }`}
+            >
+              <Filter size={11} />
+              <span>{onlyAuto ? 'Solo Bot ✕' : 'Filtrar Bot'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowAll24h((p) => !p)}
+              className="px-2.5 py-1 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-600 font-semibold cursor-pointer"
+            >
+              {showAll24h ? 'Ventana activa' : 'Ver 24h'}
+            </button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 text-[10.5px]">
-          {focused && (
-            <span className="px-2.5 py-1 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 tabular-nums">
-              <strong>{focused.label}:</strong> {fmt(focused.autoaprobadas)} de {fmt(focused.total)}{' '}
-              sol. (<strong className="text-emerald-700">{focused.autoaprobacionPct}%</strong>)
+        {/* CINTA DE DETALLE DEL TRAMO ENFOCADO */}
+        {focused && (
+          <div className="bg-emerald-50/50 border border-emerald-200/70 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] tabular-nums">
+            <span className="font-black text-slate-900">{focused.label}</span>
+            <span className="text-slate-700">
+              Autoaprobadas: <strong className="text-emerald-800">{fmt(focused.autoaprobadas)}</strong> de{' '}
+              <strong>{fmt(focused.total)}</strong> sol. (
+              <strong className="text-emerald-700">{focused.autoaprobacionPct}%</strong>)
             </span>
-          )}
-
-          <button
-            type="button"
-            onClick={onToggleOnlyAuto}
-            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl font-bold border cursor-pointer transition ${
-              onlyAuto
-                ? 'bg-emerald-600 text-white border-emerald-600'
-                : 'bg-white text-emerald-700 border-emerald-200 hover:bg-emerald-50'
-            }`}
-          >
-            <Filter size={11} />
-            <span>{onlyAuto ? 'Filtrando Autoaprobadas ✕' : 'Filtrar Autoaprobadas'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowAll24h((p) => !p)}
-            className="px-2.5 py-1 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-600 font-semibold cursor-pointer"
-          >
-            {showAll24h ? 'Solo activas' : 'Ver 24h'}
-          </button>
-        </div>
+          </div>
+        )}
       </div>
 
       {/* === SEGMENTO: GRÁFICO HORIZONTAL DE BARRAS + LÍNEA DE % AUTOAPROBACIÓN === */}
       <div className="overflow-x-auto pb-1">
         <div
           className="flex items-end"
-          style={{ minWidth: `${Math.max(520, visibleHours.length * 38 + 44)}px` }}
+          style={{ minWidth: `${Math.max(480, visibleHours.length * slotColMinPx + 44)}px` }}
         >
           <div className="w-11 shrink-0 pb-1 pr-1.5 text-right space-y-1 text-[9.5px] font-extrabold select-none">
-            <div className="text-slate-400">Hora</div>
+            <div className="text-slate-400">Tramo</div>
             <div className="text-emerald-700">% Bot</div>
           </div>
 
@@ -144,6 +164,7 @@ export function TelegramHourlyAutoApprovalChart({
               className="pointer-events-none absolute inset-x-0 flex flex-col justify-between"
               style={{ top: `${TOP_LABEL_PX}px`, height: `${MAX_AUTO_BAR_PX}px` }}
             >
+              <div className="border-b border-dashed border-slate-100 w-full" />
               <div className="border-b border-dashed border-slate-100 w-full" />
               <div className="border-b border-dashed border-slate-100 w-full" />
               <div className="border-b border-slate-200 w-full" />
@@ -169,7 +190,7 @@ export function TelegramHourlyAutoApprovalChart({
             <div
               className="relative z-10 grid gap-0 items-end"
               style={{
-                gridTemplateColumns: `repeat(${Math.max(1, visibleHours.length)}, minmax(34px, 1fr))`,
+                gridTemplateColumns: `repeat(${Math.max(1, visibleHours.length)}, minmax(${slotColMinPx}px, 1fr))`,
               }}
             >
               {visibleHours.map((h, idx) => {
@@ -182,7 +203,8 @@ export function TelegramHourlyAutoApprovalChart({
                   h.autoaprobadas > 0
                     ? Math.max(5, Math.round((h.autoaprobadas / maxAuto) * MAX_AUTO_BAR_PX))
                     : 2;
-                const hh = String(h.hora).padStart(2, '0');
+                const shortLbl =
+                  h.shortLabel || `${String(Math.floor(h.hora / 60)).padStart(2, '0')}h`;
                 const dotH = rateLine.heights[idx];
 
                 return (
@@ -214,7 +236,7 @@ export function TelegramHourlyAutoApprovalChart({
                       style={{ height: `${MAX_AUTO_BAR_PX}px` }}
                     >
                       <div
-                        className={`w-[58%] max-w-[24px] min-w-[12px] shrink-0 rounded-t-md transition-all duration-300 ${
+                        className={`w-[58%] max-w-[24px] min-w-[11px] shrink-0 rounded-t-md transition-all duration-300 ${
                           h.autoaprobadas > 0
                             ? isPeak
                               ? 'bg-gradient-to-t from-emerald-600 to-emerald-400'
@@ -234,13 +256,13 @@ export function TelegramHourlyAutoApprovalChart({
 
                     <div className="mt-1.5 w-full text-center space-y-1 tabular-nums leading-none">
                       <div
-                        className={`text-[10px] ${
+                        className={`text-[9.5px] ${
                           isSelected || isPeak
                             ? 'font-black text-emerald-700'
                             : 'font-bold text-slate-600'
                         }`}
                       >
-                        {hh}h
+                        {shortLbl}
                       </div>
                       <div className="text-[9px] font-bold text-teal-700">
                         {h.total > 0 ? `${h.autoaprobacionPct}%` : '-'}
@@ -252,6 +274,20 @@ export function TelegramHourlyAutoApprovalChart({
             </div>
           </div>
         </div>
+      </div>
+
+      {/* PIE DE LEYENDA PARA EMPATAR CON PANEL DE ASESORES */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-[10.5px] text-slate-500 tabular-nums">
+        <div className="flex items-center gap-3">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700">
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
+            Pico Bot: {peakAutoHour ? `${peakAutoHour.label} (${fmt(peakAutoHour.autoaprobadas)})` : '-'}
+          </span>
+        </div>
+        <span className="inline-flex items-center gap-1.5 font-semibold text-teal-700">
+          <span className="w-2.5 h-0.5 bg-teal-600 rounded-full" />
+          Curva % Automatización
+        </span>
       </div>
     </div>
   );

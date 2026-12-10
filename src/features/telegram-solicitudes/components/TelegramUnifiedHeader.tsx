@@ -10,10 +10,22 @@ import {
   UserCheck,
   Clock,
 } from 'lucide-react';
-import type { TelegramSummaryResponse } from '../types/telegram.types';
+import type {
+  TelegramIntervalMinutes,
+  TelegramSummaryResponse,
+} from '../types/telegram.types';
 
 // === SEGMENTO: TIPOS Y PROPIEDADES DE CABECERA CON NAVEGACIÓN POR PESTAÑAS ===
 export type BotTelegramTab = 'graficos' | 'datos' | 'homologacion';
+
+function formatActiveSlotChip(slotMin: number, intervalMinutes: TelegramIntervalMinutes): string {
+  const startH = String(Math.floor(slotMin / 60)).padStart(2, '0');
+  const startM = String(slotMin % 60).padStart(2, '0');
+  const endTotal = Math.min(1439, slotMin + intervalMinutes - 1);
+  const endH = String(Math.floor(endTotal / 60)).padStart(2, '0');
+  const endM = String(endTotal % 60).padStart(2, '0');
+  return `${startH}:${startM} - ${endH}:${endM}`;
+}
 
 interface TelegramUnifiedHeaderProps {
   activeTab: BotTelegramTab;
@@ -32,6 +44,7 @@ interface TelegramUnifiedHeaderProps {
   asesorFilter: string;
   onClearAsesor: () => void;
   horaFilter: number | null;
+  intervalMinutes: TelegramIntervalMinutes;
   onClearHora: () => void;
   onlyAuto: boolean;
   onClearOnlyAuto: () => void;
@@ -56,6 +69,7 @@ export function TelegramUnifiedHeader({
   asesorFilter,
   onClearAsesor,
   horaFilter,
+  intervalMinutes,
   onClearHora,
   onlyAuto,
   onClearOnlyAuto,
@@ -175,10 +189,7 @@ export function TelegramUnifiedHeader({
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#FF5500] text-white font-bold text-[11px] cursor-pointer"
             >
               <Clock size={11} />
-              <span>
-                Hora: {String(horaFilter).padStart(2, '0')}:00 -{' '}
-                {String(horaFilter).padStart(2, '0')}:59 ✕
-              </span>
+              <span>Tramo: {formatActiveSlotChip(horaFilter, intervalMinutes)} ✕</span>
             </button>
           )}
 

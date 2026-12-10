@@ -5,6 +5,7 @@ import {
   fetchTelegramSummary,
   fetchTelegramUnifiedRows,
 } from '../services/telegramService';
+import type { TelegramIntervalMinutes } from '../types/telegram.types';
 
 // === SEGMENTO: HOOK ORQUESTADOR DE BOT TELEGRAM (PESTAÑAS GRÁFICOS Y BASE DE DATOS) ===
 export function useTelegramSolicitudes(params: {
@@ -19,6 +20,7 @@ export function useTelegramSolicitudes(params: {
   const [tipoFilter, setTipoFilter] = useState<string>('TODOS');
   const [asesorFilter, setAsesorFilter] = useState<string>('TODOS');
   const [horaFilter, setHoraFilter] = useState<number | null>(null);
+  const [intervalMinutes, setIntervalMinutes] = useState<TelegramIntervalMinutes>(30);
   const [onlyAuto, setOnlyAuto] = useState<boolean>(false);
   const [tzOffset, setTzOffset] = useState<number>(-5);
   const [debouncedQ, setDebouncedQ] = useState<string>(params.globalSearch.trim());
@@ -59,6 +61,12 @@ export function useTelegramSolicitudes(params: {
 
   const toggleOnlyAuto = () => {
     setOnlyAuto((prev) => !prev);
+    setPage(1);
+  };
+
+  const updateIntervalMinutes = (next: TelegramIntervalMinutes) => {
+    setIntervalMinutes(next);
+    setHoraFilter(null);
     setPage(1);
   };
 
@@ -110,6 +118,7 @@ export function useTelegramSolicitudes(params: {
       tipoFilter,
       asesorFilter,
       horaFilter,
+      intervalMinutes,
       onlyAuto,
       tzOffset,
       params.consultTrigger,
@@ -124,6 +133,7 @@ export function useTelegramSolicitudes(params: {
         tipoSolicitud: tipoFilter,
         asesor: asesorFilter,
         hora: horaFilter,
+        intervalMinutes,
         onlyAuto,
         tzOffset,
         refresh: params.consultTrigger > 0,
@@ -140,6 +150,7 @@ export function useTelegramSolicitudes(params: {
       tipoFilter,
       asesorFilter,
       horaFilter,
+      intervalMinutes,
       onlyAuto,
       tzOffset,
       params.startDate,
@@ -160,6 +171,7 @@ export function useTelegramSolicitudes(params: {
         tipoSolicitud: tipoFilter,
         asesor: asesorFilter,
         hora: horaFilter,
+        intervalMinutes,
         onlyAuto,
         tzOffset,
         startDate: params.startDate,
@@ -188,6 +200,8 @@ export function useTelegramSolicitudes(params: {
     updateAsesor,
     horaFilter,
     updateHora,
+    intervalMinutes,
+    updateIntervalMinutes,
     onlyAuto,
     toggleOnlyAuto,
     tzOffset,

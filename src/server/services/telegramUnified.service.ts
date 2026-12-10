@@ -42,6 +42,7 @@ export interface FilterOptions {
   asesor?: string;
   asesorRawList?: string[];
   hora?: number | null;
+  intervalMinutes?: number;
   onlyAuto?: boolean;
   tzOffset?: number;
   startDate: string;
@@ -219,6 +220,11 @@ export function bindFilterInputs(req: sql.Request, filters: FilterOptions): void
       req.input(`asesor_${idx}`, sql.NVarChar(180), val.trim());
     });
   }
+  const intervalMin =
+    filters.intervalMinutes === 15 || filters.intervalMinutes === 30
+      ? filters.intervalMinutes
+      : 60;
+  req.input('intervalMinutes', sql.Int, intervalMin);
   if (filters.hora !== undefined && filters.hora !== null && Number.isInteger(filters.hora)) {
     req.input('hora', sql.Int, filters.hora);
   }
@@ -289,7 +295,10 @@ export function buildTableWhereSql(tblSchema: TableSchemaMap, filters: FilterOpt
   if (filters.hora !== undefined && filters.hora !== null && Number.isInteger(filters.hora)) {
     if (tblSchema.dateColActual) {
       const dBr = escBracket(tblSchema.dateColActual);
-      whereParts.push(`DATEPART(HOUR, DATEADD(HOUR, @tzOffset, ${dBr})) = @hora`);
+      const shifted = `DATEADD(HOUR, @tzOffset, ${dBr})`;
+      whereParts.push(
+        `(DATEPART(HOUR, ${shifted}) * 60 + (DATEPART(MINUTE, ${shifted}) / @intervalMinutes) * @intervalMinutes) = @hora`
+      );
     } else {
       whereParts.push('1 = 0');
     }
@@ -506,6 +515,7 @@ export async function queryTelegramUnifiedRows(params: {
   homologateAsesor?: (raw: string) => string;
   cacheVersion?: number;
   hora?: number | null;
+  intervalMinutes?: number;
   onlyAuto?: boolean;
   tzOffset?: number;
   startDate: string;
@@ -533,6 +543,7 @@ export async function queryTelegramUnifiedRows(params: {
     asesor: params.asesor || 'TODOS',
     asesorRawList: params.asesorRawList,
     hora: params.hora ?? null,
+    intervalMinutes: params.intervalMinutes ?? 60,
     onlyAuto: Boolean(params.onlyAuto),
     tzOffset: params.tzOffset ?? -5,
     startDate: params.startDate,
@@ -574,7 +585,7 @@ export async function queryTelegramUnifiedRows(params: {
   if (!hasMorePages && (page === 1 || pageRows.length > 0)) {
     total = offset + pageRows.length;
   } else {
-    const cntKey = `tg_cnt_v5_${params.origen}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${cleanSearchToken(params.q)}_${params.estado}_${params.tipoSolicitud}_${filterOpts.asesor}_${filterOpts.hora}_${filterOpts.onlyAuto}_${filterOpts.tzOffset}`;
+    const cntKey = `tg_cnt_v6_${params.origen}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${cleanSearchToken(params.q)}_${params.estado}_${params.tipoSolicitud}_${filterOpts.asesor}_${filterOpts.hora}_${filterOpts.intervalMinutes}_${filterOpts.onlyAuto}_${filterOpts.tzOffset}`;
     const cachedTotal = queryCache.get<number>(cntKey);
 
     if (typeof cachedTotal === 'number') {

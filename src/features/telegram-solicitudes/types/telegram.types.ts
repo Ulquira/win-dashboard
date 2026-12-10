@@ -104,8 +104,11 @@ export interface TelegramHomologacionStatsResponse {
   unmapped: TelegramUnmappedAsesor[];
 }
 
+export type TelegramIntervalMinutes = 60 | 30 | 15;
+
 export interface TelegramHoraMetric {
   hora: number;
+  shortLabel?: string;
   label: string;
   total: number;
   pct: number;
@@ -132,6 +135,7 @@ export interface TelegramAnalyticsKpis {
   alertas15Min: number;
   peakHour: {
     hora: number;
+    shortLabel?: string;
     label: string;
     total: number;
     pct: number;
@@ -141,6 +145,7 @@ export interface TelegramAnalyticsKpis {
 export interface TelegramAnalyticsResponse {
   ok: boolean;
   tzOffset: number;
+  intervalMinutes?: TelegramIntervalMinutes;
   kpis: TelegramAnalyticsKpis;
   byAsesor: TelegramAsesorMetric[];
   byHora: TelegramHoraMetric[];
