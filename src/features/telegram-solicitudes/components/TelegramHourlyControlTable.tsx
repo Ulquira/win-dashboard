@@ -1,9 +1,9 @@
 import { useState, useMemo } from 'react';
-import { BarChart3, Flame, ArrowUpDown, Globe, Users, Clock } from 'lucide-react';
+import { BarChart3, ArrowUpDown, Globe, Users, Clock } from 'lucide-react';
 import type { TelegramHoraMetric } from '../types/telegram.types';
 import { formatDurationSeconds, getSlaDurationBadgeCls } from '../utils/contextParser';
 
-// === SEGMENTO: PROPIEDADES DEL GRÁFICO DE EJE HORIZONTAL (00H -> 23H) ===
+// === SEGMENTO: PROPIEDADES Y ESCALA LINEAL EN PÍXELES DEL GRÁFICO HORARIO ===
 interface TelegramHourlyControlTableProps {
   byHora: TelegramHoraMetric[];
   selectedHora: number | null;
@@ -11,6 +11,8 @@ interface TelegramHourlyControlTableProps {
   tzOffset: number;
   onChangeTzOffset: (offset: number) => void;
 }
+
+const MAX_BAR_HEIGHT_PX = 148;
 
 export function TelegramHourlyControlTable({
   byHora,
@@ -52,7 +54,7 @@ export function TelegramHourlyControlTable({
 
   return (
     <div className="bg-white border border-slate-100 rounded-2xl p-5 shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] flex flex-col justify-between space-y-4 h-full">
-      {/* === SEGMENTO: CABECERA Y CONTROLES DE EJE HORIZONTAL === */}
+      {/* === SEGMENTO: CABECERA Y CONTROLES DE ORDEN / ZONA HORARIA === */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
         <div className="flex items-center gap-2">
           <div className="p-2 rounded-xl bg-orange-50 text-[#FF5500]">
@@ -88,7 +90,7 @@ export function TelegramHourlyControlTable({
             }`}
           >
             <ArrowUpDown size={11} />
-            <span>{sortByPeak ? 'Ranking Pico' : '00h → 23h'}</span>
+            <span>{sortByPeak ? 'Mayor a menor' : '00h → 23h'}</span>
           </button>
 
           <button
@@ -101,23 +103,20 @@ export function TelegramHourlyControlTable({
         </div>
       </div>
 
-      {/* === SEGMENTO: CINTA DINÁMICA DE INSPECCIÓN DE LA FRANJA ENFOCADA === */}
+      {/* === SEGMENTO: CINTA DINÁMICA DE INSPECCIÓN DE LA HORA SELECCIONADA === */}
       {focusedMetric && (
         <div className="bg-slate-50/90 border border-slate-200/70 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums">
           <div className="flex items-center gap-2">
+            <span
+              className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                focusedMetric.peakRank === 1
+                  ? 'bg-[#FF5500]'
+                  : focusedMetric.peakRank && focusedMetric.peakRank <= 3
+                    ? 'bg-amber-500'
+                    : 'bg-sky-500'
+              }`}
+            />
             <span className="font-black text-slate-900">{focusedMetric.label}</span>
-            {focusedMetric.peakRank && focusedMetric.peakRank <= 3 && (
-              <span
-                className={`inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
-                  focusedMetric.peakRank === 1
-                    ? 'bg-[#FF5500] text-white'
-                    : 'bg-amber-100 text-amber-800'
-                }`}
-              >
-                <Flame size={10} />
-                PICO #{focusedMetric.peakRank}
-              </span>
-            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-3 text-[11px]">
@@ -140,32 +139,42 @@ export function TelegramHourlyControlTable({
         </div>
       )}
 
-      {/* === SEGMENTO: GRÁFICO HORIZONTAL DE COLUMNAS (EJE X: HORAS DEL DÍA) === */}
+      {/* === SEGMENTO: GRÁFICO DE COLUMNAS CON ESCALA PROPORCIONAL EXACTA === */}
       <div className="overflow-x-auto pb-1">
         <div
-          className="relative pt-7 pb-1 px-1"
-          style={{ minWidth: `${Math.max(480, visibleHours.length * 36)}px` }}
+          className="relative px-1 pt-2"
+          style={{ minWidth: `${Math.max(480, visibleHours.length * 34)}px` }}
         >
-          {/* LÍNEAS GUÍA DE FONDO */}
-          <div className="pointer-events-none absolute inset-x-1 top-7 bottom-8 flex flex-col justify-between">
+          {/* LÍNEAS GUÍA ALINEADAS CON EL ÁREA EXACTA DE 148PX DE LAS BARRAS */}
+          <div
+            className="pointer-events-none absolute inset-x-1 bottom-[29px] flex flex-col justify-between"
+            style={{ height: `${MAX_BAR_HEIGHT_PX}px` }}
+          >
             <div className="border-b border-dashed border-slate-100 w-full" />
             <div className="border-b border-dashed border-slate-100 w-full" />
             <div className="border-b border-dashed border-slate-100 w-full" />
             <div className="border-b border-slate-200 w-full" />
           </div>
 
-          {/* CONTENEDOR HORIZONTAL DE BARRAS */}
-          <div className="relative z-10 flex items-end justify-between gap-1.5">
+          {/* GRILLA UNIFORME DE COLUMNAS HORARIAS */}
+          <div
+            className="relative z-10 grid gap-1.5 items-end"
+            style={{
+              gridTemplateColumns: `repeat(${Math.max(1, visibleHours.length)}, minmax(26px, 1fr))`,
+            }}
+          >
             {visibleHours.map((h) => {
               const isSelected = selectedHora === h.hora;
               const isTop1 = h.peakRank === 1;
               const isTop3 = h.peakRank !== null && h.peakRank <= 3;
-              const heightPct =
-                h.total > 0 ? Math.max(6, Math.round((h.total / maxHourTotal) * 100)) : 2;
+              const barHeightPx =
+                h.total > 0
+                  ? Math.max(4, Math.round((h.total / maxHourTotal) * MAX_BAR_HEIGHT_PX))
+                  : 2;
               const hh = String(h.hora).padStart(2, '0');
 
               const barColorCls = isTop1
-                ? 'bg-gradient-to-t from-[#FF5500] to-[#ff8547] shadow-sm shadow-orange-500/25'
+                ? 'bg-gradient-to-t from-[#FF5500] to-[#ff7e3d] shadow-xs shadow-orange-500/25'
                 : isTop3
                   ? 'bg-gradient-to-t from-amber-500 to-amber-400'
                   : 'bg-gradient-to-t from-sky-600 to-sky-400';
@@ -177,52 +186,47 @@ export function TelegramHourlyControlTable({
                   onClick={() => onSelectHora(h.hora)}
                   onMouseEnter={() => setHoveredHora(h.hora)}
                   onMouseLeave={() => setHoveredHora(null)}
-                  className={`flex-1 min-w-[28px] flex flex-col items-center group cursor-pointer rounded-xl py-1 px-0.5 transition ${
+                  className={`w-full flex flex-col items-center group cursor-pointer rounded-xl py-1 px-0.5 transition ${
                     isSelected
                       ? 'bg-[#FFF0E5]/90 ring-2 ring-[#FF5500]'
                       : 'hover:bg-slate-50/90'
                   }`}
                 >
-                  {/* PISTA DE ALTURA FIJA CON COLUMNA CRECIENDO DESDE ABAJO */}
-                  <div className="w-full h-44 flex flex-col justify-end items-center">
-                    {isTop3 && (
-                      <span
-                        className={`mb-0.5 px-1 py-0.2 rounded text-[8.5px] font-black leading-tight ${
-                          isTop1
-                            ? 'bg-[#FF5500] text-white'
-                            : 'bg-amber-100 text-amber-800'
-                        }`}
-                      >
-                        #{h.peakRank}
-                      </span>
-                    )}
-
+                  {/* ÁREA DE VALOR + BARRA EN PÍXELES REALES SIN COMPRESIÓN FLEX */}
+                  <div
+                    className="w-full flex flex-col justify-end items-center"
+                    style={{ height: `${MAX_BAR_HEIGHT_PX + 22}px` }}
+                  >
                     <span
-                      className={`text-[9.5px] font-extrabold tabular-nums mb-1 ${
+                      className={`text-[9.5px] leading-none font-extrabold tabular-nums mb-1.5 shrink-0 ${
                         isTop1
                           ? 'text-[#FF5500]'
-                          : isSelected
-                            ? 'text-slate-900'
-                            : 'text-slate-600 group-hover:text-slate-900'
+                          : isTop3
+                            ? 'text-amber-700'
+                            : isSelected
+                              ? 'text-slate-900'
+                              : 'text-slate-600 group-hover:text-slate-900'
                       }`}
                     >
                       {h.total > 0 ? fmt(h.total) : ''}
                     </span>
 
                     <div
-                      className={`w-full max-w-[26px] rounded-t-lg transition-all duration-300 ${
+                      className={`w-[74%] max-w-[26px] min-w-[14px] shrink-0 rounded-t-md transition-all duration-300 ${
                         h.total > 0 ? barColorCls : 'bg-slate-200/70'
                       } ${isSelected ? 'ring-2 ring-offset-1 ring-[#FF5500]' : 'group-hover:opacity-90'}`}
-                      style={{ height: `${heightPct}%` }}
+                      style={{ height: `${barHeightPx}px` }}
                     />
                   </div>
 
-                  {/* EJE X HORIZONTAL: ETIQUETA DE HORA */}
+                  {/* EJE X: HORA */}
                   <span
-                    className={`mt-2 text-[10px] tabular-nums ${
+                    className={`mt-1.5 text-[10px] leading-none tabular-nums ${
                       isSelected || isTop1
                         ? 'font-black text-[#FF5500]'
-                        : 'font-bold text-slate-600'
+                        : isTop3
+                          ? 'font-extrabold text-amber-700'
+                          : 'font-bold text-slate-600'
                     }`}
                   >
                     {hh}h
@@ -234,16 +238,16 @@ export function TelegramHourlyControlTable({
         </div>
       </div>
 
-      {/* === SEGMENTO: LEYENDA INFERIOR === */}
+      {/* === SEGMENTO: LEYENDA DE COLORES === */}
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 text-[10.5px] text-slate-500">
         <div className="flex flex-wrap items-center gap-3">
           <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
             <span className="w-2.5 h-2.5 rounded-full bg-[#FF5500]" />
-            Hora Pico #1
+            Hora Pico
           </span>
           <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
             <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
-            Top #2 - #3
+            Alta demanda
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-full bg-sky-500" />
@@ -251,7 +255,7 @@ export function TelegramHourlyControlTable({
           </span>
         </div>
         <span className="text-[10px] text-slate-400">
-          Pasa el cursor o haz clic sobre cualquier hora para inspeccionar
+          Pasa el cursor o haz clic sobre cualquier hora para filtrar
         </span>
       </div>
     </div>
