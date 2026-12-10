@@ -1097,9 +1097,16 @@ export default function App() {
             />
           )}
 
-          {/* === SEGMENTO: RENDERIZADO DE SOLICITUDES TELEGRAM CON ENLACE A FICHA 360 === */}
           {activeNav === 'Solicitudes Telegram' && canSeeView('Solicitudes Telegram') && (
-            <TelegramSolicitudesView onSelectOrder={setSelectedOrder} />
+            <TelegramSolicitudesView
+              startDate={startDate}
+              endDate={endDate}
+              globalSearch={globalSearch}
+              ignoreDates={ignoreDates}
+              consultTrigger={consultTrigger}
+              onEnableHistory={() => setIgnoreDates(true)}
+              onSelectOrder={setSelectedOrder}
+            />
           )}
 
           {activeNav === 'Accesos' && canSeeView('Accesos') && <UsersRolesView />}

@@ -10,14 +10,27 @@ import {
 
 const router = Router();
 
-// === SEGMENTO: ENDPOINT DE RESUMEN UNIFICADO Y AGREGACIONES ===
+// === SEGMENTO: ENDPOINT DE RESUMEN SINCRONIZADO CON FILTROS GLOBALES ===
 router.get('/telegram-solicitudes/summary', async (req: Request, res: Response) => {
   const user = requireAuth(req, res);
   if (!user) return;
 
   try {
+    const rawStart = String(req.query.startDate || '').trim();
+    const rawEnd = String(req.query.endDate || '').trim();
+    const startDate = /^\d{4}-\d{2}-\d{2}$/.test(rawStart) ? rawStart : '';
+    const endDate = /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) ? rawEnd : '';
+    const ignoreDates = req.query.ignoreDates === 'true' || (!startDate && !endDate);
+    const q = String(req.query.q || '').trim();
     const forceRefresh = req.query.refresh === 'true';
-    const payload = await getTelegramUnifiedSummary(forceRefresh);
+
+    const payload = await getTelegramUnifiedSummary({
+      startDate,
+      endDate,
+      ignoreDates,
+      q,
+      forceRefresh,
+    });
     return res.json(payload);
   } catch (err: any) {
     console.error('❌ Error en /api/telegram-solicitudes/summary:', err.message);
@@ -44,7 +57,7 @@ router.get('/telegram-solicitudes/by-order/:ordenId', async (req: Request, res: 
   }
 });
 
-// === SEGMENTO: ENDPOINT DE TABLA PRINCIPAL UNIFICADA ===
+// === SEGMENTO: ENDPOINT DE TABLA PRINCIPAL UNIFICADA CON FILTROS GLOBALES ===
 router.get('/telegram-solicitudes/unified', async (req: Request, res: Response) => {
   const user = requireAuth(req, res);
   if (!user) return;
@@ -68,6 +81,7 @@ router.get('/telegram-solicitudes/unified', async (req: Request, res: Response) 
     const rawEnd = String(req.query.endDate || '').trim();
     const startDate = /^\d{4}-\d{2}-\d{2}$/.test(rawStart) ? rawStart : '';
     const endDate = /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) ? rawEnd : '';
+    const ignoreDates = req.query.ignoreDates === 'true' || (!startDate && !endDate);
 
     const payload = await queryTelegramUnifiedRows({
       origen,
@@ -78,6 +92,7 @@ router.get('/telegram-solicitudes/unified', async (req: Request, res: Response) 
       tipoSolicitud,
       startDate,
       endDate,
+      ignoreDates,
     });
 
     return res.json(payload);

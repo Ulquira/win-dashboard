@@ -1,6 +1,5 @@
 import { useState, useMemo } from 'react';
 import {
-  Search,
   ChevronLeft,
   ChevronRight,
   RefreshCw,
@@ -8,6 +7,7 @@ import {
   Database,
   ExternalLink,
   Columns3,
+  Globe,
   X,
 } from 'lucide-react';
 import type { TelegramColumnMeta } from '../types/telegram.types';
@@ -18,7 +18,7 @@ import {
   parseContextColumn,
 } from '../utils/contextParser';
 
-// === SEGMENTO: PROPIEDADES DEL VISOR TABULAR CON COLUMNAS DINÁMICAS ===
+// === SEGMENTO: PROPIEDADES DEL VISOR TABULAR SIN BUSCADOR DUPLICADO ===
 interface TelegramTableViewerProps {
   columns: TelegramColumnMeta[];
   rows: Record<string, any>[];
@@ -26,8 +26,9 @@ interface TelegramTableViewerProps {
   page: number;
   totalPages: number;
   loading: boolean;
-  searchInput: string;
-  onChangeSearch: (val: string) => void;
+  ignoreDates: boolean;
+  activeSearch: string;
+  onEnableHistory?: () => void;
   onChangePage: (p: number) => void;
   onRefresh: () => void;
   onSelectRow: (row: Record<string, any>) => void;
@@ -40,8 +41,9 @@ export function TelegramTableViewer({
   page,
   totalPages,
   loading,
-  searchInput,
-  onChangeSearch,
+  ignoreDates,
+  activeSearch,
+  onEnableHistory,
   onChangePage,
   onRefresh,
   onSelectRow,
@@ -69,7 +71,6 @@ export function TelegramTableViewer({
     [rows, contextColName]
   );
 
-  // === SEGMENTO: EXPORTACIÓN CSV CON 100% DE COLUMNAS SQL + LLAVES DINÁMICAS DE CONTEXTO ===
   const handleExportCsv = () => {
     if (visibleColumns.length === 0 || rows.length === 0) return;
     const headers = [
@@ -100,7 +101,7 @@ export function TelegramTableViewer({
 
   return (
     <div className="bg-white border border-slate-100 rounded-2xl p-5 shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] space-y-4">
-      {/* === SEGMENTO: BARRA DE CONTROL Y TOGGLE DE COLUMNAS DINÁMICAS === */}
+      {/* === SEGMENTO: BARRA DE ACCIONES DE TABLA === */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3.5 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FFF0E5] text-[#FF5500] font-semibold text-[11px]">
@@ -116,17 +117,6 @@ export function TelegramTableViewer({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 w-60 focus-within:border-[#FF5500]">
-            <Search size={13} className="text-slate-400 mr-1.5 shrink-0" />
-            <input
-              type="text"
-              placeholder="Buscar N° Orden, asesor, usuario..."
-              value={searchInput}
-              onChange={(e) => onChangeSearch(e.target.value)}
-              className="bg-transparent text-xs text-slate-800 focus:outline-none w-full"
-            />
-          </div>
-
           {dynamicContextKeys.length > 0 && (
             <button
               type="button"
@@ -166,7 +156,7 @@ export function TelegramTableViewer({
         </div>
       </div>
 
-      {/* === SEGMENTO: TABLA CON COLUMNAS SQL Y COLUMNAS JSON EXPANDIBLES === */}
+      {/* === SEGMENTO: TABLA INTERACTIVA === */}
       <div className="overflow-x-auto max-h-[580px] border border-slate-100 rounded-xl">
         <table className="w-full text-xs">
           <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-[10.5px] font-semibold uppercase text-slate-600">
@@ -297,6 +287,26 @@ export function TelegramTableViewer({
             })}
           </tbody>
         </table>
+
+        {!loading && rows.length === 0 && (
+          <div className="py-10 text-center space-y-2.5 text-xs text-slate-400">
+            <div>No se encontraron solicitudes en el rango de fechas seleccionado.</div>
+            {!ignoreDates && onEnableHistory && (
+              <button
+                type="button"
+                onClick={onEnableHistory}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#FFF0E5] hover:bg-orange-100 text-[#FF5500] font-bold text-xs cursor-pointer transition"
+              >
+                <Globe size={13} />
+                <span>
+                  {activeSearch
+                    ? `Buscar "${activeSearch}" en Todo el Historial`
+                    : 'Ver Todo el Historial'}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* === SEGMENTO: PAGINACIÓN === */}

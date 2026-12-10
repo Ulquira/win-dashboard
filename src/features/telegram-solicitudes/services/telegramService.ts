@@ -7,13 +7,25 @@ import type {
   TelegramUnifiedDataResponse,
 } from '../types/telegram.types';
 
-// === SEGMENTO: CLIENTE HTTP PARA TABLA UNIFICADA Y DESGLOSE 360 DE LA ORDEN ===
-export function fetchTelegramSummary(
-  refresh = false,
-  signal?: AbortSignal
-): Promise<TelegramSummaryResponse> {
-  const qs = refresh ? '?refresh=true' : '';
-  return apiFetch(`/api/telegram-solicitudes/summary${qs}`, { signal });
+// === SEGMENTO: CLIENTE HTTP CON FILTROS UNIFICADOS DE LA BARRA SUPERIOR ===
+export function fetchTelegramSummary(params: {
+  startDate: string;
+  endDate: string;
+  ignoreDates: boolean;
+  q: string;
+  refresh?: boolean;
+  signal?: AbortSignal;
+}): Promise<TelegramSummaryResponse> {
+  const sp = new URLSearchParams({
+    startDate: params.startDate,
+    endDate: params.endDate,
+    ignoreDates: params.ignoreDates ? 'true' : 'false',
+    q: params.q,
+    refresh: params.refresh ? 'true' : 'false',
+  });
+  return apiFetch(`/api/telegram-solicitudes/summary?${sp.toString()}`, {
+    signal: params.signal,
+  });
 }
 
 export function fetchTelegramUnifiedRows(params: {
@@ -25,6 +37,7 @@ export function fetchTelegramUnifiedRows(params: {
   tipoSolicitud: string;
   startDate: string;
   endDate: string;
+  ignoreDates: boolean;
   signal?: AbortSignal;
 }): Promise<TelegramUnifiedDataResponse> {
   const sp = new URLSearchParams({
@@ -36,6 +49,7 @@ export function fetchTelegramUnifiedRows(params: {
     tipoSolicitud: params.tipoSolicitud,
     startDate: params.startDate,
     endDate: params.endDate,
+    ignoreDates: params.ignoreDates ? 'true' : 'false',
   });
 
   return apiFetch(`/api/telegram-solicitudes/unified?${sp.toString()}`, {

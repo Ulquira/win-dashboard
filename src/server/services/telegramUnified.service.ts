@@ -1,5 +1,6 @@
 import sql from 'mssql';
 import { getTelegramSqlPool } from '../config/sqlServerTelegram';
+import { queryCache } from '../config/cache';
 
 // === SEGMENTO: CONSTANTES Y TIPOS DEL MOTOR UNIFICADO SQL SERVER ===
 export const TELEGRAM_TABLES = ['solicitudes3', 'solicitudes2', 'solicitudes'] as const;
@@ -10,11 +11,20 @@ export interface UnifiedColumnMeta {
   name: string;
   sqlCastType: string;
   displayType: string;
+  isMaxLob: boolean;
+}
+
+interface ActualColumnInfo {
+  actualName: string;
+  dataType: string;
+  maxLen: number | null;
 }
 
 interface TableSchemaMap {
   table: TelegramTableName;
-  actualColByLower: Map<string, { actualName: string; dataType: string }>;
+  actualColByLower: Map<string, ActualColumnInfo>;
+  dateColActual: string | null;
+  idColActual: string | null;
 }
 
 interface CachedSchemaBundle {
@@ -26,7 +36,6 @@ interface CachedSchemaBundle {
 }
 
 let schemaCache: CachedSchemaBundle | null = null;
-let summaryCache: { expiresAt: number; data: any } | null = null;
 
 export function isAllowedTelegramTable(raw: string): raw is TelegramTableName {
   return (TELEGRAM_TABLES as readonly string[]).includes(raw);
@@ -36,23 +45,29 @@ function escBracket(identifier: string): string {
   return `[${identifier.replace(/\]/g, ']]')}]`;
 }
 
-function mapToUnifiedSqlCast(rawDataType: string): { sqlCastType: string; displayType: string } {
+function mapToUnifiedSqlCast(
+  rawDataType: string,
+  maxLen: number | null
+): { sqlCastType: string; displayType: string; isMaxLob: boolean } {
   const dt = String(rawDataType || '').toLowerCase();
-  if (dt === 'bigint') return { sqlCastType: 'BIGINT', displayType: 'bigint' };
-  if (dt === 'int' || dt === 'smallint' || dt === 'tinyint') {
-    return { sqlCastType: 'BIGINT', displayType: dt };
+  if (dt === 'bigint' || dt === 'int' || dt === 'smallint' || dt === 'tinyint') {
+    return { sqlCastType: 'BIGINT', displayType: dt, isMaxLob: false };
   }
-  if (dt === 'bit') return { sqlCastType: 'BIT', displayType: 'bit' };
+  if (dt === 'bit') return { sqlCastType: 'BIT', displayType: 'bit', isMaxLob: false };
   if (dt === 'decimal' || dt === 'numeric' || dt === 'float' || dt === 'real' || dt === 'money') {
-    return { sqlCastType: 'FLOAT', displayType: dt };
+    return { sqlCastType: 'FLOAT', displayType: dt, isMaxLob: false };
   }
   if (dt.includes('date') || dt.includes('time')) {
-    return { sqlCastType: 'DATETIME2', displayType: dt };
+    return { sqlCastType: 'DATETIME2', displayType: dt, isMaxLob: false };
   }
-  return { sqlCastType: 'NVARCHAR(MAX)', displayType: dt || 'nvarchar' };
+  if (maxLen === -1 || dt === 'text' || dt === 'ntext' || (maxLen !== null && maxLen > 4000)) {
+    return { sqlCastType: 'NVARCHAR(MAX)', displayType: dt || 'nvarchar', isMaxLob: true };
+  }
+  const safeLen = maxLen && maxLen > 0 ? Math.min(4000, Math.max(120, maxLen)) : 500;
+  return { sqlCastType: `NVARCHAR(${safeLen})`, displayType: dt || 'nvarchar', isMaxLob: false };
 }
 
-// === SEGMENTO: DESCUBRIMIENTO Y HOMOLOGACIÓN DINÁMICA DE LAS 3 TABLAS ===
+// === SEGMENTO: DESCUBRIMIENTO DINÁMICO DE ESQUEMA SIN FORZAR NVARCHAR(MAX) EN COLUMNAS CORTAS ===
 export async function getUnifiedTelegramSchema(forceRefresh = false): Promise<CachedSchemaBundle> {
   if (!forceRefresh && schemaCache && Date.now() < schemaCache.expiresAt) {
     return schemaCache;
@@ -64,6 +79,7 @@ export async function getUnifiedTelegramSchema(forceRefresh = false): Promise<Ca
       TABLE_NAME AS tableName,
       COLUMN_NAME AS columnName,
       DATA_TYPE AS dataType,
+      CHARACTER_MAXIMUM_LENGTH AS maxLen,
       ORDINAL_POSITION AS ordinalPos
     FROM INFORMATION_SCHEMA.COLUMNS
     WHERE TABLE_SCHEMA = 'dbo'
@@ -79,41 +95,65 @@ export async function getUnifiedTelegramSchema(forceRefresh = false): Promise<Ca
 
   const schemasByTable = new Map<TelegramTableName, TableSchemaMap>();
   for (const t of TELEGRAM_TABLES) {
-    schemasByTable.set(t, { table: t, actualColByLower: new Map() });
+    schemasByTable.set(t, {
+      table: t,
+      actualColByLower: new Map(),
+      dateColActual: null,
+      idColActual: null,
+    });
   }
 
   const canonicalMap = new Map<string, UnifiedColumnMeta>();
 
   for (const r of colsRes.recordset || []) {
     const tName = String(r.tableName || '').toLowerCase() as TelegramTableName;
-    if (!schemasByTable.has(tName)) continue;
+    const tblEntry = schemasByTable.get(tName);
+    if (!tblEntry) continue;
 
     const colName = String(r.columnName || '').trim();
     const lower = colName.toLowerCase();
     const dataType = String(r.dataType || 'nvarchar').toLowerCase();
+    const maxLen = r.maxLen !== null && r.maxLen !== undefined ? Number(r.maxLen) : null;
 
-    schemasByTable.get(tName)!.actualColByLower.set(lower, {
-      actualName: colName,
-      dataType,
-    });
+    tblEntry.actualColByLower.set(lower, { actualName: colName, dataType, maxLen });
 
-    const mapped = mapToUnifiedSqlCast(dataType);
+    const mapped = mapToUnifiedSqlCast(dataType, maxLen);
     const existing = canonicalMap.get(lower);
     if (!existing) {
       canonicalMap.set(lower, {
         name: colName,
         sqlCastType: mapped.sqlCastType,
         displayType: mapped.displayType,
+        isMaxLob: mapped.isMaxLob,
       });
     } else if (existing.sqlCastType !== mapped.sqlCastType) {
-      // Si difiere el tipo entre tablas (ej. int vs nvarchar), promover a NVARCHAR(MAX)
-      existing.sqlCastType = 'NVARCHAR(MAX)';
-      existing.displayType = 'nvarchar';
+      if (existing.isMaxLob || mapped.isMaxLob) {
+        existing.sqlCastType = 'NVARCHAR(MAX)';
+        existing.displayType = 'nvarchar';
+        existing.isMaxLob = true;
+      } else {
+        existing.sqlCastType = 'NVARCHAR(1000)';
+        existing.displayType = 'nvarchar';
+      }
     }
   }
 
-  const unifiedColumns = Array.from(canonicalMap.values());
-  const dateCandidates = ['fecha_creacion', 'ultima_actividad', 'created_at', 'fecha'];
+  const dateCandidates = ['fecha_creacion', 'ultima_actividad', 'fecha_respuesta', 'created_at', 'fecha'];
+  for (const tblEntry of schemasByTable.values()) {
+    for (const cand of dateCandidates) {
+      const hit = tblEntry.actualColByLower.get(cand);
+      if (hit) {
+        tblEntry.dateColActual = hit.actualName;
+        break;
+      }
+    }
+    const idHit =
+      tblEntry.actualColByLower.get('id') ||
+      Array.from(tblEntry.actualColByLower.values())[0] ||
+      null;
+    tblEntry.idColActual = idHit ? idHit.actualName : null;
+  }
+
   let primaryDateCol: string | null = null;
   for (const cand of dateCandidates) {
     const hit = canonicalMap.get(cand);
@@ -123,6 +163,7 @@ export async function getUnifiedTelegramSchema(forceRefresh = false): Promise<Ca
     }
   }
 
+  const unifiedColumns = Array.from(canonicalMap.values());
   const primaryIdCol = canonicalMap.get('id')?.name || unifiedColumns[0]?.name || 'ID';
 
   schemaCache = {
@@ -136,104 +177,137 @@ export async function getUnifiedTelegramSchema(forceRefresh = false): Promise<Ca
   return schemaCache;
 }
 
-// === SEGMENTO: CONSTRUCCIÓN DE SUBCONSULTAS ALINEADAS PARA UNION ALL ===
-function buildTableBranchSql(params: {
-  table: TelegramTableName;
-  schema: CachedSchemaBundle;
-  topLimit: number | null;
+// === SEGMENTO: FILTRO WHERE ULTRARRÁPIDO SIN CAST A NVARCHAR(MAX) ===
+interface FilterOptions {
   q: string;
   estado: string;
   tipoSolicitud: string;
   startDate: string;
   endDate: string;
-}): string {
-  const { table, schema, topLimit, q, estado, tipoSolicitud, startDate, endDate } = params;
-  const tblSchema = schema.schemasByTable.get(table)!;
+  ignoreDates: boolean;
+}
+
+function cleanSearchToken(rawQ: string): string {
+  return String(rawQ || '').trim().replace(/^#/, '').trim();
+}
+
+function bindFilterInputs(req: sql.Request, filters: FilterOptions): void {
+  const qClean = cleanSearchToken(filters.q);
+  if (qClean) {
+    req.input('qExact', sql.NVarChar(200), qClean);
+    if (/^\d+$/.test(qClean) && qClean.length <= 18) {
+      req.input('qBigInt', sql.BigInt, qClean);
+    }
+  }
+  if (filters.estado && filters.estado !== 'TODOS') {
+    req.input('estado', sql.NVarChar(100), filters.estado.trim());
+  }
+  if (filters.tipoSolicitud && filters.tipoSolicitud !== 'TODOS') {
+    req.input('tipoSolicitud', sql.NVarChar(100), filters.tipoSolicitud.trim());
+  }
+  if (!filters.ignoreDates && filters.startDate && filters.endDate) {
+    req.input('startYmd', sql.VarChar(10), filters.startDate);
+    req.input('endYmd', sql.VarChar(10), filters.endDate);
+  }
+}
+
+function buildTableWhereSql(tblSchema: TableSchemaMap, filters: FilterOptions): string {
   const whereParts: string[] = [];
 
-  if (estado && estado !== 'TODOS') {
+  if (!filters.ignoreDates && filters.startDate && filters.endDate) {
+    if (tblSchema.dateColActual) {
+      const dCol = escBracket(tblSchema.dateColActual);
+      whereParts.push(
+        `${dCol} >= CAST(@startYmd AS DATETIME2) AND ${dCol} < DATEADD(DAY, 1, CAST(@endYmd AS DATETIME2))`
+      );
+    }
+  }
+
+  if (filters.estado && filters.estado !== 'TODOS') {
     const estCol = tblSchema.actualColByLower.get('estado');
     if (estCol) {
-      whereParts.push(`LOWER(LTRIM(RTRIM(CAST(${escBracket(estCol.actualName)} AS NVARCHAR(100))))) = @estado`);
+      whereParts.push(`LTRIM(RTRIM(${escBracket(estCol.actualName)})) = @estado`);
     } else {
       whereParts.push('1 = 0');
     }
   }
 
-  if (tipoSolicitud && tipoSolicitud !== 'TODOS') {
+  if (filters.tipoSolicitud && filters.tipoSolicitud !== 'TODOS') {
     const tipoCol = tblSchema.actualColByLower.get('tipo_solicitud');
     if (tipoCol) {
-      whereParts.push(
-        `LOWER(LTRIM(RTRIM(COALESCE(CAST(${escBracket(tipoCol.actualName)} AS NVARCHAR(100)), '-')))) = @tipoSolicitud`
-      );
+      const tBr = escBracket(tipoCol.actualName);
+      if (filters.tipoSolicitud === '-') {
+        whereParts.push(`(${tBr} IS NULL OR LTRIM(RTRIM(${tBr})) IN ('', '-'))`);
+      } else {
+        whereParts.push(`LTRIM(RTRIM(${tBr})) = @tipoSolicitud`);
+      }
     } else {
       whereParts.push('1 = 0');
     }
   }
 
-  if (startDate && endDate) {
-    const dateCol = schema.primaryDateCol
-      ? tblSchema.actualColByLower.get(schema.primaryDateCol.toLowerCase())
-      : null;
-    if (dateCol) {
-      whereParts.push(
-        `${escBracket(dateCol.actualName)} >= @startDt AND ${escBracket(dateCol.actualName)} < DATEADD(DAY, 1, @endDt)`
-      );
-    }
-  }
-
-  if (q) {
-    const prioritySearchCols = [
-      'id',
-      'usuario_id',
-      'contexto',
-      'asesor_nombre',
-      'estado',
-      'tipo_solicitud',
-      'grupo_id',
-      'message_id',
-    ];
+  const qClean = cleanSearchToken(filters.q);
+  if (qClean) {
+    const isNumeric = /^\d+$/.test(qClean) && qClean.length <= 18;
     const searchExprs: string[] = [];
-    for (const colKey of prioritySearchCols) {
-      const actual = tblSchema.actualColByLower.get(colKey);
-      if (actual) {
-        searchExprs.push(`CAST(${escBracket(actual.actualName)} AS NVARCHAR(MAX)) LIKE @search`);
+
+    if (isNumeric) {
+      for (const intKey of ['id', 'usuario_id', 'message_id', 'grupo_id']) {
+        const col = tblSchema.actualColByLower.get(intKey);
+        if (col) {
+          searchExprs.push(`TRY_CAST(${escBracket(col.actualName)} AS BIGINT) = @qBigInt`);
+        }
+      }
+      const ctxCol = tblSchema.actualColByLower.get('contexto');
+      if (ctxCol) {
+        searchExprs.push(`CHARINDEX(@qExact, ${escBracket(ctxCol.actualName)}) > 0`);
+      }
+    } else {
+      for (const txtKey of ['contexto', 'asesor_nombre', 'estado', 'tipo_solicitud']) {
+        const col = tblSchema.actualColByLower.get(txtKey);
+        if (col) {
+          searchExprs.push(`CHARINDEX(@qExact, ${escBracket(col.actualName)}) > 0`);
+        }
       }
     }
-    if (searchExprs.length === 0) {
-      for (const actual of Array.from(tblSchema.actualColByLower.values()).slice(0, 6)) {
-        searchExprs.push(`CAST(${escBracket(actual.actualName)} AS NVARCHAR(MAX)) LIKE @search`);
-      }
-    }
+
     if (searchExprs.length > 0) {
       whereParts.push(`(${searchExprs.join(' OR ')})`);
     }
   }
+
+  return whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
+}
+
+function buildDataBranchSql(
+  table: TelegramTableName,
+  schema: CachedSchemaBundle,
+  filters: FilterOptions,
+  topLimit: number | null
+): string {
+  const tblSchema = schema.schemasByTable.get(table)!;
+  const whereSql = buildTableWhereSql(tblSchema, filters);
 
   const selectCols: string[] = [`CAST('${table}' AS NVARCHAR(30)) AS [ORIGEN_TABLA]`];
 
   for (const uCol of schema.unifiedColumns) {
     const actual = tblSchema.actualColByLower.get(uCol.name.toLowerCase());
     if (actual) {
-      selectCols.push(
-        `TRY_CAST(${escBracket(actual.actualName)} AS ${uCol.sqlCastType}) AS ${escBracket(uCol.name)}`
-      );
+      const colBr = escBracket(actual.actualName);
+      if (uCol.isMaxLob && (actual.dataType === 'nvarchar' || actual.dataType === 'varchar')) {
+        selectCols.push(`CAST(${colBr} AS NVARCHAR(MAX)) AS ${escBracket(uCol.name)}`);
+      } else {
+        selectCols.push(`TRY_CAST(${colBr} AS ${uCol.sqlCastType}) AS ${escBracket(uCol.name)}`);
+      }
     } else {
       selectCols.push(`CAST(NULL AS ${uCol.sqlCastType}) AS ${escBracket(uCol.name)}`);
     }
   }
 
-  const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
-
-  const branchDateActual = schema.primaryDateCol
-    ? tblSchema.actualColByLower.get(schema.primaryDateCol.toLowerCase())
-    : null;
-  const branchIdActual = tblSchema.actualColByLower.get(schema.primaryIdCol.toLowerCase());
-
-  if (topLimit && topLimit > 0 && (branchDateActual || branchIdActual)) {
+  if (topLimit && topLimit > 0 && (tblSchema.dateColActual || tblSchema.idColActual)) {
     const orderCols: string[] = [];
-    if (branchDateActual) orderCols.push(`${escBracket(branchDateActual.actualName)} DESC`);
-    if (branchIdActual) orderCols.push(`${escBracket(branchIdActual.actualName)} DESC`);
+    if (tblSchema.dateColActual) orderCols.push(`${escBracket(tblSchema.dateColActual)} DESC`);
+    if (tblSchema.idColActual) orderCols.push(`${escBracket(tblSchema.idColActual)} DESC`);
 
     return `SELECT * FROM (
       SELECT TOP (${topLimit}) ${selectCols.join(', ')}
@@ -246,83 +320,96 @@ function buildTableBranchSql(params: {
   return `SELECT ${selectCols.join(', ')} FROM dbo.${escBracket(table)} ${whereSql}`;
 }
 
-// === SEGMENTO: RESUMEN EJECUTIVO UNIFICADO (CONTEOS RÁPIDOS + ESTADOS + TIPOS) ===
-export async function getTelegramUnifiedSummary(forceRefresh = false) {
-  if (!forceRefresh && summaryCache && Date.now() < summaryCache.expiresAt) {
-    return summaryCache.data;
+// === SEGMENTO: RESUMEN DINÁMICO SINCRONIZADO CON LOS FILTROS GLOBALES ===
+export async function getTelegramUnifiedSummary(params: {
+  startDate?: string;
+  endDate?: string;
+  ignoreDates?: boolean;
+  q?: string;
+  forceRefresh?: boolean;
+}) {
+  const startDate = params.startDate || '';
+  const endDate = params.endDate || '';
+  const ignoreDates = Boolean(params.ignoreDates);
+  const qClean = cleanSearchToken(params.q || '');
+  const hasScopeFilter = (!ignoreDates && Boolean(startDate && endDate)) || Boolean(qClean);
+
+  const cacheKey = `tg_sum_v3_${ignoreDates ? 'ALL' : `${startDate}_${endDate}`}_${qClean}`;
+  if (!params.forceRefresh) {
+    const cached = queryCache.get<any>(cacheKey);
+    if (cached) return cached;
   }
 
   const pool = await getTelegramSqlPool();
-  const schema = await getUnifiedTelegramSchema(forceRefresh);
+  const schema = await getUnifiedTelegramSchema(Boolean(params.forceRefresh));
+  const activeTables = TELEGRAM_TABLES.filter(
+    (t) => (schema.schemasByTable.get(t)?.actualColByLower.size || 0) > 0
+  );
 
-  const partitionCountsRes = await pool.request().query(`
-    SELECT
-      t.name AS tableName,
-      SUM(p.row_count) AS totalRows
-    FROM sys.tables t
-    INNER JOIN sys.dm_db_partition_stats p ON t.object_id = p.object_id
-    WHERE SCHEMA_NAME(t.schema_id) = 'dbo'
-      AND t.name IN ('solicitudes3', 'solicitudes2', 'solicitudes')
-      AND p.index_id IN (0, 1)
-    GROUP BY t.name
-  `);
+  const filterOpts: FilterOptions = {
+    q: qClean,
+    estado: 'TODOS',
+    tipoSolicitud: 'TODOS',
+    startDate,
+    endDate,
+    ignoreDates,
+  };
 
-  const countMap = new Map<string, number>();
-  for (const r of partitionCountsRes.recordset || []) {
-    countMap.set(String(r.tableName).toLowerCase(), Number(r.totalRows || 0));
-  }
+  let unifiedTotal = 0;
+  const estadoMap = new Map<string, number>();
+  const tipoMap = new Map<string, number>();
 
-  const tablesMeta = TELEGRAM_TABLES.map((tbl) => {
-    const tblSchema = schema.schemasByTable.get(tbl);
-    const colCount = tblSchema ? tblSchema.actualColByLower.size : 0;
-    return {
-      table: tbl,
-      exists: colCount > 0,
-      total: countMap.get(tbl) ?? 0,
-      columnsCount: colCount,
-    };
-  });
-
-  const unifiedTotal = tablesMeta.reduce((acc, t) => acc + t.total, 0);
-
-  // Agregación ligera de estados y tipos de solicitud sobre las tablas que posean esas columnas
-  const estadoBranches: string[] = [];
-  const tipoBranches: string[] = [];
-
-  for (const tbl of TELEGRAM_TABLES) {
+  const aggBranches: string[] = [];
+  for (const tbl of activeTables) {
     const tblSchema = schema.schemasByTable.get(tbl)!;
+    const whereSql = buildTableWhereSql(tblSchema, filterOpts);
     const estCol = tblSchema.actualColByLower.get('estado');
-    if (estCol) {
-      estadoBranches.push(
-        `SELECT LOWER(LTRIM(RTRIM(COALESCE(CAST(${escBracket(estCol.actualName)} AS NVARCHAR(100)), 'sin_estado')))) AS label FROM dbo.${escBracket(tbl)}`
-      );
-    }
     const tipoCol = tblSchema.actualColByLower.get('tipo_solicitud');
-    if (tipoCol) {
-      tipoBranches.push(
-        `SELECT LOWER(LTRIM(RTRIM(COALESCE(NULLIF(CAST(${escBracket(tipoCol.actualName)} AS NVARCHAR(100)), ''), '-')))) AS label FROM dbo.${escBracket(tbl)}`
-      );
+
+    const estExpr = estCol
+      ? `CAST(${escBracket(estCol.actualName)} AS NVARCHAR(100))`
+      : `CAST('sin_estado' AS NVARCHAR(100))`;
+    const tipoExpr = tipoCol
+      ? `CAST(${escBracket(tipoCol.actualName)} AS NVARCHAR(100))`
+      : `CAST('-' AS NVARCHAR(100))`;
+
+    aggBranches.push(`SELECT ${estExpr} AS est_val, ${tipoExpr} AS tipo_val FROM dbo.${escBracket(tbl)} ${whereSql}`);
+  }
+
+  if (aggBranches.length > 0) {
+    const aggReq = pool.request();
+    bindFilterInputs(aggReq, filterOpts);
+
+    const aggRes = await aggReq.query(`
+      SELECT
+        LOWER(LTRIM(RTRIM(COALESCE(NULLIF(est_val, ''), 'sin_estado')))) AS estado_lbl,
+        LOWER(LTRIM(RTRIM(COALESCE(NULLIF(tipo_val, ''), '-')))) AS tipo_lbl,
+        COUNT_BIG(*) AS cnt
+      FROM (${aggBranches.join('\nUNION ALL\n')}) AS g
+      GROUP BY
+        LOWER(LTRIM(RTRIM(COALESCE(NULLIF(est_val, ''), 'sin_estado')))),
+        LOWER(LTRIM(RTRIM(COALESCE(NULLIF(tipo_val, ''), '-'))))
+    `);
+
+    for (const r of aggRes.recordset || []) {
+      const cnt = Number(r.cnt || 0);
+      const eKey = String(r.estado_lbl || 'sin_estado');
+      const tKey = String(r.tipo_lbl || '-');
+      unifiedTotal += cnt;
+      estadoMap.set(eKey, (estadoMap.get(eKey) || 0) + cnt);
+      tipoMap.set(tKey, (tipoMap.get(tKey) || 0) + cnt);
     }
   }
 
-  const [estadosRes, tiposRes] = await Promise.all([
-    estadoBranches.length > 0
-      ? pool.request().query(`
-          SELECT TOP 10 label, COUNT(*) AS total
-          FROM (${estadoBranches.join(' UNION ALL ')}) AS e
-          GROUP BY label
-          ORDER BY total DESC
-        `)
-      : Promise.resolve({ recordset: [] }),
-    tipoBranches.length > 0
-      ? pool.request().query(`
-          SELECT TOP 10 label, COUNT(*) AS total
-          FROM (${tipoBranches.join(' UNION ALL ')}) AS tp
-          GROUP BY label
-          ORDER BY total DESC
-        `)
-      : Promise.resolve({ recordset: [] }),
-  ]);
+  const byEstado = Array.from(estadoMap.entries())
+    .map(([label, total]) => ({ label, total }))
+    .sort((a, b) => b.total - a.total)
+    .slice(0, 10);
+
+  const byTipoSolicitud = Array.from(tipoMap.entries())
+    .map(([label, total]) => ({ label, total }))
+    .sort((a, b) => b.total - a.total)
+    .slice(0, 10);
 
   const payload = {
     ok: true,
@@ -333,26 +420,21 @@ export async function getTelegramUnifiedSummary(forceRefresh = false) {
       { name: 'ORIGEN_TABLA', dataType: 'nvarchar' },
       ...schema.unifiedColumns.map((c) => ({ name: c.name, dataType: c.displayType })),
     ],
-    tables: tablesMeta,
-    byEstado: (estadosRes.recordset || []).map((r: any) => ({
-      label: String(r.label || 'sin_estado'),
-      total: Number(r.total || 0),
+    tables: activeTables.map((tbl) => ({
+      table: tbl,
+      exists: true,
+      total: 0,
+      columnsCount: schema.schemasByTable.get(tbl)?.actualColByLower.size || 0,
     })),
-    byTipoSolicitud: (tiposRes.recordset || []).map((r: any) => ({
-      label: String(r.label || '-'),
-      total: Number(r.total || 0),
-    })),
+    byEstado,
+    byTipoSolicitud,
   };
 
-  summaryCache = {
-    expiresAt: Date.now() + 2 * 60 * 1000,
-    data: payload,
-  };
-
+  queryCache.set(cacheKey, payload, hasScopeFilter ? 60 : 180);
   return payload;
 }
 
-// === SEGMENTO: CONSULTA PAGINADA UNIFICADA CON PUSHDOWN TOP(N) ===
+// === SEGMENTO: CONSULTA PAGINADA UNIFICADA CON CORTOCIRCUITO DE CONTEO ===
 export async function queryTelegramUnifiedRows(params: {
   origen: TelegramOriginFilter;
   page: number;
@@ -362,6 +444,7 @@ export async function queryTelegramUnifiedRows(params: {
   tipoSolicitud: string;
   startDate: string;
   endDate: string;
+  ignoreDates: boolean;
 }) {
   const pool = await getTelegramSqlPool();
   const schema = await getUnifiedTelegramSchema(false);
@@ -373,98 +456,73 @@ export async function queryTelegramUnifiedRows(params: {
   const activeTables: TelegramTableName[] =
     params.origen !== 'ALL' && isAllowedTelegramTable(params.origen)
       ? [params.origen]
-      : [...TELEGRAM_TABLES].filter(
+      : TELEGRAM_TABLES.filter(
           (t) => (schema.schemasByTable.get(t)?.actualColByLower.size || 0) > 0
         );
 
-  const allHavePrimaryDate =
-    Boolean(schema.primaryDateCol) &&
-    activeTables.every((t) =>
-      schema.schemasByTable.get(t)?.actualColByLower.has(schema.primaryDateCol!.toLowerCase())
-    );
-
-  const canUseTopPushdown =
-    offset + pageSize <= 5000 && (allHavePrimaryDate || activeTables.length === 1);
-  const branchTopLimit = canUseTopPushdown ? offset + pageSize : null;
-
-  const countBranches = activeTables.map((table) =>
-    buildTableBranchSql({
-      table,
-      schema,
-      topLimit: null,
-      q: params.q,
-      estado: params.estado,
-      tipoSolicitud: params.tipoSolicitud,
-      startDate: params.startDate,
-      endDate: params.endDate,
-    })
-  );
-
-  const dataBranches = activeTables.map((table) =>
-    buildTableBranchSql({
-      table,
-      schema,
-      topLimit: branchTopLimit,
-      q: params.q,
-      estado: params.estado,
-      tipoSolicitud: params.tipoSolicitud,
-      startDate: params.startDate,
-      endDate: params.endDate,
-    })
-  );
-
-  const bindInputs = (req: sql.Request) => {
-    if (params.q) req.input('search', sql.NVarChar(255), `%${params.q}%`);
-    if (params.estado && params.estado !== 'TODOS') {
-      req.input('estado', sql.NVarChar(100), params.estado.toLowerCase());
-    }
-    if (params.tipoSolicitud && params.tipoSolicitud !== 'TODOS') {
-      req.input('tipoSolicitud', sql.NVarChar(100), params.tipoSolicitud.toLowerCase());
-    }
-    if (params.startDate && params.endDate) {
-      req.input('startDt', sql.Date, params.startDate);
-      req.input('endDt', sql.Date, params.endDate);
-    }
-    return req;
+  const filterOpts: FilterOptions = {
+    q: params.q,
+    estado: params.estado,
+    tipoSolicitud: params.tipoSolicitud,
+    startDate: params.startDate,
+    endDate: params.endDate,
+    ignoreDates: params.ignoreDates,
   };
 
-  const hasAnyFilter =
-    Boolean(params.q) ||
-    (Boolean(params.estado) && params.estado !== 'TODOS') ||
-    (Boolean(params.tipoSolicitud) && params.tipoSolicitud !== 'TODOS') ||
-    Boolean(params.startDate && params.endDate);
+  // Pedimos 1 fila adicional para detectar si existen más páginas sin lanzar COUNT(*) innecesario
+  const fetchLimit = pageSize + 1;
+  const branchTopLimit = offset + fetchLimit <= 5000 ? offset + fetchLimit : null;
+
+  const dataBranches = activeTables.map((table) =>
+    buildDataBranchSql(table, schema, filterOpts, branchTopLimit)
+  );
 
   const outerOrderCols: string[] = [];
   if (schema.primaryDateCol) outerOrderCols.push(`${escBracket(schema.primaryDateCol)} DESC`);
   outerOrderCols.push(`${escBracket(schema.primaryIdCol)} DESC`);
 
-  const rowsReq = bindInputs(pool.request());
+  const rowsReq = pool.request();
+  bindFilterInputs(rowsReq, filterOpts);
   rowsReq.input('offset', sql.Int, offset);
-  rowsReq.input('pageSize', sql.Int, pageSize);
+  rowsReq.input('fetchLimit', sql.Int, fetchLimit);
 
-  // Si no hay filtros, reutilizar el conteo instantáneo de particiones sin escanear 529k filas
-  const totalPromise = !hasAnyFilter
-    ? getTelegramUnifiedSummary(false).then((sum) => {
-        if (params.origen === 'ALL') return Number(sum.unifiedTotal || 0);
-        const found = (sum.tables || []).find((t: any) => t.table === params.origen);
-        return Number(found?.total || 0);
-      })
-    : bindInputs(pool.request())
-        .query(`SELECT COUNT(*) AS total FROM (${countBranches.join(' UNION ALL ')}) AS cnt_u`)
-        .then((r) => Number(r.recordset?.[0]?.total || 0));
+  const rowsRes = await rowsReq.query(`
+    WITH unified AS (
+      ${dataBranches.join('\nUNION ALL\n')}
+    )
+    SELECT *
+    FROM unified
+    ORDER BY ${outerOrderCols.join(', ')}
+    OFFSET @offset ROWS FETCH NEXT @fetchLimit ROWS ONLY
+  `);
 
-  const [total, rowsRes] = await Promise.all([
-    totalPromise,
-    rowsReq.query(`
-      WITH unified AS (
-        ${dataBranches.join('\nUNION ALL\n')}
-      )
-      SELECT *
-      FROM unified
-      ORDER BY ${outerOrderCols.join(', ')}
-      OFFSET @offset ROWS FETCH NEXT @pageSize ROWS ONLY
-    `),
-  ]);
+  const fetchedRows: any[] = rowsRes.recordset || [];
+  const hasMorePages = fetchedRows.length > pageSize;
+  const pageRows = hasMorePages ? fetchedRows.slice(0, pageSize) : fetchedRows;
+
+  let total = 0;
+  if (!hasMorePages && (page === 1 || pageRows.length > 0)) {
+    total = offset + pageRows.length;
+  } else {
+    const cntKey = `tg_cnt_v3_${params.origen}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${cleanSearchToken(params.q)}_${params.estado}_${params.tipoSolicitud}`;
+    const cachedTotal = queryCache.get<number>(cntKey);
+
+    if (typeof cachedTotal === 'number') {
+      total = cachedTotal;
+    } else {
+      const subCounts = activeTables.map((tbl) => {
+        const tblSchema = schema.schemasByTable.get(tbl)!;
+        const whereSql = buildTableWhereSql(tblSchema, filterOpts);
+        return `(SELECT COUNT_BIG(*) FROM dbo.${escBracket(tbl)} ${whereSql})`;
+      });
+
+      const cntReq = pool.request();
+      bindFilterInputs(cntReq, filterOpts);
+      const cntRes = await cntReq.query(`SELECT (${subCounts.join(' + ')}) AS total`);
+      total = Number(cntRes.recordset?.[0]?.total || 0);
+      queryCache.set(cntKey, total, 60);
+    }
+  }
 
   return {
     ok: true,
@@ -477,7 +535,7 @@ export async function queryTelegramUnifiedRows(params: {
     page,
     pageSize,
     totalPages: Math.max(1, Math.ceil(total / pageSize)),
-    rows: rowsRes.recordset || [],
+    rows: pageRows,
   };
 }
 
@@ -502,26 +560,25 @@ export async function queryTelegramRequestsByOrderId(ordenId: number) {
     for (const uCol of schema.unifiedColumns) {
       const actual = tblSchema.actualColByLower.get(uCol.name.toLowerCase());
       if (actual) {
-        selectCols.push(
-          `TRY_CAST(${escBracket(actual.actualName)} AS ${uCol.sqlCastType}) AS ${escBracket(uCol.name)}`
-        );
+        const colBr = escBracket(actual.actualName);
+        if (uCol.isMaxLob && (actual.dataType === 'nvarchar' || actual.dataType === 'varchar')) {
+          selectCols.push(`CAST(${colBr} AS NVARCHAR(MAX)) AS ${escBracket(uCol.name)}`);
+        } else {
+          selectCols.push(`TRY_CAST(${colBr} AS ${uCol.sqlCastType}) AS ${escBracket(uCol.name)}`);
+        }
       } else {
         selectCols.push(`CAST(NULL AS ${uCol.sqlCastType}) AS ${escBracket(uCol.name)}`);
       }
     }
 
-    const branchDate = schema.primaryDateCol
-      ? tblSchema.actualColByLower.get(schema.primaryDateCol.toLowerCase())
-      : null;
-    const branchId = tblSchema.actualColByLower.get(schema.primaryIdCol.toLowerCase());
     const orderCols: string[] = [];
-    if (branchDate) orderCols.push(`${escBracket(branchDate.actualName)} DESC`);
-    if (branchId) orderCols.push(`${escBracket(branchId.actualName)} DESC`);
+    if (tblSchema.dateColActual) orderCols.push(`${escBracket(tblSchema.dateColActual)} DESC`);
+    if (tblSchema.idColActual) orderCols.push(`${escBracket(tblSchema.idColActual)} DESC`);
 
     branches.push(`SELECT * FROM (
       SELECT TOP (25) ${selectCols.join(', ')}
       FROM dbo.${escBracket(table)}
-      WHERE CHARINDEX(@needle, CAST(${escBracket(ctxCol.actualName)} AS NVARCHAR(MAX))) > 0
+      WHERE CHARINDEX(@needle, ${escBracket(ctxCol.actualName)}) > 0
       ${orderCols.length > 0 ? `ORDER BY ${orderCols.join(', ')}` : ''}
     ) AS sub_ord_${table}`);
   }

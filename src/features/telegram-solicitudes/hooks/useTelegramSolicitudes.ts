@@ -2,24 +2,31 @@ import { useState, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { fetchTelegramSummary, fetchTelegramUnifiedRows } from '../services/telegramService';
 
-// === SEGMENTO: HOOK DE ESTADO SOBRE LA BASE PRINCIPAL UNIFICADA ===
-export function useTelegramSolicitudes() {
+// === SEGMENTO: HOOK DE ESTADO CONECTADO A LOS FILTROS GLOBALES SUPERIORES ===
+export function useTelegramSolicitudes(params: {
+  startDate: string;
+  endDate: string;
+  globalSearch: string;
+  ignoreDates: boolean;
+  consultTrigger: number;
+}) {
   const [estadoFilter, setEstadoFilter] = useState<string>('TODOS');
   const [tipoFilter, setTipoFilter] = useState<string>('TODOS');
-  const [startDate, setStartDate] = useState<string>('');
-  const [endDate, setEndDate] = useState<string>('');
-  const [searchInput, setSearchInput] = useState<string>('');
-  const [debouncedQ, setDebouncedQ] = useState<string>('');
+  const [debouncedQ, setDebouncedQ] = useState<string>(params.globalSearch.trim());
   const [page, setPage] = useState<number>(1);
   const pageSize = 50;
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      setDebouncedQ(searchInput.trim());
+      setDebouncedQ(params.globalSearch.trim());
       setPage(1);
     }, 300);
     return () => clearTimeout(timer);
-  }, [searchInput]);
+  }, [params.globalSearch]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [params.startDate, params.endDate, params.ignoreDates, params.consultTrigger]);
 
   const updateEstado = (next: string) => {
     setEstadoFilter((prev) => (prev === next ? 'TODOS' : next));
@@ -31,20 +38,32 @@ export function useTelegramSolicitudes() {
     setPage(1);
   };
 
-  const clearFilters = () => {
+  const clearLocalPills = () => {
     setEstadoFilter('TODOS');
     setTipoFilter('TODOS');
-    setStartDate('');
-    setEndDate('');
-    setSearchInput('');
-    setDebouncedQ('');
     setPage(1);
   };
 
   const summaryQuery = useQuery({
-    queryKey: ['telegramUnifiedSummary'],
-    queryFn: ({ signal }) => fetchTelegramSummary(false, signal),
-    staleTime: 1000 * 60 * 3,
+    queryKey: [
+      'telegramUnifiedSummary',
+      params.startDate,
+      params.endDate,
+      params.ignoreDates,
+      debouncedQ,
+      params.consultTrigger,
+    ],
+    queryFn: ({ signal }) =>
+      fetchTelegramSummary({
+        startDate: params.startDate,
+        endDate: params.endDate,
+        ignoreDates: params.ignoreDates,
+        q: debouncedQ,
+        refresh: params.consultTrigger > 0,
+        signal,
+      }),
+    placeholderData: (prev) => prev,
+    staleTime: 1000 * 60,
   });
 
   const rowsQuery = useQuery({
@@ -52,11 +71,13 @@ export function useTelegramSolicitudes() {
       'telegramUnifiedRows',
       estadoFilter,
       tipoFilter,
-      startDate,
-      endDate,
+      params.startDate,
+      params.endDate,
+      params.ignoreDates,
       page,
       pageSize,
       debouncedQ,
+      params.consultTrigger,
     ],
     queryFn: ({ signal }) =>
       fetchTelegramUnifiedRows({
@@ -66,35 +87,27 @@ export function useTelegramSolicitudes() {
         q: debouncedQ,
         estado: estadoFilter,
         tipoSolicitud: tipoFilter,
-        startDate,
-        endDate,
+        startDate: params.startDate,
+        endDate: params.endDate,
+        ignoreDates: params.ignoreDates,
         signal,
       }),
     placeholderData: (prev) => prev,
-    staleTime: 1000 * 60 * 2,
+    staleTime: 1000 * 60,
   });
 
-  const hasActiveFilters =
-    estadoFilter !== 'TODOS' ||
-    tipoFilter !== 'TODOS' ||
-    Boolean(startDate && endDate) ||
-    Boolean(searchInput.trim());
+  const hasLocalPills = estadoFilter !== 'TODOS' || tipoFilter !== 'TODOS';
 
   return {
     estadoFilter,
     updateEstado,
     tipoFilter,
     updateTipo,
-    startDate,
-    setStartDate,
-    endDate,
-    setEndDate,
-    searchInput,
-    setSearchInput,
+    debouncedQ,
     page,
     setPage,
-    hasActiveFilters,
-    clearFilters,
+    hasLocalPills,
+    clearLocalPills,
     summaryData: summaryQuery.data,
     loadingSummary: summaryQuery.isFetching,
     summaryError: summaryQuery.error ? (summaryQuery.error as Error).message : null,
