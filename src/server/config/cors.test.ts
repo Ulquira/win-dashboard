@@ -13,7 +13,7 @@ describe('getAllowedOrigins', () => {
 
   it('defaults to the deployed Static Web App in production', () => {
     expect(getAllowedOrigins(undefined, 'production')).toEqual([
-      'https://polite-island-018b43b0f.azurestaticapps.net',
+      'https://polite-island-018b43b0f.5.azurestaticapps.net',
     ]);
   });
 

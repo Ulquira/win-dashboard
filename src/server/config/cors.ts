@@ -1,4 +1,4 @@
-const STATIC_WEB_APP_ORIGIN = 'https://polite-island-018b43b0f.azurestaticapps.net';
+const STATIC_WEB_APP_ORIGIN = 'https://polite-island-018b43b0f.5.azurestaticapps.net';
 const LOCAL_ORIGINS = ['http://localhost:5173', 'http://127.0.0.1:5173'];
 
 export function getAllowedOrigins(

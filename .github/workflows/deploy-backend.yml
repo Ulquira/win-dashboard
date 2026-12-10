@@ -32,6 +32,7 @@ jobs:
         run: |
           mkdir -p release-backend/src
           cp -r src/server release-backend/src/
+          test -f release-backend/src/server/scripts/seedTelegramHomologacion.ts
           cp server.ts release-backend/server.ts
           cp package.json release-backend/package.json
           cp package-lock.json release-backend/package-lock.json
@@ -53,5 +54,5 @@ jobs:
             --retry 5 \
             --retry-all-errors \
             --retry-delay 5 \
-            --max-time 15 \
+            --max-time 30 \
             https://win-dashboard-api.azurewebsites.net/api/health

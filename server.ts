@@ -8,6 +8,7 @@ import { env } from './src/server/config/env';
 import { getAllowedOrigins } from './src/server/config/cors';
 import { endPool } from './src/server/config/db';
 import { quitRedis } from './src/server/config/redis';
+import { closeTelegramSqlPool } from './src/server/config/sqlServerTelegram';
 import { errorHandler } from './src/server/middleware/errorHandler';
 import { apiLimiter } from './src/server/middleware/rateLimit';
 import { ensureRbacTables } from './src/server/routes/auth';
@@ -26,24 +27,6 @@ import mobileFieldRoutes from './src/server/routes/mobileField';
 import telegramSolicitudesRoutes from './src/server/routes/telegramSolicitudes';
 import cohortsRoutes from './src/server/routes/cohorts';
 import atcLlamadasRoutes from './src/server/routes/atcLlamadas';
-import {
-  runTelegramHomologacionSeed,
-  type TelegramHomologacionSeedResult,
-} from './src/server/scripts/seedTelegramHomologacion';
-
-// === SEGMENTO: EJECUCIÓN AUTOMÁTICA DE SEED DE HOMOLOGACIÓN TELEGRAM AL ARRANCAR ===
-// === ARRANQUE SEGURO DE SEED DE HOMOLOGACIÓN TELEGRAM (NO BLOQUEANTE) ===
-void (async () => {
-  try {
-    const res: TelegramHomologacionSeedResult = await runTelegramHomologacionSeed();
-    console.log(
-      `✅ Homologación Telegram lista (${res.totalInTable} registros en SQL Server)`
-    );
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.warn('⚠️ Aviso seed homologación Telegram al inicio (no crítico):', msg);
-  }
-})();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -53,28 +36,17 @@ app.set('trust proxy', 1);
 
 // Middlewares globales
 const allowedOrigins = getAllowedOrigins(env.CORS_ORIGINS, env.NODE_ENV);
-app.use(
-  cors({
-    origin(origin, callback) {
-      if (!origin || allowedOrigins.includes(origin)) {
-        callback(null, true);
-        return;
-      }
-      callback(null, false);
-    },
-  })
-);
+app.use(cors({ origin: allowedOrigins }));
 app.use(compression());
 app.use(express.json({ limit: '25mb' }));
-app.use('/api', mobileFieldRoutes);
-
-// Rate limiters
-app.use('/api', apiLimiter);
 
 // Healthcheck público para Azure App Service Load Balancer
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, status: 'UP', timestamp: new Date().toISOString() });
 });
+
+// Rate limiters
+app.use('/api', apiLimiter);
 
 // Montar rutas en ambos prefijos (/api/auth y /api) para evitar 404 por doble prefijo
 app.use('/api/auth', authRoutes);
@@ -88,7 +60,6 @@ app.use('/api', efficiencyRoutes);
 app.use('/api', filtersRoutes);
 app.use('/api', liveChatRoutes);
 app.use('/api', cohortsRoutes);
-app.use('/api', ordersRoutes);
 app.use('/api', mobileFieldRoutes);
 app.use('/api', atcLlamadasRoutes);
 app.use('/api', telegramSolicitudesRoutes);
@@ -124,14 +95,27 @@ const serverInstance = app.listen(PORT, async () => {
   } catch (err: any) {
     console.warn('⚠️ Aviso verificando tablas RBAC:', err.message);
   }
+
+  void (async () => {
+    try {
+      const { runTelegramHomologacionSeed } =
+        await import('./src/server/scripts/seedTelegramHomologacion');
+      const res = await runTelegramHomologacionSeed();
+      console.log(
+        `✅ Homologación Telegram lista (${res.totalInTable} registros en SQL Server)`
+      );
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn('⚠️ Aviso seed homologación Telegram al inicio (no crítico):', msg);
+    }
+  })();
 });
 
 async function gracefulShutdown(signal: string) {
   console.log(`🛑 Recibida señal ${signal}. Cerrando conexiones de forma segura...`);
   serverInstance.close();
   try {
-    await quitRedis();
-    await endPool();
+    await Promise.allSettled([quitRedis(), endPool(), closeTelegramSqlPool()]);
   } catch {
     // Ignorar errores al cerrar
   }
