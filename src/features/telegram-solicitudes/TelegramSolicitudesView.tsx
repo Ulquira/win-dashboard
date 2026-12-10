@@ -5,15 +5,13 @@ import { useTelegramSolicitudes } from './hooks/useTelegramSolicitudes';
 import { TelegramUnifiedHeader } from './components/TelegramUnifiedHeader';
 import { TelegramTableViewer } from './components/TelegramTableViewer';
 
-// === SEGMENTO: VISTA PRINCIPAL UNIFICADA DE SOLICITUDES TELEGRAM ===
+// === SEGMENTO: VISTA PRINCIPAL DE SOLICITUDES TELEGRAM ===
 interface TelegramSolicitudesViewProps {
   onSelectOrder?: (order: RealOrder) => void;
 }
 
 export function TelegramSolicitudesView({ onSelectOrder }: TelegramSolicitudesViewProps) {
   const {
-    origen,
-    updateOrigen,
     estadoFilter,
     updateEstado,
     tipoFilter,
@@ -40,7 +38,6 @@ export function TelegramSolicitudesView({ onSelectOrder }: TelegramSolicitudesVi
   const handleOpenOrdenFromContext = async (ordenId: number, ctxObj: Record<string, any>) => {
     if (!onSelectOrder) return;
 
-    // 1. Apertura inmediata en 0 ms con datos base del contexto de Telegram
     onSelectOrder({
       orden_id: ordenId,
       ticket: String(ctxObj.ticket || ctxObj.codisegui || ''),
@@ -61,7 +58,6 @@ export function TelegramSolicitudesView({ onSelectOrder }: TelegramSolicitudesVi
       link_tracking: '',
     });
 
-    // 2. Hidratación por Primary Key (< 15 ms) contra MySQL
     try {
       const sp = new URLSearchParams({
         service: 'Todos los servicios',
@@ -92,8 +88,6 @@ export function TelegramSolicitudesView({ onSelectOrder }: TelegramSolicitudesVi
       <TelegramUnifiedHeader
         summary={summaryData}
         loadingSummary={loadingSummary}
-        origen={origen}
-        onSelectOrigen={updateOrigen}
         estadoFilter={estadoFilter}
         onToggleEstado={updateEstado}
         tipoFilter={tipoFilter}
@@ -117,7 +111,6 @@ export function TelegramSolicitudesView({ onSelectOrder }: TelegramSolicitudesVi
       )}
 
       <TelegramTableViewer
-        origen={origen}
         columns={tableData?.columns || []}
         rows={tableData?.rows || []}
         total={tableData?.total || 0}

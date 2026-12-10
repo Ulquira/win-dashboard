@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useMemo } from 'react';
 import {
   Search,
   ChevronLeft,
@@ -9,11 +9,10 @@ import {
   ExternalLink,
   X,
 } from 'lucide-react';
-import type { TelegramColumnMeta, TelegramOriginFilter } from '../types/telegram.types';
+import type { TelegramColumnMeta } from '../types/telegram.types';
 
 // === SEGMENTO: PROPIEDADES Y EXTRACTOR DE JSON DE LA COLUMNA CONTEXTO ===
 interface TelegramTableViewerProps {
-  origen: TelegramOriginFilter;
   columns: TelegramColumnMeta[];
   rows: Record<string, any>[];
   total: number;
@@ -84,9 +83,8 @@ function getEstadoBadgeCls(raw: unknown): string {
   return 'bg-slate-100 text-slate-700 border-slate-200';
 }
 
-// === SEGMENTO: VISOR TABULAR UNIFICADO CON EXTRACCIÓN DE ORDEN_ID Y MODAL JSON ===
+// === SEGMENTO: TABLA PRINCIPAL CONSOLIDADA DE SOLICITUDES ===
 export function TelegramTableViewer({
-  origen,
   columns,
   rows,
   total,
@@ -103,11 +101,17 @@ export function TelegramTableViewer({
     null
   );
 
-  const contextColName = columns.find((c) => c.name.toLowerCase() === 'contexto')?.name || null;
+  const visibleColumns = useMemo(
+    () => columns.filter((c) => c.name.toLowerCase() !== 'origen_tabla'),
+    [columns]
+  );
+
+  const contextColName =
+    visibleColumns.find((c) => c.name.toLowerCase() === 'contexto')?.name || null;
 
   const handleExportCsv = () => {
-    if (columns.length === 0 || rows.length === 0) return;
-    const headers = ['ORDEN_ID_CTX', 'NOMBRE_CTX', ...columns.map((c) => c.name)];
+    if (visibleColumns.length === 0 || rows.length === 0) return;
+    const headers = ['ORDEN_ID_CTX', 'NOMBRE_CTX', ...visibleColumns.map((c) => c.name)];
     const lines = [headers.join(';')];
 
     for (const r of rows) {
@@ -115,7 +119,7 @@ export function TelegramTableViewer({
       const rowCells = [
         ctx?.ordenId ? String(ctx.ordenId) : '',
         ctx?.nombre ? `"${ctx.nombre.replace(/"/g, '""')}"` : '',
-        ...columns.map((col) => `"${formatCellValue(r[col.name]).replace(/"/g, '""')}"`),
+        ...visibleColumns.map((col) => `"${formatCellValue(r[col.name]).replace(/"/g, '""')}"`),
       ];
       lines.push(rowCells.join(';'));
     }
@@ -124,19 +128,19 @@ export function TelegramTableViewer({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `telegram_unificado_${origen.toLowerCase()}_p${page}.csv`;
+    a.download = `solicitudes_telegram_p${page}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
   return (
     <div className="bg-white border border-slate-100 rounded-2xl p-5 shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] space-y-4">
-      {/* === SEGMENTO: BARRA DE BÚSQUEDA GLOBAL SOBRE LAS 3 TABLAS === */}
+      {/* === SEGMENTO: BARRA DE BÚSQUEDA Y ACCIONES === */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3.5 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FFF0E5] text-[#FF5500] font-semibold text-[11px]">
             <Database size={12} />
-            {origen === 'ALL' ? '3 Tablas Unificadas' : `dbo.${origen}`}
+            Base Principal
           </span>
           <span className="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 font-semibold text-[11px] tabular-nums">
             {total.toLocaleString('es-PE')} registros
@@ -175,7 +179,7 @@ export function TelegramTableViewer({
         </div>
       </div>
 
-      {/* === SEGMENTO: TABLA UNIFICADA === */}
+      {/* === SEGMENTO: LISTADO TABULAR === */}
       <div className="overflow-x-auto max-h-[580px] border border-slate-100 rounded-xl">
         <table className="w-full text-xs">
           <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-[10.5px] font-semibold uppercase text-slate-600">
@@ -184,11 +188,11 @@ export function TelegramTableViewer({
                 <th className="py-2.5 px-3 text-left whitespace-nowrap bg-orange-50/60 text-[#FF5500]">
                   <div>Orden / Solicitante</div>
                   <div className="text-[9px] font-normal lowercase text-slate-400">
-                    extraído de contexto
+                    contexto
                   </div>
                 </th>
               )}
-              {columns.map((col) => (
+              {visibleColumns.map((col) => (
                 <th
                   key={col.name}
                   title={`Tipo SQL: ${col.dataType}`}
@@ -235,20 +239,10 @@ export function TelegramTableViewer({
                     </td>
                   )}
 
-                  {columns.map((col) => {
+                  {visibleColumns.map((col) => {
                     const colLower = col.name.toLowerCase();
                     const rawVal = row[col.name];
                     const formatted = formatCellValue(rawVal);
-
-                    if (colLower === 'origen_tabla') {
-                      return (
-                        <td key={col.name} className="py-2 px-3 whitespace-nowrap">
-                          <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-mono text-[10.5px] font-semibold">
-                            {formatted}
-                          </span>
-                        </td>
-                      );
-                    }
 
                     if (colLower === 'estado') {
                       return (
@@ -271,7 +265,7 @@ export function TelegramTableViewer({
                             type="button"
                             onClick={() =>
                               setInspectedJson({
-                                title: `Contexto ID #${row.ID ?? row.id ?? idx + 1} (${row.ORIGEN_TABLA})`,
+                                title: `Contexto Solicitud #${row.ID ?? row.id ?? idx + 1}`,
                                 content: ctx.prettyJson!,
                               })
                             }

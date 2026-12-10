@@ -1,16 +1,10 @@
-import { CheckCircle2, Database, Layers, RotateCcw, Calendar } from 'lucide-react';
-import type {
-  TelegramOriginFilter,
-  TelegramSummaryResponse,
-  TelegramTableName,
-} from '../types/telegram.types';
+import { CheckCircle2, Database, RotateCcw, Calendar } from 'lucide-react';
+import type { TelegramSummaryResponse } from '../types/telegram.types';
 
-// === SEGMENTO: TARJETAS DE UNIVERSO UNIFICADO Y FILTROS RÁPIDOS DE ESTADO / TIPO ===
+// === SEGMENTO: CABECERA ÚNICA DE LA BASE PRINCIPAL Y FILTROS DE ESTADO / TIPO ===
 interface TelegramUnifiedHeaderProps {
   summary?: TelegramSummaryResponse;
   loadingSummary: boolean;
-  origen: TelegramOriginFilter;
-  onSelectOrigen: (o: TelegramOriginFilter) => void;
   estadoFilter: string;
   onToggleEstado: (e: string) => void;
   tipoFilter: string;
@@ -25,8 +19,6 @@ interface TelegramUnifiedHeaderProps {
 export function TelegramUnifiedHeader({
   summary,
   loadingSummary,
-  origen,
-  onSelectOrigen,
   estadoFilter,
   onToggleEstado,
   tipoFilter,
@@ -38,25 +30,37 @@ export function TelegramUnifiedHeader({
   onClearFilters,
 }: TelegramUnifiedHeaderProps) {
   const fmt = (n?: number) => Number(n || 0).toLocaleString('es-PE');
-  const tables = summary?.tables || [];
 
   return (
     <div className="space-y-4">
-      {/* === SEGMENTO: BANNER DE CONEXIÓN Y SELECTOR DE FECHAS OPCIONAL === */}
-      <div className="bg-white border border-slate-100 rounded-2xl px-4 py-3 shadow-2xs flex flex-wrap items-center justify-between gap-3 text-xs">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-[11px]">
-            <CheckCircle2 size={12} />
-            SQL Server Unificado (3 tablas)
-          </span>
-          <span className="text-slate-600 font-medium">
-            Base: <strong className="text-slate-900">{summary?.database || 'telegram-bot-db_Copiar'}</strong>
-          </span>
+      {/* === SEGMENTO: RESUMEN DE BASE PRINCIPAL Y FILTRO DE FECHAS === */}
+      <div className="bg-white border border-slate-100 rounded-2xl px-5 py-4 shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] flex flex-wrap items-center justify-between gap-4 text-xs">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="p-2.5 rounded-xl bg-[#FFF0E5] text-[#FF5500]">
+            <Database size={18} />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <h3 className="text-sm font-black text-slate-900">Solicitudes Telegram</h3>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-[10.5px]">
+                <CheckCircle2 size={11} />
+                Conectado
+              </span>
+            </div>
+            <div className="text-[11px] text-slate-500 mt-0.5">
+              Total consolidado:{' '}
+              <strong className="text-[#FF5500] font-extrabold tabular-nums">
+                {loadingSummary && !summary ? '...' : fmt(summary?.unifiedTotal)}
+              </strong>{' '}
+              solicitudes
+            </div>
+          </div>
+
           {hasActiveFilters && (
             <button
               type="button"
               onClick={onClearFilters}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-[11px] cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-[11px] cursor-pointer"
             >
               <RotateCcw size={11} /> Limpiar filtros
             </button>
@@ -64,8 +68,8 @@ export function TelegramUnifiedHeader({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1 text-[11px] text-slate-600">
-            <Calendar size={12} className="text-[#FF5500]" />
+          <div className="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-[11px] text-slate-600">
+            <Calendar size={13} className="text-[#FF5500]" />
             <input
               type="date"
               value={startDate}
@@ -93,71 +97,7 @@ export function TelegramUnifiedHeader({
         </div>
       </div>
 
-      {/* === SEGMENTO: 4 TARJETAS (BASE UNIFICADA + 3 TABLAS FUENTE) === */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <button
-          type="button"
-          onClick={() => onSelectOrigen('ALL')}
-          className={`text-left rounded-2xl p-4 border transition cursor-pointer flex flex-col justify-between gap-2 ${
-            origen === 'ALL'
-              ? 'bg-[#FFF0E5]/80 border-[#FF5500] ring-2 ring-orange-100 shadow-sm'
-              : 'bg-white border-slate-100 hover:border-slate-300'
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-900">
-              <Layers size={14} className="text-[#FF5500]" />
-              Consolidado Total
-            </span>
-            <span className="px-2 py-0.5 rounded-full bg-[#FF5500] text-white text-[10px] font-bold">
-              UNION ALL
-            </span>
-          </div>
-          <div className="flex items-baseline justify-between pt-1">
-            <span className="text-2xl font-black text-[#FF5500] tabular-nums">
-              {loadingSummary && !summary ? '...' : fmt(summary?.unifiedTotal)}
-            </span>
-            <span className="text-[11px] font-medium text-slate-500">
-              {summary?.unifiedColumns?.length ?? 0} cols homologadas
-            </span>
-          </div>
-        </button>
-
-        {(['solicitudes3', 'solicitudes2', 'solicitudes'] as TelegramTableName[]).map((tblName) => {
-          const meta = tables.find((t) => t.table === tblName);
-          const isSelected = origen === tblName;
-          return (
-            <button
-              key={tblName}
-              type="button"
-              onClick={() => onSelectOrigen(isSelected ? 'ALL' : tblName)}
-              className={`text-left rounded-2xl p-4 border transition cursor-pointer flex flex-col justify-between gap-2 ${
-                isSelected
-                  ? 'bg-[#FFF0E5]/70 border-[#FF5500] ring-2 ring-orange-100 shadow-sm'
-                  : 'bg-white border-slate-100 hover:border-slate-300'
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-900">
-                  <Database size={13} className={isSelected ? 'text-[#FF5500]' : 'text-slate-400'} />
-                  dbo.{tblName}
-                </span>
-                <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-semibold">
-                  {meta?.columnsCount ?? 0} cols
-                </span>
-              </div>
-              <div className="flex items-baseline justify-between pt-1">
-                <span className="text-2xl font-black text-slate-900 tabular-nums">
-                  {loadingSummary && !meta ? '...' : fmt(meta?.total)}
-                </span>
-                <span className="text-[11px] text-slate-500">registros</span>
-              </div>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* === SEGMENTO: PÍLDORAS DE DISTRIBUCIÓN POR ESTADO Y TIPO DE SOLICITUD === */}
+      {/* === SEGMENTO: FILTROS RÁPIDOS POR ESTADO Y TIPO DE SOLICITUD === */}
       {((summary?.byEstado?.length || 0) > 0 || (summary?.byTipoSolicitud?.length || 0) > 0) && (
         <div className="bg-white border border-slate-100 rounded-2xl p-3.5 shadow-2xs flex flex-wrap items-center gap-4 text-xs">
           {(summary?.byEstado?.length || 0) > 0 && (

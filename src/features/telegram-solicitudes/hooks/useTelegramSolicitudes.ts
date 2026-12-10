@@ -1,11 +1,9 @@
 import { useState, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { fetchTelegramSummary, fetchTelegramUnifiedRows } from '../services/telegramService';
-import type { TelegramOriginFilter } from '../types/telegram.types';
 
-// === SEGMENTO: HOOK DE ESTADO Y FILTRADO UNIFICADO DE LAS 3 TABLAS ===
+// === SEGMENTO: HOOK DE ESTADO SOBRE LA BASE PRINCIPAL UNIFICADA ===
 export function useTelegramSolicitudes() {
-  const [origen, setOrigen] = useState<TelegramOriginFilter>('ALL');
   const [estadoFilter, setEstadoFilter] = useState<string>('TODOS');
   const [tipoFilter, setTipoFilter] = useState<string>('TODOS');
   const [startDate, setStartDate] = useState<string>('');
@@ -23,11 +21,6 @@ export function useTelegramSolicitudes() {
     return () => clearTimeout(timer);
   }, [searchInput]);
 
-  const updateOrigen = (next: TelegramOriginFilter) => {
-    setOrigen(next);
-    setPage(1);
-  };
-
   const updateEstado = (next: string) => {
     setEstadoFilter((prev) => (prev === next ? 'TODOS' : next));
     setPage(1);
@@ -39,7 +32,6 @@ export function useTelegramSolicitudes() {
   };
 
   const clearFilters = () => {
-    setOrigen('ALL');
     setEstadoFilter('TODOS');
     setTipoFilter('TODOS');
     setStartDate('');
@@ -58,7 +50,6 @@ export function useTelegramSolicitudes() {
   const rowsQuery = useQuery({
     queryKey: [
       'telegramUnifiedRows',
-      origen,
       estadoFilter,
       tipoFilter,
       startDate,
@@ -69,7 +60,7 @@ export function useTelegramSolicitudes() {
     ],
     queryFn: ({ signal }) =>
       fetchTelegramUnifiedRows({
-        origen,
+        origen: 'ALL',
         page,
         pageSize,
         q: debouncedQ,
@@ -84,15 +75,12 @@ export function useTelegramSolicitudes() {
   });
 
   const hasActiveFilters =
-    origen !== 'ALL' ||
     estadoFilter !== 'TODOS' ||
     tipoFilter !== 'TODOS' ||
     Boolean(startDate && endDate) ||
     Boolean(searchInput.trim());
 
   return {
-    origen,
-    updateOrigen,
     estadoFilter,
     updateEstado,
     tipoFilter,
