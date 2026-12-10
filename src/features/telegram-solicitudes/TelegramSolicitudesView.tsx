@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { AlertCircle } from 'lucide-react';
 import type { RealOrder } from '../../types/dashboard';
 import { useTelegramSolicitudes } from './hooks/useTelegramSolicitudes';
-import { TelegramUnifiedHeader } from './components/TelegramUnifiedHeader';
+import { TelegramUnifiedHeader, type BotTelegramTab } from './components/TelegramUnifiedHeader';
 import { TelegramKpiCards } from './components/TelegramKpiCards';
 import { TelegramAsesoresPanel } from './components/TelegramAsesoresPanel';
 import { TelegramHourlyControlTable } from './components/TelegramHourlyControlTable';
@@ -10,7 +10,7 @@ import { TelegramHourlyAutoApprovalChart } from './components/TelegramHourlyAuto
 import { TelegramTableViewer } from './components/TelegramTableViewer';
 import { TelegramOrderDetailDrawer } from './components/TelegramOrderDetailDrawer';
 
-// === SEGMENTO: VISTA ORQUESTADORA CON PANEL DE ASESORES, HORAS PICO Y AUTOAPROBACIÓN ===
+// === SEGMENTO: VISTA ORQUESTADORA DE BOT TELEGRAM CON PESTAÑAS SEPARADAS ===
 export interface TelegramSolicitudesViewProps {
   startDate?: string;
   endDate?: string;
@@ -30,8 +30,8 @@ export function TelegramSolicitudesView({
   onEnableHistory,
   onSelectOrder,
 }: TelegramSolicitudesViewProps) {
+  const [activeTab, setActiveTab] = useState<BotTelegramTab>('graficos');
   const [selectedRow, setSelectedRow] = useState<Record<string, any> | null>(null);
-  const [showControlPanel, setShowControlPanel] = useState<boolean>(true);
 
   const {
     estadoFilter,
@@ -66,6 +66,7 @@ export function TelegramSolicitudesView({
     globalSearch,
     ignoreDates,
     consultTrigger,
+    enableRows: activeTab === 'datos',
   });
 
   return (
@@ -82,6 +83,9 @@ export function TelegramSolicitudesView({
       )}
 
       <TelegramUnifiedHeader
+        activeTab={activeTab}
+        onChangeTab={setActiveTab}
+        filteredTotal={analyticsData?.kpis?.totalSolicitudes}
         summary={summaryData}
         loadingSummary={loadingSummary}
         startDate={startDate}
@@ -96,14 +100,14 @@ export function TelegramSolicitudesView({
         onClearAsesor={() => updateAsesor('TODOS')}
         horaFilter={horaFilter}
         onClearHora={() => updateHora(null)}
-        showControlPanel={showControlPanel}
-        onToggleControlPanel={() => setShowControlPanel((prev) => !prev)}
+        onlyAuto={onlyAuto}
+        onClearOnlyAuto={toggleOnlyAuto}
         hasLocalPills={hasLocalPills}
         onClearLocalPills={clearLocalPills}
       />
 
-      {/* === SEGMENTO: PANEL DE CONTROL (KPIS + ASESORES + HORAS PICO + AUTOAPROBACIÓN) === */}
-      {showControlPanel && (
+      {/* === SEGMENTO: PESTAÑA 1 - PANEL DE CONTROL Y GRÁFICOS === */}
+      {activeTab === 'graficos' && (
         <div className="space-y-4">
           <TelegramKpiCards
             kpis={analyticsData?.kpis}
@@ -144,33 +148,38 @@ export function TelegramSolicitudesView({
         </div>
       )}
 
-      {rowsError && (
-        <div className="flex items-center gap-2 bg-rose-50 border border-rose-200 text-rose-800 px-4 py-3 rounded-2xl text-xs font-semibold">
-          <AlertCircle size={15} />
-          <span>{rowsError}</span>
-        </div>
+      {/* === SEGMENTO: PESTAÑA 2 - BASE DE DATOS UNIFICADA === */}
+      {activeTab === 'datos' && (
+        <>
+          {rowsError && (
+            <div className="flex items-center gap-2 bg-rose-50 border border-rose-200 text-rose-800 px-4 py-3 rounded-2xl text-xs font-semibold">
+              <AlertCircle size={15} />
+              <span>{rowsError}</span>
+            </div>
+          )}
+
+          <TelegramTableViewer
+            columns={tableData?.columns || []}
+            rows={tableData?.rows || []}
+            total={tableData?.total || 0}
+            page={tableData?.page || page}
+            totalPages={tableData?.totalPages || 1}
+            loading={loadingRows}
+            ignoreDates={ignoreDates}
+            activeSearch={debouncedQ}
+            onEnableHistory={onEnableHistory}
+            onChangePage={setPage}
+            onRefresh={refetchAll}
+            onSelectRow={setSelectedRow}
+          />
+
+          <TelegramOrderDetailDrawer
+            selectedRow={selectedRow}
+            onClose={() => setSelectedRow(null)}
+            onOpenGlobalDrawer={onSelectOrder}
+          />
+        </>
       )}
-
-      <TelegramTableViewer
-        columns={tableData?.columns || []}
-        rows={tableData?.rows || []}
-        total={tableData?.total || 0}
-        page={tableData?.page || page}
-        totalPages={tableData?.totalPages || 1}
-        loading={loadingRows}
-        ignoreDates={ignoreDates}
-        activeSearch={debouncedQ}
-        onEnableHistory={onEnableHistory}
-        onChangePage={setPage}
-        onRefresh={refetchAll}
-        onSelectRow={setSelectedRow}
-      />
-
-      <TelegramOrderDetailDrawer
-        selectedRow={selectedRow}
-        onClose={() => setSelectedRow(null)}
-        onOpenGlobalDrawer={onSelectOrder}
-      />
     </div>
   );
 }

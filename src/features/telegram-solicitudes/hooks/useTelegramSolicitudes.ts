@@ -6,13 +6,14 @@ import {
   fetchTelegramUnifiedRows,
 } from '../services/telegramService';
 
-// === SEGMENTO: HOOK ORQUESTADOR DE FILTRADO CRUZADO (ASESORES + HORAS + AUTOAPROBACIÓN) ===
+// === SEGMENTO: HOOK ORQUESTADOR DE BOT TELEGRAM (PESTAÑAS GRÁFICOS Y BASE DE DATOS) ===
 export function useTelegramSolicitudes(params: {
   startDate: string;
   endDate: string;
   globalSearch: string;
   ignoreDates: boolean;
   consultTrigger: number;
+  enableRows: boolean;
 }) {
   const [estadoFilter, setEstadoFilter] = useState<string>('TODOS');
   const [tipoFilter, setTipoFilter] = useState<string>('TODOS');
@@ -166,6 +167,7 @@ export function useTelegramSolicitudes(params: {
         ignoreDates: params.ignoreDates,
         signal,
       }),
+    enabled: params.enableRows,
     placeholderData: (prev) => prev,
     staleTime: 1000 * 60,
   });
@@ -206,7 +208,7 @@ export function useTelegramSolicitudes(params: {
     refetchAll: () => {
       summaryQuery.refetch();
       analyticsQuery.refetch();
-      rowsQuery.refetch();
+      if (params.enableRows) rowsQuery.refetch();
     },
   };
 }

@@ -1,17 +1,23 @@
 import {
   CheckCircle2,
+  Bot,
   Database,
+  BarChart3,
   RotateCcw,
   Calendar,
   Search,
   UserCheck,
   Clock,
-  BarChart3,
 } from 'lucide-react';
 import type { TelegramSummaryResponse } from '../types/telegram.types';
 
-// === SEGMENTO: CABECERA CONECTADA AL FILTRO GLOBAL Y CHIPS DINÁMICOS ===
+// === SEGMENTO: TIPOS Y PROPIEDADES DE CABECERA CON NAVEGACIÓN POR PESTAÑAS ===
+export type BotTelegramTab = 'graficos' | 'datos';
+
 interface TelegramUnifiedHeaderProps {
+  activeTab: BotTelegramTab;
+  onChangeTab: (tab: BotTelegramTab) => void;
+  filteredTotal?: number;
   summary?: TelegramSummaryResponse;
   loadingSummary: boolean;
   startDate: string;
@@ -26,13 +32,16 @@ interface TelegramUnifiedHeaderProps {
   onClearAsesor: () => void;
   horaFilter: number | null;
   onClearHora: () => void;
-  showControlPanel: boolean;
-  onToggleControlPanel: () => void;
+  onlyAuto: boolean;
+  onClearOnlyAuto: () => void;
   hasLocalPills: boolean;
   onClearLocalPills: () => void;
 }
 
 export function TelegramUnifiedHeader({
+  activeTab,
+  onChangeTab,
+  filteredTotal,
   summary,
   loadingSummary,
   startDate,
@@ -47,39 +56,93 @@ export function TelegramUnifiedHeader({
   onClearAsesor,
   horaFilter,
   onClearHora,
-  showControlPanel,
-  onToggleControlPanel,
+  onlyAuto,
+  onClearOnlyAuto,
   hasLocalPills,
   onClearLocalPills,
 }: TelegramUnifiedHeaderProps) {
   const fmt = (n?: number) => Number(n || 0).toLocaleString('es-PE');
+  const currentCount = filteredTotal ?? summary?.unifiedTotal ?? 0;
 
   return (
     <div className="space-y-3.5">
+      {/* === SEGMENTO: BARRA PRINCIPAL DE BOT TELEGRAM Y PESTAÑAS === */}
       <div className="bg-white border border-slate-100 rounded-2xl px-5 py-3.5 shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] flex flex-wrap items-center justify-between gap-3 text-xs">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="p-2.5 rounded-xl bg-[#FFF0E5] text-[#FF5500]">
-            <Database size={18} />
+        <div className="flex flex-wrap items-center gap-4">
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 rounded-xl bg-[#FFF0E5] text-[#FF5500]">
+              <Bot size={19} />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="text-sm font-black text-slate-900">Bot Telegram</h3>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-[10.5px]">
+                  <CheckCircle2 size={11} />
+                  Conectado
+                </span>
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                Universo en rango:{' '}
+                <strong className="text-[#FF5500] font-extrabold tabular-nums">
+                  {loadingSummary && !summary ? '...' : fmt(summary?.unifiedTotal)}
+                </strong>{' '}
+                solicitudes
+              </div>
+            </div>
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h3 className="text-sm font-black text-slate-900">Solicitudes Telegram</h3>
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-[10.5px]">
-                <CheckCircle2 size={11} />
-                Conectado
+
+          {/* SELECTOR DE PESTAÑAS: GRÁFICOS VS BASE DE DATOS */}
+          <div className="inline-flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200/80">
+            <button
+              type="button"
+              onClick={() => onChangeTab('graficos')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[11.5px] font-extrabold transition cursor-pointer ${
+                activeTab === 'graficos'
+                  ? 'bg-white text-[#FF5500] shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <BarChart3 size={13} />
+              <span>Panel y Gráficos</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onChangeTab('datos')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[11.5px] font-extrabold transition cursor-pointer ${
+                activeTab === 'datos'
+                  ? 'bg-white text-[#FF5500] shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Database size={13} />
+              <span>Base de Datos</span>
+              <span
+                className={`px-1.5 py-0.2 rounded-full text-[10px] tabular-nums ${
+                  activeTab === 'datos'
+                    ? 'bg-[#FFF0E5] text-[#FF5500]'
+                    : 'bg-slate-200/80 text-slate-700'
+                }`}
+              >
+                {fmt(currentCount)}
               </span>
-            </div>
-            <div className="text-[11px] text-slate-500 mt-0.5">
-              Universo en rango:{' '}
-              <strong className="text-[#FF5500] font-extrabold tabular-nums">
-                {loadingSummary && !summary ? '...' : fmt(summary?.unifiedTotal)}
-              </strong>{' '}
-              solicitudes
-            </div>
+            </button>
           </div>
         </div>
 
+        {/* CHIPS DE FILTROS ACTIVOS Y RANGO */}
         <div className="flex flex-wrap items-center gap-2">
+          {onlyAuto && (
+            <button
+              type="button"
+              onClick={onClearOnlyAuto}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-600 text-white font-bold text-[11px] cursor-pointer"
+            >
+              <Bot size={11} />
+              <span>Solo Autoaprobadas ✕</span>
+            </button>
+          )}
+
           {asesorFilter !== 'TODOS' && (
             <button
               type="button"
@@ -119,19 +182,6 @@ export function TelegramUnifiedHeader({
             </span>
           )}
 
-          <button
-            type="button"
-            onClick={onToggleControlPanel}
-            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-xl font-bold text-[11px] border transition cursor-pointer ${
-              showControlPanel
-                ? 'bg-slate-900 text-white border-slate-900'
-                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-            }`}
-          >
-            <BarChart3 size={12} />
-            <span>{showControlPanel ? 'Ocultar Panel Control' : 'Ver Panel Control'}</span>
-          </button>
-
           {hasLocalPills && (
             <button
               type="button"
@@ -144,7 +194,7 @@ export function TelegramUnifiedHeader({
         </div>
       </div>
 
-      {/* PÍLDORAS DE FILTRO RÁPIDO POR ESTADO Y TIPO DE SOLICITUD */}
+      {/* === SEGMENTO: PÍLDORAS DE FILTRO POR ESTADO Y TIPO === */}
       {((summary?.byEstado?.length || 0) > 0 || (summary?.byTipoSolicitud?.length || 0) > 0) && (
         <div className="bg-white border border-slate-100 rounded-2xl p-3.5 shadow-2xs flex flex-wrap items-center gap-4 text-xs">
           {(summary?.byEstado?.length || 0) > 0 && (
