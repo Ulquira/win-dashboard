@@ -25,16 +25,21 @@ import mobileFieldRoutes from './src/server/routes/mobileField';
 import telegramSolicitudesRoutes from './src/server/routes/telegramSolicitudes';
 import cohortsRoutes from './src/server/routes/cohorts';
 import atcLlamadasRoutes from './src/server/routes/atcLlamadas';
-import { runTelegramHomologacionSeed } from './src/server/scripts/seedTelegramHomologacion';
+import {
+  runTelegramHomologacionSeed,
+  type TelegramHomologacionSeedResult,
+} from './src/server/scripts/seedTelegramHomologacion';
 
+// === SEGMENTO: EJECUCIÓN AUTOMÁTICA DE SEED DE HOMOLOGACIÓN TELEGRAM AL ARRANCAR ===
 runTelegramHomologacionSeed()
-  .then((res) => {
+  .then((res: TelegramHomologacionSeedResult) => {
     console.log(
       `✅ Homologación Telegram lista (${res.totalInTable} registros en SQL Server)`
     );
   })
-  .catch((err) => {
-    console.warn('⚠️ Aviso seed homologación Telegram al inicio:', err?.message || err);
+  .catch((err: unknown) => {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn('⚠️ Aviso seed homologación Telegram al inicio:', msg);
   });
 
 const __filename = fileURLToPath(import.meta.url);
