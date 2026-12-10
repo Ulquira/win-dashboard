@@ -25,6 +25,17 @@ import mobileFieldRoutes from './src/server/routes/mobileField';
 import telegramSolicitudesRoutes from './src/server/routes/telegramSolicitudes';
 import cohortsRoutes from './src/server/routes/cohorts';
 import atcLlamadasRoutes from './src/server/routes/atcLlamadas';
+import { runTelegramHomologacionSeed } from './src/server/scripts/seedTelegramHomologacion';
+
+runTelegramHomologacionSeed()
+  .then((res) => {
+    console.log(
+      `✅ Homologación Telegram lista (${res.totalInTable} registros en SQL Server)`
+    );
+  })
+  .catch((err) => {
+    console.warn('⚠️ Aviso seed homologación Telegram al inicio:', err?.message || err);
+  });
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
