@@ -31,16 +31,18 @@ import {
 } from './src/server/scripts/seedTelegramHomologacion';
 
 // === SEGMENTO: EJECUCIÓN AUTOMÁTICA DE SEED DE HOMOLOGACIÓN TELEGRAM AL ARRANCAR ===
-runTelegramHomologacionSeed()
-  .then((res: TelegramHomologacionSeedResult) => {
+// === ARRANQUE SEGURO DE SEED DE HOMOLOGACIÓN TELEGRAM (NO BLOQUEANTE) ===
+void (async () => {
+  try {
+    const res: TelegramHomologacionSeedResult = await runTelegramHomologacionSeed();
     console.log(
       `✅ Homologación Telegram lista (${res.totalInTable} registros en SQL Server)`
     );
-  })
-  .catch((err: unknown) => {
+  } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
-    console.warn('⚠️ Aviso seed homologación Telegram al inicio:', msg);
-  });
+    console.warn('⚠️ Aviso seed homologación Telegram al inicio (no crítico):', msg);
+  }
+})();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
