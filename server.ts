@@ -5,7 +5,8 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 
 import { env } from './src/server/config/env';
-import { pool, endPool } from './src/server/config/db';
+import { getAllowedOrigins } from './src/server/config/cors';
+import { endPool } from './src/server/config/db';
 import { quitRedis } from './src/server/config/redis';
 import { errorHandler } from './src/server/middleware/errorHandler';
 import { apiLimiter } from './src/server/middleware/rateLimit';
@@ -51,7 +52,18 @@ const app = express();
 app.set('trust proxy', 1);
 
 // Middlewares globales
-app.use(cors());
+const allowedOrigins = getAllowedOrigins(env.CORS_ORIGINS, env.NODE_ENV);
+app.use(
+  cors({
+    origin(origin, callback) {
+      if (!origin || allowedOrigins.includes(origin)) {
+        callback(null, true);
+        return;
+      }
+      callback(null, false);
+    },
+  })
+);
 app.use(compression());
 app.use(express.json({ limit: '25mb' }));
 app.use('/api', mobileFieldRoutes);

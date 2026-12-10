@@ -1,9 +1,65 @@
 import { Router, Request, Response } from 'express';
 import { pool } from '../config/db';
 import { signAuthToken } from '../auth/jwt';
+import { requireAuth, type JWTPayload } from '../auth/middleware';
 import { comparePassword, isBcryptHash, sha256Hex } from '../auth/password';
 
 const router = Router();
+
+const PRIVILEGED_MOBILE_DOCUMENTS = new Set(['111', '99999999']);
+
+function getAuthenticatedDocument(
+  req: Request,
+  res: Response,
+  requestedDocument?: string
+): JWTPayload | null {
+  const decoded = requireAuth(req, res);
+  if (!decoded) return null;
+
+  if (
+    requestedDocument &&
+    decoded.documento !== requestedDocument &&
+    !PRIVILEGED_MOBILE_DOCUMENTS.has(decoded.documento)
+  ) {
+    res.status(403).json({ message: 'No tienes acceso a este técnico' });
+    return null;
+  }
+
+  return decoded;
+}
+
+async function requireOwnedOrder(
+  req: Request,
+  res: Response,
+  ordenId: unknown
+): Promise<JWTPayload | null> {
+  const decoded = requireAuth(req, res);
+  if (!decoded) return null;
+
+  const numericOrderId = Number(ordenId);
+  if (!Number.isInteger(numericOrderId) || numericOrderId <= 0) {
+    res.status(400).json({ message: 'Orden inválida' });
+    return null;
+  }
+
+  if (PRIVILEGED_MOBILE_DOCUMENTS.has(decoded.documento)) return decoded;
+
+  const [rows]: any = await pool.query(
+    `SELECT 1
+     FROM vw_winordetraba
+     WHERE OrdenId = ?
+       AND (Cuadrilla LIKE ? OR \`Usuario Asignó\` = ?)
+     LIMIT 1`,
+    [numericOrderId, `%${decoded.documento}%`, decoded.documento]
+  );
+
+  if (!rows?.[0]) {
+    res.status(403).json({ message: 'No tienes acceso a esta orden' });
+    return null;
+  }
+
+  return decoded;
+}
 
 // 1. Login compatible con Quantum 2.0 (acepta documentNumber o documento)
 router.post('/mobile/login', async (req: Request, res: Response) => {
@@ -64,6 +120,7 @@ router.get('/orders/:documentNumber', async (req: Request, res: Response, next) 
     if (doc.toLowerCase() === 'search') {
       return next();
     }
+    if (!getAuthenticatedDocument(req, res, doc)) return;
 
     const [orders]: any = await pool.query(
       `SELECT
@@ -138,6 +195,7 @@ router.put('/orders/:ordenId/status', async (req: Request, res: Response) => {
   try {
     const { ordenId } = req.params;
     const { status, georeferencia_tecnico, diagnostico } = req.body;
+    if (!(await requireOwnedOrder(req, res, ordenId))) return;
 
     await pool.query(
       `UPDATE vw_winordetraba
@@ -158,6 +216,7 @@ router.put('/orders/:ordenId/status', async (req: Request, res: Response) => {
 router.put('/orders/task/:taskId', async (req: Request, res: Response) => {
   try {
     const { ordenId, codigo_tarea, titulo, valor_ingresado, foto_url, fotos, completado, lat, lng } = req.body;
+    if (!(await requireOwnedOrder(req, res, ordenId))) return;
     const fotosJson = Array.isArray(fotos) ? JSON.stringify(fotos) : null;
 
     await pool.query(
@@ -194,11 +253,14 @@ router.put('/orders/task/:taskId', async (req: Request, res: Response) => {
 // 5. Guardar ubicación GPS del técnico
 router.post('/tracking/ping', async (req: Request, res: Response) => {
   try {
-    const { documentNumber, ordenId, lat, lng, accuracy } = req.body;
+    const decoded = requireAuth(req, res);
+    if (!decoded) return;
+    const { ordenId, lat, lng, accuracy } = req.body;
+    if (!(await requireOwnedOrder(req, res, ordenId))) return;
     await pool.query(
       `INSERT INTO tecnico_ubicaciones_log (documento_tecnico, OrdenId, latitud, longitud, precision_metros)
        VALUES (?, ?, ?, ?, ?)`,
-      [documentNumber || '111', ordenId || null, lat, lng, accuracy || null]
+      [decoded.documento, ordenId, lat, lng, accuracy || null]
     );
     return res.json({ ok: true });
   } catch {

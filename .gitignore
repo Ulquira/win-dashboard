@@ -5,4 +5,4 @@ repo-xml/
 *.log
 .env
 .env.*
-scripts/
+/scripts/

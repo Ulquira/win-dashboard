@@ -46,3 +46,13 @@ jobs:
           slot-name: 'production'
           publish-profile: ${{ secrets.AZURE_APP_SERVICE_BACKEND_PUBLISH_PROFILE }}
           package: release-backend
+          startup-command: 'npm start'
+
+      - name: Validar healthcheck del backend
+        run: |
+          curl --fail --silent --show-error \
+            --retry 5 \
+            --retry-all-errors \
+            --retry-delay 5 \
+            --max-time 15 \
+            https://win-dashboard-api.azurewebsites.net/api/health
