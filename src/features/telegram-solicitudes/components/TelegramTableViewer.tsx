@@ -7,16 +7,18 @@ import {
   Download,
   Database,
   ExternalLink,
+  Columns3,
   X,
 } from 'lucide-react';
 import type { TelegramColumnMeta } from '../types/telegram.types';
 import {
+  extractDynamicContextKeys,
   formatSqlDateTime,
   getTelegramEstadoBadgeCls,
   parseContextColumn,
 } from '../utils/contextParser';
 
-// === SEGMENTO: PROPIEDADES DEL VISOR TABULAR PRINCIPAL ===
+// === SEGMENTO: PROPIEDADES DEL VISOR TABULAR CON COLUMNAS DINÁMICAS ===
 interface TelegramTableViewerProps {
   columns: TelegramColumnMeta[];
   rows: Record<string, any>[];
@@ -44,6 +46,7 @@ export function TelegramTableViewer({
   onRefresh,
   onSelectRow,
 }: TelegramTableViewerProps) {
+  const [expandContextCols, setExpandContextCols] = useState<boolean>(false);
   const [inspectedJson, setInspectedJson] = useState<{ title: string; content: string } | null>(
     null
   );
@@ -56,33 +59,48 @@ export function TelegramTableViewer({
   const contextColName =
     visibleColumns.find((c) => c.name.toLowerCase() === 'contexto')?.name || null;
 
+  const dynamicContextKeys = useMemo(
+    () => extractDynamicContextKeys(rows, contextColName),
+    [rows, contextColName]
+  );
+
+  const parsedByRow = useMemo(
+    () => rows.map((r) => (contextColName ? parseContextColumn(r[contextColName]) : null)),
+    [rows, contextColName]
+  );
+
+  // === SEGMENTO: EXPORTACIÓN CSV CON 100% DE COLUMNAS SQL + LLAVES DINÁMICAS DE CONTEXTO ===
   const handleExportCsv = () => {
     if (visibleColumns.length === 0 || rows.length === 0) return;
-    const headers = ['ORDEN_ID_CTX', 'NOMBRE_CTX', ...visibleColumns.map((c) => c.name)];
+    const headers = [
+      ...visibleColumns.map((c) => c.name),
+      ...dynamicContextKeys.map((k) => `CTX_${k.toUpperCase()}`),
+    ];
     const lines = [headers.join(';')];
 
-    for (const r of rows) {
-      const ctx = contextColName ? parseContextColumn(r[contextColName]) : null;
-      const rowCells = [
-        ctx?.ordenId ? String(ctx.ordenId) : '',
-        ctx?.nombre ? `"${ctx.nombre.replace(/"/g, '""')}"` : '',
-        ...visibleColumns.map((col) => `"${formatSqlDateTime(r[col.name]).replace(/"/g, '""')}"`),
-      ];
-      lines.push(rowCells.join(';'));
-    }
+    rows.forEach((r, idx) => {
+      const ctxObj = parsedByRow[idx]?.rawObj || {};
+      const sqlCells = visibleColumns.map(
+        (col) => `"${formatSqlDateTime(r[col.name]).replace(/"/g, '""')}"`
+      );
+      const ctxCells = dynamicContextKeys.map(
+        (k) => `"${formatSqlDateTime(ctxObj[k]).replace(/"/g, '""')}"`
+      );
+      lines.push([...sqlCells, ...ctxCells].join(';'));
+    });
 
     const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `solicitudes_telegram_p${page}.csv`;
+    a.download = `solicitudes_telegram_completo_p${page}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
   return (
     <div className="bg-white border border-slate-100 rounded-2xl p-5 shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] space-y-4">
-      {/* === SEGMENTO: BARRA DE BÚSQUEDA Y EXPORTACIÓN === */}
+      {/* === SEGMENTO: BARRA DE CONTROL Y TOGGLE DE COLUMNAS DINÁMICAS === */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3.5 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FFF0E5] text-[#FF5500] font-semibold text-[11px]">
@@ -92,19 +110,41 @@ export function TelegramTableViewer({
           <span className="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 font-semibold text-[11px] tabular-nums">
             {total.toLocaleString('es-PE')} registros
           </span>
+          <span className="text-[11px] text-slate-400">
+            {visibleColumns.length} cols SQL + {dynamicContextKeys.length} cols Contexto
+          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 w-64 focus-within:border-[#FF5500]">
+          <div className="flex items-center bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 w-60 focus-within:border-[#FF5500]">
             <Search size={13} className="text-slate-400 mr-1.5 shrink-0" />
             <input
               type="text"
-              placeholder="Buscar N° Orden, asesor, usuario, ID..."
+              placeholder="Buscar N° Orden, asesor, usuario..."
               value={searchInput}
               onChange={(e) => onChangeSearch(e.target.value)}
               className="bg-transparent text-xs text-slate-800 focus:outline-none w-full"
             />
           </div>
+
+          {dynamicContextKeys.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setExpandContextCols((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-semibold text-[11px] border transition cursor-pointer ${
+                expandContextCols
+                  ? 'bg-[#FF5500] text-white border-[#FF5500]'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <Columns3 size={12} />
+              <span>
+                {expandContextCols
+                  ? `Ocultar Contexto (${dynamicContextKeys.length})`
+                  : `Expandir Contexto (+${dynamicContextKeys.length} cols)`}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -121,12 +161,12 @@ export function TelegramTableViewer({
             disabled={rows.length === 0}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white font-medium text-[11px] cursor-pointer"
           >
-            <Download size={12} /> CSV
+            <Download size={12} /> CSV Total
           </button>
         </div>
       </div>
 
-      {/* === SEGMENTO: TABLA INTERACTIVA CON APERTURA DE DESGLOSE === */}
+      {/* === SEGMENTO: TABLA CON COLUMNAS SQL Y COLUMNAS JSON EXPANDIBLES === */}
       <div className="overflow-x-auto max-h-[580px] border border-slate-100 rounded-xl">
         <table className="w-full text-xs">
           <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-[10.5px] font-semibold uppercase text-slate-600">
@@ -135,29 +175,36 @@ export function TelegramTableViewer({
                 <th className="py-2.5 px-3 text-left whitespace-nowrap bg-orange-50/60 text-[#FF5500]">
                   <div>Orden / Solicitante</div>
                   <div className="text-[9px] font-normal lowercase text-slate-400">
-                    clic para ver desglose
+                    clic para desglose
                   </div>
                 </th>
               )}
               {visibleColumns.map((col) => (
-                <th
-                  key={col.name}
-                  title={`Tipo SQL: ${col.dataType}`}
-                  className="py-2.5 px-3 text-left whitespace-nowrap"
-                >
+                <th key={col.name} className="py-2.5 px-3 text-left whitespace-nowrap">
                   <div>{col.name}</div>
                   <div className="text-[9px] font-normal lowercase text-slate-400">
                     {col.dataType}
                   </div>
                 </th>
               ))}
+              {expandContextCols &&
+                dynamicContextKeys.map((k) => (
+                  <th
+                    key={`ctx-${k}`}
+                    className="py-2.5 px-3 text-left whitespace-nowrap bg-indigo-50/60 text-indigo-800"
+                  >
+                    <div>{k}</div>
+                    <div className="text-[9px] font-normal lowercase text-indigo-400">
+                      json.contexto
+                    </div>
+                  </th>
+                ))}
             </tr>
           </thead>
 
           <tbody className="divide-y divide-slate-100 tabular-nums">
             {rows.map((row, idx) => {
-              const ctx = contextColName ? parseContextColumn(row[contextColName]) : null;
-
+              const ctx = parsedByRow[idx];
               return (
                 <tr
                   key={idx}
@@ -175,10 +222,7 @@ export function TelegramTableViewer({
                         <span className="text-slate-500 font-semibold">Ver detalle</span>
                       )}
                       {ctx?.nombre && (
-                        <div
-                          className="text-[10.5px] text-slate-600 max-w-[180px] truncate"
-                          title={ctx.nombre}
-                        >
+                        <div className="text-[10.5px] text-slate-600 max-w-[180px] truncate">
                           {ctx.nombre}
                         </div>
                       )}
@@ -206,7 +250,7 @@ export function TelegramTableViewer({
 
                     if (colLower === 'contexto' && ctx?.prettyJson) {
                       return (
-                        <td key={col.name} className="py-2 px-3 max-w-[260px] whitespace-nowrap">
+                        <td key={col.name} className="py-2 px-3 max-w-[240px] whitespace-nowrap">
                           <button
                             type="button"
                             onClick={(e) => {
@@ -216,8 +260,7 @@ export function TelegramTableViewer({
                                 content: ctx.prettyJson!,
                               });
                             }}
-                            className="text-left text-slate-600 hover:text-[#FF5500] truncate max-w-[240px] block cursor-pointer font-mono text-[11px]"
-                            title="Clic para ver JSON crudo"
+                            className="text-left text-slate-600 hover:text-[#FF5500] truncate max-w-[220px] block cursor-pointer font-mono text-[11px]"
                           >
                             {formatted}
                           </button>
@@ -235,17 +278,25 @@ export function TelegramTableViewer({
                       </td>
                     );
                   })}
+
+                  {expandContextCols &&
+                    dynamicContextKeys.map((k) => {
+                      const val = formatSqlDateTime(ctx?.rawObj?.[k]);
+                      return (
+                        <td
+                          key={`ctx-val-${k}`}
+                          title={val}
+                          className="py-2 px-3 text-slate-700 bg-indigo-50/15 max-w-[240px] truncate whitespace-nowrap"
+                        >
+                          {val}
+                        </td>
+                      );
+                    })}
                 </tr>
               );
             })}
           </tbody>
         </table>
-
-        {!loading && rows.length === 0 && (
-          <div className="py-10 text-center text-xs text-slate-400">
-            No se encontraron registros con los filtros aplicados.
-          </div>
-        )}
       </div>
 
       {/* === SEGMENTO: PAGINACIÓN === */}
@@ -273,7 +324,6 @@ export function TelegramTableViewer({
         </div>
       </div>
 
-      {/* === SEGMENTO: MODAL OPCIONAL DE JSON CRUDO === */}
       {inspectedJson && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4"

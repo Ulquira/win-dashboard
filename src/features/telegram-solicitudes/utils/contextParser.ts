@@ -1,4 +1,4 @@
-// === SEGMENTO: PARSER ESTRUCTURADO DE CONTEXTO JSON Y FORMATO DE TIEMPOS ===
+// === SEGMENTO: TIPOS Y DICCIONARIO OPCIONAL DE ETIQUETAS LEGIBLES ===
 export interface ParsedContextInfo {
   ordenId: number | null;
   nombre: string | null;
@@ -25,7 +25,7 @@ const CONTEXT_KEY_LABELS: Record<string, string> = {
   ubicacion: 'Ubicación',
 };
 
-function humanizeKey(rawKey: string): string {
+export function humanizeDynamicKey(rawKey: string): string {
   const lower = rawKey.toLowerCase();
   if (CONTEXT_KEY_LABELS[lower]) return CONTEXT_KEY_LABELS[lower];
   return rawKey
@@ -33,6 +33,7 @@ function humanizeKey(rawKey: string): string {
     .replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
+// === SEGMENTO: EXTRACTOR DINÁMICO DE JSON Y DESCUBRIMIENTO AUTOMÁTICO DE COLUMNAS ===
 export function parseContextColumn(raw: unknown): ParsedContextInfo {
   if (!raw || typeof raw !== 'string') {
     return { ordenId: null, nombre: null, prettyJson: null, rawObj: {}, entries: [] };
@@ -53,7 +54,7 @@ export function parseContextColumn(raw: unknown): ParsedContextInfo {
       .filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== '')
       .map(([k, v]) => ({
         key: k,
-        label: humanizeKey(k),
+        label: humanizeDynamicKey(k),
         value: typeof v === 'object' ? JSON.stringify(v) : String(v),
       }));
 
@@ -69,9 +70,40 @@ export function parseContextColumn(raw: unknown): ParsedContextInfo {
   }
 }
 
+export function extractDynamicContextKeys(
+  rows: Record<string, any>[],
+  contextColName: string | null
+): string[] {
+  if (!contextColName || rows.length === 0) return [];
+  const keySet = new Set<string>();
+  for (const r of rows) {
+    const parsed = parseContextColumn(r[contextColName]);
+    for (const k of Object.keys(parsed.rawObj)) {
+      keySet.add(k);
+    }
+  }
+  return Array.from(keySet);
+}
+
+export function extractSqlRowEntries(
+  row: Record<string, any>
+): { key: string; label: string; value: string }[] {
+  return Object.entries(row)
+    .filter(([k]) => {
+      const low = k.toLowerCase();
+      return low !== 'origen_tabla' && low !== 'contexto';
+    })
+    .map(([k, v]) => ({
+      key: k,
+      label: humanizeDynamicKey(k),
+      value: formatSqlDateTime(v),
+    }));
+}
+
+// === SEGMENTO: FORMATEADORES DE FECHAS, DURACIÓN Y ESTADOS ===
 export function formatSqlDateTime(val: unknown): string {
   if (val === null || val === undefined) return '-';
-  if (typeof val === 'boolean') return val ? 'Sí' : 'No';
+  if (typeof val === 'boolean') return val ? 'true' : 'false';
   if (val instanceof Date) return val.toISOString().replace('T', ' ').slice(0, 19);
   if (typeof val === 'object') return JSON.stringify(val);
   const str = String(val);

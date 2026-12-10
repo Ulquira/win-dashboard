@@ -13,12 +13,13 @@ import type { RealOrder } from '../../../types/dashboard';
 import { useTelegramOrderDetail } from '../hooks/useTelegramOrderDetail';
 import {
   calcResponseDuration,
+  extractSqlRowEntries,
   formatSqlDateTime,
   getTelegramEstadoBadgeCls,
   readRowField,
 } from '../utils/contextParser';
 
-// === SEGMENTO: DRAWER LATERAL DE DESGLOSE DE LA ORDEN Y GESTIÓN TELEGRAM ===
+// === SEGMENTO: DRAWER LATERAL CON 100% DE COLUMNAS SQL Y CONTEXTO DINÁMICO ===
 interface TelegramOrderDetailDrawerProps {
   selectedRow: Record<string, any> | null;
   onClose: () => void;
@@ -43,11 +44,11 @@ export function TelegramOrderDetailDrawer({
 
   const solId = readRowField(selectedRow, 'id');
   const estadoTg = formatSqlDateTime(readRowField(selectedRow, 'estado'));
-  const tipoTg = formatSqlDateTime(readRowField(selectedRow, 'tipo_solicitud'));
-  const asesorTg = formatSqlDateTime(readRowField(selectedRow, 'asesor_nombre'));
-  const fechaCreacion = readRowField(selectedRow, 'fecha_creacion');
-  const fechaRespuesta = readRowField(selectedRow, 'fecha_respuesta');
-  const duracion = calcResponseDuration(fechaCreacion, fechaRespuesta);
+  const duracion = calcResponseDuration(
+    readRowField(selectedRow, 'fecha_creacion'),
+    readRowField(selectedRow, 'fecha_respuesta')
+  );
+  const allSqlEntries = extractSqlRowEntries(selectedRow);
 
   return (
     <div
@@ -58,7 +59,7 @@ export function TelegramOrderDetailDrawer({
         className="w-full max-w-2xl bg-white h-full overflow-y-auto p-6 shadow-2xl border-l border-slate-200 space-y-5"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* === SEGMENTO: CABECERA DE LA ORDEN Y ACCIÓN 360 === */}
+        {/* === SEGMENTO: CABECERA DE LA ORDEN === */}
         <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
@@ -112,7 +113,7 @@ export function TelegramOrderDetailDrawer({
           </div>
         </div>
 
-        {/* === SEGMENTO: DESGLOSE OPERATIVO DE LA ORDEN (MYSQL / PHOENIX) === */}
+        {/* === SEGMENTO: DESGLOSE OPERATIVO EN BD_PHOENIX === */}
         <div className="bg-slate-50 border border-slate-200/80 rounded-2xl p-4 space-y-3">
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-800 uppercase">
@@ -145,7 +146,7 @@ export function TelegramOrderDetailDrawer({
                 <div className="font-bold text-slate-900 mt-0.5">
                   {order360.proveedor_ot || order360.partner || '-'}
                 </div>
-                <div className="text-[11px] text-slate-500 mt-0.5 truncate" title={order360.cuadrilla_completa || order360.cuadrilla}>
+                <div className="text-[11px] text-slate-500 mt-0.5 truncate">
                   {order360.cuadrilla_completa || order360.cuadrilla || '-'}
                 </div>
               </div>
@@ -174,40 +175,22 @@ export function TelegramOrderDetailDrawer({
                   {order360.ingreso_tracking || 'NO'}
                 </div>
               </div>
-
-              {(order360.diagnostico_tecnico ||
-                order360.observaciones_tareas ||
-                order360.motivo_finalizacion) && (
-                <div className="sm:col-span-2 bg-white rounded-xl p-3 border border-slate-200/70 space-y-1">
-                  <div className="text-[10px] uppercase font-bold text-slate-400">
-                    Diagnóstico / Observaciones de Campo
-                  </div>
-                  {order360.motivo_finalizacion && (
-                    <div className="text-[11px] font-bold text-[#FF5500]">
-                      Motivo cierre: {order360.motivo_finalizacion}
-                    </div>
-                  )}
-                  <div className="text-[11px] text-slate-700 whitespace-pre-wrap">
-                    {order360.diagnostico_tecnico || order360.observaciones_tareas}
-                  </div>
-                </div>
-              )}
             </div>
           ) : !loadingOrder ? (
             <div className="text-xs text-slate-500 bg-white rounded-xl p-3 border border-slate-200/70">
               {ordenId
                 ? `La orden #${ordenId} no registra ficha adicional en BD_Phoenix.`
-                : 'Esta solicitud de Telegram no incluye un orden_id numérico en su contexto.'}
+                : 'Solicitud sin orden_id numérico en contexto.'}
             </div>
           ) : null}
         </div>
 
-        {/* === SEGMENTO: DETALLE ESTRUCTURADO DE LA SOLICITUD TELEGRAM Y CONTEXTO === */}
-        <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
+        {/* === SEGMENTO: TODAS LAS COLUMNAS SQL DE LA TABLA + TODAS LAS LLAVES DE CONTEXTO === */}
+        <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-4">
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-800 uppercase">
               <MessageSquare size={13} className="text-[#FF5500]" />
-              Detalle de Gestión Telegram #{solId ?? '-'}
+              Columnas de la Tabla SQL ({allSqlEntries.length})
             </span>
             {duracion && (
               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[11px] font-bold">
@@ -216,33 +199,19 @@ export function TelegramOrderDetailDrawer({
             )}
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-            <div className="bg-slate-50 rounded-xl p-2.5">
-              <div className="text-[10px] text-slate-400 font-bold uppercase">Tipo Solicitud</div>
-              <div className="font-bold text-slate-900 mt-0.5">{tipoTg}</div>
-            </div>
-            <div className="bg-slate-50 rounded-xl p-2.5">
-              <div className="text-[10px] text-slate-400 font-bold uppercase">Asesor</div>
-              <div className="font-bold text-slate-900 mt-0.5 truncate" title={asesorTg}>
-                {asesorTg}
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+            {allSqlEntries.map((col) => (
+              <div key={col.key} className="bg-slate-50 rounded-xl p-2.5 border border-slate-100">
+                <div className="text-[10px] text-slate-400 font-bold uppercase truncate">
+                  {col.key}
+                </div>
+                <div className="font-bold text-slate-900 mt-0.5 break-words">{col.value}</div>
               </div>
-            </div>
-            <div className="bg-slate-50 rounded-xl p-2.5">
-              <div className="text-[10px] text-slate-400 font-bold uppercase">Creación</div>
-              <div className="font-semibold text-slate-800 mt-0.5 tabular-nums text-[11px]">
-                {formatSqlDateTime(fechaCreacion)}
-              </div>
-            </div>
-            <div className="bg-slate-50 rounded-xl p-2.5">
-              <div className="text-[10px] text-slate-400 font-bold uppercase">Respuesta</div>
-              <div className="font-semibold text-slate-800 mt-0.5 tabular-nums text-[11px]">
-                {formatSqlDateTime(fechaRespuesta)}
-              </div>
-            </div>
+            ))}
           </div>
 
           {parsedContext.entries.length > 0 && (
-            <div className="pt-1">
+            <div className="pt-2 border-t border-slate-100">
               <div className="text-[10.5px] font-bold uppercase text-slate-400 mb-2">
                 Campos enviados en Contexto ({parsedContext.entries.length})
               </div>
@@ -253,7 +222,7 @@ export function TelegramOrderDetailDrawer({
                     className="px-3 py-2 rounded-xl border border-slate-100 bg-slate-50/70 flex flex-col"
                   >
                     <span className="text-[10px] font-bold uppercase text-slate-400">
-                      {item.label}
+                      {item.label} ({item.key})
                     </span>
                     <span className="text-xs font-semibold text-slate-800 break-words">
                       {item.value}
@@ -265,7 +234,7 @@ export function TelegramOrderDetailDrawer({
           )}
         </div>
 
-        {/* === SEGMENTO: LÍNEA DE TIEMPO DE TODAS LAS SOLICITUDES TELEGRAM DE LA ORDEN === */}
+        {/* === SEGMENTO: HISTORIAL TELEGRAM DE LA ORDEN === */}
         {ordenId && (
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
@@ -282,15 +251,13 @@ export function TelegramOrderDetailDrawer({
                 const hEstado = formatSqlDateTime(readRowField(hRow, 'estado'));
                 const hAsesor = formatSqlDateTime(readRowField(hRow, 'asesor_nombre'));
                 const hIni = readRowField(hRow, 'fecha_creacion');
-                const hFin = readRowField(hRow, 'fecha_respuesta');
-                const hDur = calcResponseDuration(hIni, hFin);
-                const isCurrent = String(hId) === String(solId);
+                const hDur = calcResponseDuration(hIni, readRowField(hRow, 'fecha_respuesta'));
 
                 return (
                   <div
                     key={`${hId}-${idx}`}
                     className={`rounded-xl p-3 border text-xs flex items-center justify-between gap-3 ${
-                      isCurrent
+                      String(hId) === String(solId)
                         ? 'bg-[#FFF0E5]/50 border-[#FF5500]'
                         : 'bg-white border-slate-200/80'
                     }`}
