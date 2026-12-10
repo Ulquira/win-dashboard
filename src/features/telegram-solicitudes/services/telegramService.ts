@@ -1,13 +1,14 @@
 import { apiFetch } from '../../../config/api';
 import type { RealOrder } from '../../../types/dashboard';
 import type {
+  TelegramAnalyticsResponse,
   TelegramByOrderResponse,
   TelegramOriginFilter,
   TelegramSummaryResponse,
   TelegramUnifiedDataResponse,
 } from '../types/telegram.types';
 
-// === SEGMENTO: CLIENTE HTTP CON FILTROS UNIFICADOS DE LA BARRA SUPERIOR ===
+// === SEGMENTO: CLIENTE HTTP PARA RESUMEN, ANALÍTICA Y LISTADO UNIFICADO ===
 export function fetchTelegramSummary(params: {
   startDate: string;
   endDate: string;
@@ -28,6 +29,36 @@ export function fetchTelegramSummary(params: {
   });
 }
 
+export function fetchTelegramAnalytics(params: {
+  startDate: string;
+  endDate: string;
+  ignoreDates: boolean;
+  q: string;
+  estado: string;
+  tipoSolicitud: string;
+  asesor: string;
+  hora: number | null;
+  tzOffset: number;
+  refresh?: boolean;
+  signal?: AbortSignal;
+}): Promise<TelegramAnalyticsResponse> {
+  const sp = new URLSearchParams({
+    startDate: params.startDate,
+    endDate: params.endDate,
+    ignoreDates: params.ignoreDates ? 'true' : 'false',
+    q: params.q,
+    estado: params.estado,
+    tipoSolicitud: params.tipoSolicitud,
+    asesor: params.asesor,
+    hora: params.hora !== null ? String(params.hora) : 'TODAS',
+    tzOffset: String(params.tzOffset),
+    refresh: params.refresh ? 'true' : 'false',
+  });
+  return apiFetch(`/api/telegram-solicitudes/analytics?${sp.toString()}`, {
+    signal: params.signal,
+  });
+}
+
 export function fetchTelegramUnifiedRows(params: {
   origen: TelegramOriginFilter;
   page: number;
@@ -35,6 +66,9 @@ export function fetchTelegramUnifiedRows(params: {
   q: string;
   estado: string;
   tipoSolicitud: string;
+  asesor: string;
+  hora: number | null;
+  tzOffset: number;
   startDate: string;
   endDate: string;
   ignoreDates: boolean;
@@ -47,6 +81,9 @@ export function fetchTelegramUnifiedRows(params: {
     q: params.q,
     estado: params.estado,
     tipoSolicitud: params.tipoSolicitud,
+    asesor: params.asesor,
+    hora: params.hora !== null ? String(params.hora) : 'TODAS',
+    tzOffset: String(params.tzOffset),
     startDate: params.startDate,
     endDate: params.endDate,
     ignoreDates: params.ignoreDates ? 'true' : 'false',

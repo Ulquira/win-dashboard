@@ -1,4 +1,4 @@
-// === SEGMENTO: TIPOS Y DICCIONARIO OPCIONAL DE ETIQUETAS LEGIBLES ===
+// === SEGMENTO: TIPOS Y DICCIONARIO DE ETIQUETAS LEGIBLES ===
 export interface ParsedContextInfo {
   ordenId: number | null;
   nombre: string | null;
@@ -33,7 +33,7 @@ export function humanizeDynamicKey(rawKey: string): string {
     .replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
-// === SEGMENTO: EXTRACTOR DINÁMICO DE JSON Y DESCUBRIMIENTO AUTOMÁTICO DE COLUMNAS ===
+// === SEGMENTO: EXTRACTOR DINÁMICO DE JSON ===
 export function parseContextColumn(raw: unknown): ParsedContextInfo {
   if (!raw || typeof raw !== 'string') {
     return { ordenId: null, nombre: null, prettyJson: null, rawObj: {}, entries: [] };
@@ -100,7 +100,7 @@ export function extractSqlRowEntries(
     }));
 }
 
-// === SEGMENTO: FORMATEADORES DE FECHAS, DURACIÓN Y ESTADOS ===
+// === SEGMENTO: FORMATEADORES DE FECHAS, TIEMPOS PROMEDIO Y SEMÁFORO SLA ===
 export function formatSqlDateTime(val: unknown): string {
   if (val === null || val === undefined) return '-';
   if (typeof val === 'boolean') return val ? 'true' : 'false';
@@ -113,16 +113,33 @@ export function formatSqlDateTime(val: unknown): string {
   return str || '-';
 }
 
+export function formatDurationSeconds(sec: number | null | undefined): string {
+  if (sec === null || sec === undefined || Number.isNaN(sec)) return '-';
+  const s = Math.max(0, Math.round(sec));
+  if (s < 60) return `${s}s`;
+  const mins = Math.floor(s / 60);
+  const rem = s % 60;
+  if (mins >= 60) {
+    const hrs = Math.floor(mins / 60);
+    const remM = mins % 60;
+    return `${hrs}h ${remM}m`;
+  }
+  return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+}
+
+export function getSlaDurationBadgeCls(sec: number | null | undefined): string {
+  if (sec === null || sec === undefined) return 'bg-slate-100 text-slate-500 border-slate-200';
+  if (sec <= 180) return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+  if (sec <= 600) return 'bg-amber-50 text-amber-700 border-amber-200';
+  return 'bg-rose-50 text-rose-700 border-rose-200';
+}
+
 export function calcResponseDuration(startRaw: unknown, endRaw: unknown): string | null {
   if (!startRaw || !endRaw) return null;
   const t1 = Date.parse(String(startRaw));
   const t2 = Date.parse(String(endRaw));
   if (Number.isNaN(t1) || Number.isNaN(t2) || t2 < t1) return null;
-  const totalSec = Math.round((t2 - t1) / 1000);
-  if (totalSec < 60) return `${totalSec} seg`;
-  const mins = Math.floor(totalSec / 60);
-  const secs = totalSec % 60;
-  return secs > 0 ? `${mins}m ${secs}s` : `${mins} min`;
+  return formatDurationSeconds(Math.round((t2 - t1) / 1000));
 }
 
 export function getTelegramEstadoBadgeCls(raw: unknown): string {

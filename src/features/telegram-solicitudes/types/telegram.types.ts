@@ -1,4 +1,4 @@
-// === SEGMENTO: TIPOS DEL MÓDULO UNIFICADO Y DESGLOSE DE ORDEN TELEGRAM ===
+// === SEGMENTO: TIPOS DEL MÓDULO UNIFICADO Y PANEL DE CONTROL (ASESORES + HORAS PICO) ===
 export type TelegramTableName = 'solicitudes3' | 'solicitudes2' | 'solicitudes';
 export type TelegramOriginFilter = 'ALL' | TelegramTableName;
 
@@ -45,4 +45,61 @@ export interface TelegramByOrderResponse {
   ok: boolean;
   ordenId: number;
   rows: Record<string, any>[];
+}
+
+export interface TelegramAsesorMetric {
+  asesorRaw: string;
+  asesorNombre: string;
+  asesorHandle: string | null;
+  totalCasos: number;
+  sharePct: number;
+  aprobados: number;
+  pendientes: number;
+  conRespuesta: number;
+  avgRespuestaSeg: number | null;
+  minRespuestaSeg: number | null;
+  maxRespuestaSeg: number | null;
+  dentro5Min: number;
+  mayor15Min: number;
+  sla5MinPct: number;
+}
+
+export interface TelegramHoraMetric {
+  hora: number;
+  label: string;
+  total: number;
+  pct: number;
+  atendidasAsesor: number;
+  autoaprobadas: number;
+  pendientes: number;
+  sinAsesor: number;
+  asesoresActivos: number;
+  cargaPorAsesor: number;
+  avgRespuestaSeg: number | null;
+  peakRank: number | null;
+}
+
+export interface TelegramAnalyticsKpis {
+  totalSolicitudes: number;
+  atendidasAsesor: number;
+  autoaprobadas: number;
+  sinAsesor: number;
+  asesoresActivos: number;
+  avgRespuestaSeg: number | null;
+  sla5MinPct: number;
+  alertas15Min: number;
+  peakHour: {
+    hora: number;
+    label: string;
+    total: number;
+    pct: number;
+  } | null;
+}
+
+export interface TelegramAnalyticsResponse {
+  ok: boolean;
+  tzOffset: number;
+  kpis: TelegramAnalyticsKpis;
+  byAsesor: TelegramAsesorMetric[];
+  byHora: TelegramHoraMetric[];
 }

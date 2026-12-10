@@ -1,8 +1,12 @@
 import { useState, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { fetchTelegramSummary, fetchTelegramUnifiedRows } from '../services/telegramService';
+import {
+  fetchTelegramAnalytics,
+  fetchTelegramSummary,
+  fetchTelegramUnifiedRows,
+} from '../services/telegramService';
 
-// === SEGMENTO: HOOK DE ESTADO CONECTADO A LOS FILTROS GLOBALES SUPERIORES ===
+// === SEGMENTO: HOOK ORQUESTADOR DE FILTRADO CRUZADO (ASESORES + HORAS PICO + TABLA) ===
 export function useTelegramSolicitudes(params: {
   startDate: string;
   endDate: string;
@@ -12,6 +16,9 @@ export function useTelegramSolicitudes(params: {
 }) {
   const [estadoFilter, setEstadoFilter] = useState<string>('TODOS');
   const [tipoFilter, setTipoFilter] = useState<string>('TODOS');
+  const [asesorFilter, setAsesorFilter] = useState<string>('TODOS');
+  const [horaFilter, setHoraFilter] = useState<number | null>(null);
+  const [tzOffset, setTzOffset] = useState<number>(-5);
   const [debouncedQ, setDebouncedQ] = useState<string>(params.globalSearch.trim());
   const [page, setPage] = useState<number>(1);
   const pageSize = 50;
@@ -38,9 +45,27 @@ export function useTelegramSolicitudes(params: {
     setPage(1);
   };
 
+  const updateAsesor = (next: string) => {
+    setAsesorFilter((prev) => (prev === next ? 'TODOS' : next));
+    setPage(1);
+  };
+
+  const updateHora = (next: number | null) => {
+    setHoraFilter((prev) => (prev === next ? null : next));
+    setPage(1);
+  };
+
+  const updateTzOffset = (offset: number) => {
+    setTzOffset(offset);
+    setHoraFilter(null);
+    setPage(1);
+  };
+
   const clearLocalPills = () => {
     setEstadoFilter('TODOS');
     setTipoFilter('TODOS');
+    setAsesorFilter('TODOS');
+    setHoraFilter(null);
     setPage(1);
   };
 
@@ -66,11 +91,46 @@ export function useTelegramSolicitudes(params: {
     staleTime: 1000 * 60,
   });
 
+  const analyticsQuery = useQuery({
+    queryKey: [
+      'telegramAnalytics',
+      params.startDate,
+      params.endDate,
+      params.ignoreDates,
+      debouncedQ,
+      estadoFilter,
+      tipoFilter,
+      asesorFilter,
+      horaFilter,
+      tzOffset,
+      params.consultTrigger,
+    ],
+    queryFn: ({ signal }) =>
+      fetchTelegramAnalytics({
+        startDate: params.startDate,
+        endDate: params.endDate,
+        ignoreDates: params.ignoreDates,
+        q: debouncedQ,
+        estado: estadoFilter,
+        tipoSolicitud: tipoFilter,
+        asesor: asesorFilter,
+        hora: horaFilter,
+        tzOffset,
+        refresh: params.consultTrigger > 0,
+        signal,
+      }),
+    placeholderData: (prev) => prev,
+    staleTime: 1000 * 60,
+  });
+
   const rowsQuery = useQuery({
     queryKey: [
       'telegramUnifiedRows',
       estadoFilter,
       tipoFilter,
+      asesorFilter,
+      horaFilter,
+      tzOffset,
       params.startDate,
       params.endDate,
       params.ignoreDates,
@@ -87,6 +147,9 @@ export function useTelegramSolicitudes(params: {
         q: debouncedQ,
         estado: estadoFilter,
         tipoSolicitud: tipoFilter,
+        asesor: asesorFilter,
+        hora: horaFilter,
+        tzOffset,
         startDate: params.startDate,
         endDate: params.endDate,
         ignoreDates: params.ignoreDates,
@@ -96,13 +159,23 @@ export function useTelegramSolicitudes(params: {
     staleTime: 1000 * 60,
   });
 
-  const hasLocalPills = estadoFilter !== 'TODOS' || tipoFilter !== 'TODOS';
+  const hasLocalPills =
+    estadoFilter !== 'TODOS' ||
+    tipoFilter !== 'TODOS' ||
+    asesorFilter !== 'TODOS' ||
+    horaFilter !== null;
 
   return {
     estadoFilter,
     updateEstado,
     tipoFilter,
     updateTipo,
+    asesorFilter,
+    updateAsesor,
+    horaFilter,
+    updateHora,
+    tzOffset,
+    updateTzOffset,
     debouncedQ,
     page,
     setPage,
@@ -111,11 +184,14 @@ export function useTelegramSolicitudes(params: {
     summaryData: summaryQuery.data,
     loadingSummary: summaryQuery.isFetching,
     summaryError: summaryQuery.error ? (summaryQuery.error as Error).message : null,
+    analyticsData: analyticsQuery.data,
+    loadingAnalytics: analyticsQuery.isFetching,
     tableData: rowsQuery.data,
     loadingRows: rowsQuery.isFetching,
     rowsError: rowsQuery.error ? (rowsQuery.error as Error).message : null,
     refetchAll: () => {
       summaryQuery.refetch();
+      analyticsQuery.refetch();
       rowsQuery.refetch();
     },
   };

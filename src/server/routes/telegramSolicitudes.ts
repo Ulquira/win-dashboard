@@ -7,10 +7,19 @@ import {
   queryTelegramUnifiedRows,
   type TelegramOriginFilter,
 } from '../services/telegramUnified.service';
+import { getTelegramAnalytics } from '../services/telegramAnalytics.service';
 
 const router = Router();
 
-// === SEGMENTO: ENDPOINT DE RESUMEN SINCRONIZADO CON FILTROS GLOBALES ===
+function parseOptionalHour(raw: unknown): number | null {
+  if (raw === undefined || raw === null || String(raw).trim() === '' || raw === 'TODAS') {
+    return null;
+  }
+  const num = Number(raw);
+  return Number.isInteger(num) && num >= 0 && num <= 23 ? num : null;
+}
+
+// === SEGMENTO: ENDPOINT DE RESUMEN DE PÍLDORAS ===
 router.get('/telegram-solicitudes/summary', async (req: Request, res: Response) => {
   const user = requireAuth(req, res);
   if (!user) return;
@@ -38,6 +47,45 @@ router.get('/telegram-solicitudes/summary', async (req: Request, res: Response) 
   }
 });
 
+// === SEGMENTO: ENDPOINT PANEL DE CONTROL (ASESORES + HORAS PICO) ===
+router.get('/telegram-solicitudes/analytics', async (req: Request, res: Response) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+
+  try {
+    const rawStart = String(req.query.startDate || '').trim();
+    const rawEnd = String(req.query.endDate || '').trim();
+    const startDate = /^\d{4}-\d{2}-\d{2}$/.test(rawStart) ? rawStart : '';
+    const endDate = /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) ? rawEnd : '';
+    const ignoreDates = req.query.ignoreDates === 'true' || (!startDate && !endDate);
+    const q = String(req.query.q || '').trim();
+    const estado = String(req.query.estado || 'TODOS').trim();
+    const tipoSolicitud = String(req.query.tipoSolicitud || 'TODOS').trim();
+    const asesor = String(req.query.asesor || 'TODOS').trim();
+    const hora = parseOptionalHour(req.query.hora);
+    const tzOffset = req.query.tzOffset !== undefined ? Number(req.query.tzOffset) : -5;
+    const forceRefresh = req.query.refresh === 'true';
+
+    const payload = await getTelegramAnalytics({
+      startDate,
+      endDate,
+      ignoreDates,
+      q,
+      estado,
+      tipoSolicitud,
+      asesor,
+      hora,
+      tzOffset: Number.isInteger(tzOffset) ? tzOffset : -5,
+      forceRefresh,
+    });
+
+    return res.json(payload);
+  } catch (err: any) {
+    console.error('❌ Error en /api/telegram-solicitudes/analytics:', err.message);
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
 // === SEGMENTO: ENDPOINT HISTORIAL DE SOLICITUDES POR ORDEN_ID ===
 router.get('/telegram-solicitudes/by-order/:ordenId', async (req: Request, res: Response) => {
   const user = requireAuth(req, res);
@@ -57,7 +105,7 @@ router.get('/telegram-solicitudes/by-order/:ordenId', async (req: Request, res: 
   }
 });
 
-// === SEGMENTO: ENDPOINT DE TABLA PRINCIPAL UNIFICADA CON FILTROS GLOBALES ===
+// === SEGMENTO: ENDPOINT DE TABLA PRINCIPAL CON FILTRADO CRUZADO ===
 router.get('/telegram-solicitudes/unified', async (req: Request, res: Response) => {
   const user = requireAuth(req, res);
   if (!user) return;
@@ -76,6 +124,9 @@ router.get('/telegram-solicitudes/unified', async (req: Request, res: Response) 
     const q = String(req.query.q || '').trim();
     const estado = String(req.query.estado || 'TODOS').trim();
     const tipoSolicitud = String(req.query.tipoSolicitud || 'TODOS').trim();
+    const asesor = String(req.query.asesor || 'TODOS').trim();
+    const hora = parseOptionalHour(req.query.hora);
+    const tzOffset = req.query.tzOffset !== undefined ? Number(req.query.tzOffset) : -5;
 
     const rawStart = String(req.query.startDate || '').trim();
     const rawEnd = String(req.query.endDate || '').trim();
@@ -90,6 +141,9 @@ router.get('/telegram-solicitudes/unified', async (req: Request, res: Response) 
       q,
       estado,
       tipoSolicitud,
+      asesor,
+      hora,
+      tzOffset: Number.isInteger(tzOffset) ? tzOffset : -5,
       startDate,
       endDate,
       ignoreDates,

@@ -14,25 +14,37 @@ export interface UnifiedColumnMeta {
   isMaxLob: boolean;
 }
 
-interface ActualColumnInfo {
+export interface ActualColumnInfo {
   actualName: string;
   dataType: string;
   maxLen: number | null;
 }
 
-interface TableSchemaMap {
+export interface TableSchemaMap {
   table: TelegramTableName;
   actualColByLower: Map<string, ActualColumnInfo>;
   dateColActual: string | null;
   idColActual: string | null;
 }
 
-interface CachedSchemaBundle {
+export interface CachedSchemaBundle {
   expiresAt: number;
   unifiedColumns: UnifiedColumnMeta[];
   schemasByTable: Map<TelegramTableName, TableSchemaMap>;
   primaryDateCol: string | null;
   primaryIdCol: string;
+}
+
+export interface FilterOptions {
+  q: string;
+  estado: string;
+  tipoSolicitud: string;
+  asesor?: string;
+  hora?: number | null;
+  tzOffset?: number;
+  startDate: string;
+  endDate: string;
+  ignoreDates: boolean;
 }
 
 let schemaCache: CachedSchemaBundle | null = null;
@@ -41,8 +53,12 @@ export function isAllowedTelegramTable(raw: string): raw is TelegramTableName {
   return (TELEGRAM_TABLES as readonly string[]).includes(raw);
 }
 
-function escBracket(identifier: string): string {
+export function escBracket(identifier: string): string {
   return `[${identifier.replace(/\]/g, ']]')}]`;
+}
+
+export function cleanSearchToken(rawQ: string): string {
+  return String(rawQ || '').trim().replace(/^#/, '').trim();
 }
 
 function mapToUnifiedSqlCast(
@@ -67,7 +83,7 @@ function mapToUnifiedSqlCast(
   return { sqlCastType: `NVARCHAR(${safeLen})`, displayType: dt || 'nvarchar', isMaxLob: false };
 }
 
-// === SEGMENTO: DESCUBRIMIENTO DINÁMICO DE ESQUEMA SIN FORZAR NVARCHAR(MAX) EN COLUMNAS CORTAS ===
+// === SEGMENTO: DESCUBRIMIENTO DINÁMICO DE ESQUEMA ===
 export async function getUnifiedTelegramSchema(forceRefresh = false): Promise<CachedSchemaBundle> {
   if (!forceRefresh && schemaCache && Date.now() < schemaCache.expiresAt) {
     return schemaCache;
@@ -177,21 +193,8 @@ export async function getUnifiedTelegramSchema(forceRefresh = false): Promise<Ca
   return schemaCache;
 }
 
-// === SEGMENTO: FILTRO WHERE ULTRARRÁPIDO SIN CAST A NVARCHAR(MAX) ===
-interface FilterOptions {
-  q: string;
-  estado: string;
-  tipoSolicitud: string;
-  startDate: string;
-  endDate: string;
-  ignoreDates: boolean;
-}
-
-function cleanSearchToken(rawQ: string): string {
-  return String(rawQ || '').trim().replace(/^#/, '').trim();
-}
-
-function bindFilterInputs(req: sql.Request, filters: FilterOptions): void {
+// === SEGMENTO: CONSTRUCTOR DE FILTROS SQL (FECHAS, BÚSQUEDA, ASESOR Y HORA) ===
+export function bindFilterInputs(req: sql.Request, filters: FilterOptions): void {
   const qClean = cleanSearchToken(filters.q);
   if (qClean) {
     req.input('qExact', sql.NVarChar(200), qClean);
@@ -205,13 +208,21 @@ function bindFilterInputs(req: sql.Request, filters: FilterOptions): void {
   if (filters.tipoSolicitud && filters.tipoSolicitud !== 'TODOS') {
     req.input('tipoSolicitud', sql.NVarChar(100), filters.tipoSolicitud.trim());
   }
+  if (filters.asesor && filters.asesor !== 'TODOS' && filters.asesor !== 'SIN_ASESOR') {
+    req.input('asesor', sql.NVarChar(180), filters.asesor.trim());
+  }
+  if (filters.hora !== undefined && filters.hora !== null && Number.isInteger(filters.hora)) {
+    req.input('hora', sql.Int, filters.hora);
+  }
+  req.input('tzOffset', sql.Int, Number.isInteger(filters.tzOffset) ? Number(filters.tzOffset) : -5);
+
   if (!filters.ignoreDates && filters.startDate && filters.endDate) {
     req.input('startYmd', sql.VarChar(10), filters.startDate);
     req.input('endYmd', sql.VarChar(10), filters.endDate);
   }
 }
 
-function buildTableWhereSql(tblSchema: TableSchemaMap, filters: FilterOptions): string {
+export function buildTableWhereSql(tblSchema: TableSchemaMap, filters: FilterOptions): string {
   const whereParts: string[] = [];
 
   if (!filters.ignoreDates && filters.startDate && filters.endDate) {
@@ -241,6 +252,29 @@ function buildTableWhereSql(tblSchema: TableSchemaMap, filters: FilterOptions): 
       } else {
         whereParts.push(`LTRIM(RTRIM(${tBr})) = @tipoSolicitud`);
       }
+    } else {
+      whereParts.push('1 = 0');
+    }
+  }
+
+  if (filters.asesor && filters.asesor !== 'TODOS') {
+    const asesorCol = tblSchema.actualColByLower.get('asesor_nombre');
+    if (filters.asesor === 'SIN_ASESOR') {
+      if (asesorCol) {
+        const aBr = escBracket(asesorCol.actualName);
+        whereParts.push(`(${aBr} IS NULL OR LTRIM(RTRIM(${aBr})) IN ('', '-'))`);
+      }
+    } else if (asesorCol) {
+      whereParts.push(`LTRIM(RTRIM(${escBracket(asesorCol.actualName)})) = @asesor`);
+    } else {
+      whereParts.push('1 = 0');
+    }
+  }
+
+  if (filters.hora !== undefined && filters.hora !== null && Number.isInteger(filters.hora)) {
+    if (tblSchema.dateColActual) {
+      const dBr = escBracket(tblSchema.dateColActual);
+      whereParts.push(`DATEPART(HOUR, DATEADD(HOUR, @tzOffset, ${dBr})) = @hora`);
     } else {
       whereParts.push('1 = 0');
     }
@@ -287,7 +321,6 @@ function buildDataBranchSql(
 ): string {
   const tblSchema = schema.schemasByTable.get(table)!;
   const whereSql = buildTableWhereSql(tblSchema, filters);
-
   const selectCols: string[] = [`CAST('${table}' AS NVARCHAR(30)) AS [ORIGEN_TABLA]`];
 
   for (const uCol of schema.unifiedColumns) {
@@ -320,7 +353,7 @@ function buildDataBranchSql(
   return `SELECT ${selectCols.join(', ')} FROM dbo.${escBracket(table)} ${whereSql}`;
 }
 
-// === SEGMENTO: RESUMEN DINÁMICO SINCRONIZADO CON LOS FILTROS GLOBALES ===
+// === SEGMENTO: RESUMEN DINÁMICO DE ESTADOS Y TIPOS ===
 export async function getTelegramUnifiedSummary(params: {
   startDate?: string;
   endDate?: string;
@@ -334,7 +367,7 @@ export async function getTelegramUnifiedSummary(params: {
   const qClean = cleanSearchToken(params.q || '');
   const hasScopeFilter = (!ignoreDates && Boolean(startDate && endDate)) || Boolean(qClean);
 
-  const cacheKey = `tg_sum_v3_${ignoreDates ? 'ALL' : `${startDate}_${endDate}`}_${qClean}`;
+  const cacheKey = `tg_sum_v4_${ignoreDates ? 'ALL' : `${startDate}_${endDate}`}_${qClean}`;
   if (!params.forceRefresh) {
     const cached = queryCache.get<any>(cacheKey);
     if (cached) return cached;
@@ -401,16 +434,6 @@ export async function getTelegramUnifiedSummary(params: {
     }
   }
 
-  const byEstado = Array.from(estadoMap.entries())
-    .map(([label, total]) => ({ label, total }))
-    .sort((a, b) => b.total - a.total)
-    .slice(0, 10);
-
-  const byTipoSolicitud = Array.from(tipoMap.entries())
-    .map(([label, total]) => ({ label, total }))
-    .sort((a, b) => b.total - a.total)
-    .slice(0, 10);
-
   const payload = {
     ok: true,
     server: process.env.TELEGRAM_SQL_SERVER || 'telegram-server-insta.database.windows.net',
@@ -426,15 +449,21 @@ export async function getTelegramUnifiedSummary(params: {
       total: 0,
       columnsCount: schema.schemasByTable.get(tbl)?.actualColByLower.size || 0,
     })),
-    byEstado,
-    byTipoSolicitud,
+    byEstado: Array.from(estadoMap.entries())
+      .map(([label, total]) => ({ label, total }))
+      .sort((a, b) => b.total - a.total)
+      .slice(0, 10),
+    byTipoSolicitud: Array.from(tipoMap.entries())
+      .map(([label, total]) => ({ label, total }))
+      .sort((a, b) => b.total - a.total)
+      .slice(0, 10),
   };
 
   queryCache.set(cacheKey, payload, hasScopeFilter ? 60 : 180);
   return payload;
 }
 
-// === SEGMENTO: CONSULTA PAGINADA UNIFICADA CON CORTOCIRCUITO DE CONTEO ===
+// === SEGMENTO: CONSULTA PAGINADA UNIFICADA ===
 export async function queryTelegramUnifiedRows(params: {
   origen: TelegramOriginFilter;
   page: number;
@@ -442,6 +471,9 @@ export async function queryTelegramUnifiedRows(params: {
   q: string;
   estado: string;
   tipoSolicitud: string;
+  asesor?: string;
+  hora?: number | null;
+  tzOffset?: number;
   startDate: string;
   endDate: string;
   ignoreDates: boolean;
@@ -464,12 +496,14 @@ export async function queryTelegramUnifiedRows(params: {
     q: params.q,
     estado: params.estado,
     tipoSolicitud: params.tipoSolicitud,
+    asesor: params.asesor || 'TODOS',
+    hora: params.hora ?? null,
+    tzOffset: params.tzOffset ?? -5,
     startDate: params.startDate,
     endDate: params.endDate,
     ignoreDates: params.ignoreDates,
   };
 
-  // Pedimos 1 fila adicional para detectar si existen más páginas sin lanzar COUNT(*) innecesario
   const fetchLimit = pageSize + 1;
   const branchTopLimit = offset + fetchLimit <= 5000 ? offset + fetchLimit : null;
 
@@ -504,7 +538,7 @@ export async function queryTelegramUnifiedRows(params: {
   if (!hasMorePages && (page === 1 || pageRows.length > 0)) {
     total = offset + pageRows.length;
   } else {
-    const cntKey = `tg_cnt_v3_${params.origen}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${cleanSearchToken(params.q)}_${params.estado}_${params.tipoSolicitud}`;
+    const cntKey = `tg_cnt_v4_${params.origen}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${cleanSearchToken(params.q)}_${params.estado}_${params.tipoSolicitud}_${filterOpts.asesor}_${filterOpts.hora}_${filterOpts.tzOffset}`;
     const cachedTotal = queryCache.get<number>(cntKey);
 
     if (typeof cachedTotal === 'number') {
