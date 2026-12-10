@@ -26,6 +26,12 @@ export interface HomologacionResolution {
   matchedBy: 'exact' | 'handle_base' | 'unmapped';
 }
 
+export interface RawResponderStatItem {
+  nombreRespondedor: string;
+  nombreClave: string;
+  totalCasos: number;
+}
+
 interface RulesCacheEntry {
   expiresAt: number;
   rows: HomologacionRuleRecord[];
@@ -33,14 +39,18 @@ interface RulesCacheEntry {
 
 interface RawDbCountsCacheEntry {
   expiresAt: number;
+  windowDays: number;
   countsByKey: Record<string, number>;
-  rawNames: string[];
+  rawItems: RawResponderStatItem[];
 }
 
-let tableInitialized = false;
+const STATS_WINDOW_DAYS = 90;
+
+let tableInitPromise: Promise<void> | null = null;
 let homologacionVersion = 1;
 let rulesCache: RulesCacheEntry | null = null;
 let rawDbCountsCache: RawDbCountsCacheEntry | null = null;
+let inFlightCountsPromise: Promise<RawDbCountsCacheEntry> | null = null;
 
 export function getHomologacionCacheVersion(): number {
   return homologacionVersion;
@@ -59,110 +69,9 @@ function invalidateHomologacionMemory(): void {
   rulesCache = null;
 }
 
-// === SEGMENTO: INICIALIZACIÓN AUTOMÁTICA Y CARGA SEMILLA DE TB_NOMBRES ===
-async function ensureHomologacionTableAndSeed(): Promise<void> {
-  if (tableInitialized) return;
-  const pool = await getTelegramSqlPool();
-
-  await pool.request().query(`
-    IF OBJECT_ID('dbo.telegram_homologacion_asesores', 'U') IS NULL
-    BEGIN
-      CREATE TABLE dbo.telegram_homologacion_asesores (
-        id INT IDENTITY(1,1) PRIMARY KEY,
-        nombre_respondedor NVARCHAR(200) NOT NULL,
-        nombre_clave NVARCHAR(200) COLLATE Latin1_General_100_BIN2 NOT NULL,
-        nombre_corto NVARCHAR(160) NOT NULL,
-        updated_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
-        CONSTRAINT UQ_tg_homolog_clave UNIQUE (nombre_clave)
-      );
-    END
-  `);
-
-  const countRes = await pool
-    .request()
-    .query(`SELECT COUNT(*) AS cnt FROM dbo.telegram_homologacion_asesores`);
-  const currentCount = Number(countRes.recordset?.[0]?.cnt || 0);
-
-  if (currentCount === 0) {
-    const deduped = new Map<string, { resp: string; corto: string }>();
-    for (const [rawResp, rawCorto] of INITIAL_TELEGRAM_HOMOLOGACIONES) {
-      const resp = String(rawResp || '').trim();
-      const corto = String(rawCorto || '').trim();
-      const clave = normalizeHomologacionKey(resp);
-      if (clave && corto) {
-        deduped.set(clave, { resp, corto });
-      }
-    }
-
-    const entries = Array.from(deduped.values());
-    const chunkSize = 25;
-
-    for (let i = 0; i < entries.length; i += chunkSize) {
-      const chunk = entries.slice(i, i + chunkSize);
-      const req = pool.request();
-      const valuesSql: string[] = [];
-
-      chunk.forEach((item: { resp: string; corto: string }, idx: number) => {
-        const clave = normalizeHomologacionKey(item.resp);
-        req.input(`r_${idx}`, sql.NVarChar(200), item.resp);
-        req.input(`k_${idx}`, sql.NVarChar(200), clave);
-        req.input(`c_${idx}`, sql.NVarChar(160), item.corto);
-        valuesSql.push(`(@r_${idx}, @k_${idx}, @c_${idx})`);
-      });
-
-      await req.query(`
-        INSERT INTO dbo.telegram_homologacion_asesores (nombre_respondedor, nombre_clave, nombre_corto)
-        VALUES ${valuesSql.join(', ')}
-      `);
-    }
-  }
-
-  tableInitialized = true;
-}
-
-// === SEGMENTO: LECTURA DE REGLAS Y MOTOR DE RESOLUCIÓN ===
-export async function listHomologacionRules(
-  forceRefresh: boolean = false
-): Promise<HomologacionRuleRecord[]> {
-  await ensureHomologacionTableAndSeed();
-
-  if (!forceRefresh && rulesCache && Date.now() < rulesCache.expiresAt) {
-    return rulesCache.rows;
-  }
-
-  const pool = await getTelegramSqlPool();
-  const res = await pool.request().query(`
-    SELECT
-      id,
-      nombre_respondedor AS nombreRespondedor,
-      nombre_clave AS nombreClave,
-      nombre_corto AS nombreCorto,
-      updated_at AS updatedAt
-    FROM dbo.telegram_homologacion_asesores
-    ORDER BY nombre_corto ASC, nombre_respondedor ASC
-  `);
-
-  const rawRecords: any[] = res.recordset || [];
-  const rows: HomologacionRuleRecord[] = rawRecords.map((r: any) => ({
-    id: Number(r.id),
-    nombreRespondedor: String(r.nombreRespondedor || ''),
-    nombreClave: String(r.nombreClave || ''),
-    nombreCorto: String(r.nombreCorto || ''),
-    updatedAt: r.updatedAt instanceof Date ? r.updatedAt.toISOString() : String(r.updatedAt || ''),
-  }));
-
-  rulesCache = {
-    expiresAt: Date.now() + 3 * 60 * 1000,
-    rows,
-  };
-
-  return rows;
-}
-
-export async function getHomologacionResolver(
-  forceRefresh: boolean = false
-): Promise<(rawAsesor: string) => HomologacionResolution> {
-  const rules = await listHomologacionRules(forceRefresh);
+export function buildResolverFromRules(
+  rules: HomologacionRuleRecord[]
+): (rawAsesor: string) => HomologacionResolution {
   const exactMap = new Map<string, string>();
   const qCollapseMap = new Map<string, string>();
 
@@ -196,7 +105,124 @@ export async function getHomologacionResolver(
   };
 }
 
-// === SEGMENTO: CONTEO DE NOMBRES EN LAS 3 TABLAS TELEGRAM ===
+// === SEGMENTO: INICIALIZACIÓN AUTOMÁTICA SINGLE-FLIGHT DE TABLA MAESTRA ===
+async function ensureHomologacionTableAndSeed(): Promise<void> {
+  if (!tableInitPromise) {
+    tableInitPromise = (async () => {
+      const pool = await getTelegramSqlPool();
+
+      await pool.request().query(`
+        IF OBJECT_ID('dbo.telegram_homologacion_asesores', 'U') IS NULL
+        BEGIN
+          CREATE TABLE dbo.telegram_homologacion_asesores (
+            id INT IDENTITY(1,1) PRIMARY KEY,
+            nombre_respondedor NVARCHAR(200) NOT NULL,
+            nombre_clave NVARCHAR(200) COLLATE Latin1_General_100_BIN2 NOT NULL,
+            nombre_corto NVARCHAR(160) NOT NULL,
+            updated_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+            CONSTRAINT UQ_tg_homolog_clave UNIQUE (nombre_clave)
+          );
+        END
+      `);
+
+      const countRes = await pool
+        .request()
+        .query(`SELECT COUNT(*) AS cnt FROM dbo.telegram_homologacion_asesores WITH (NOLOCK)`);
+      const currentCount = Number(countRes.recordset?.[0]?.cnt || 0);
+
+      if (currentCount === 0) {
+        const deduped = new Map<string, { resp: string; corto: string }>();
+        for (const [rawResp, rawCorto] of INITIAL_TELEGRAM_HOMOLOGACIONES) {
+          const resp = String(rawResp || '').trim();
+          const corto = String(rawCorto || '').trim();
+          const clave = normalizeHomologacionKey(resp);
+          if (clave && corto) {
+            deduped.set(clave, { resp, corto });
+          }
+        }
+
+        const entries = Array.from(deduped.values());
+        const chunkSize = 25;
+
+        for (let i = 0; i < entries.length; i += chunkSize) {
+          const chunk = entries.slice(i, i + chunkSize);
+          const req = pool.request();
+          const valuesSql: string[] = [];
+
+          chunk.forEach((item: { resp: string; corto: string }, idx: number) => {
+            const clave = normalizeHomologacionKey(item.resp);
+            req.input(`r_${idx}`, sql.NVarChar(200), item.resp);
+            req.input(`k_${idx}`, sql.NVarChar(200), clave);
+            req.input(`c_${idx}`, sql.NVarChar(160), item.corto);
+            valuesSql.push(`(@r_${idx}, @k_${idx}, @c_${idx})`);
+          });
+
+          await req.query(`
+            MERGE dbo.telegram_homologacion_asesores AS target
+            USING (VALUES ${valuesSql.join(', ')}) AS src (nombre_respondedor, nombre_clave, nombre_corto)
+              ON target.nombre_clave = src.nombre_clave
+            WHEN NOT MATCHED BY TARGET THEN
+              INSERT (nombre_respondedor, nombre_clave, nombre_corto)
+              VALUES (src.nombre_respondedor, src.nombre_clave, src.nombre_corto);
+          `);
+        }
+      }
+    })().catch((err) => {
+      tableInitPromise = null;
+      throw err;
+    });
+  }
+
+  return tableInitPromise;
+}
+
+// === SEGMENTO: LECTURA DE REGLAS MAESTRAS (<80ms) Y MOTOR DE RESOLUCIÓN ===
+export async function listHomologacionRules(
+  forceRefresh: boolean = false
+): Promise<HomologacionRuleRecord[]> {
+  await ensureHomologacionTableAndSeed();
+
+  if (!forceRefresh && rulesCache && Date.now() < rulesCache.expiresAt) {
+    return rulesCache.rows;
+  }
+
+  const pool = await getTelegramSqlPool();
+  const res = await pool.request().query(`
+    SELECT
+      id,
+      nombre_respondedor AS nombreRespondedor,
+      nombre_clave AS nombreClave,
+      nombre_corto AS nombreCorto,
+      updated_at AS updatedAt
+    FROM dbo.telegram_homologacion_asesores WITH (NOLOCK)
+    ORDER BY nombre_corto ASC, nombre_respondedor ASC
+  `);
+
+  const rawRecords: any[] = res.recordset || [];
+  const rows: HomologacionRuleRecord[] = rawRecords.map((r: any) => ({
+    id: Number(r.id),
+    nombreRespondedor: String(r.nombreRespondedor || ''),
+    nombreClave: String(r.nombreClave || ''),
+    nombreCorto: String(r.nombreCorto || ''),
+    updatedAt: r.updatedAt instanceof Date ? r.updatedAt.toISOString() : String(r.updatedAt || ''),
+  }));
+
+  rulesCache = {
+    expiresAt: Date.now() + 3 * 60 * 1000,
+    rows,
+  };
+
+  return rows;
+}
+
+export async function getHomologacionResolver(
+  forceRefresh: boolean = false
+): Promise<(rawAsesor: string) => HomologacionResolution> {
+  const rules = await listHomologacionRules(forceRefresh);
+  return buildResolverFromRules(rules);
+}
+
+// === SEGMENTO: AGREGACIÓN NO BLOQUEANTE DE CASOS EN TABLAS TELEGRAM (NOLOCK + VENTANA INDEXADA) ===
 async function getRawDbAsesorCounts(
   forceRefresh: boolean = false
 ): Promise<RawDbCountsCacheEntry> {
@@ -204,54 +230,102 @@ async function getRawDbAsesorCounts(
     return rawDbCountsCache;
   }
 
-  const pool = await getTelegramSqlPool();
-  const schema = await getUnifiedTelegramSchema(false);
-  const branches: string[] = [];
-
-  for (const tbl of TELEGRAM_TABLES) {
-    const tblSchema = schema.schemasByTable.get(tbl);
-    const asesorCol = tblSchema?.actualColByLower.get('asesor_nombre');
-    if (!tblSchema || !asesorCol) continue;
-
-    const aBr = escBracket(asesorCol.actualName);
-    branches.push(`
-      SELECT
-        LTRIM(RTRIM(CAST(${aBr} AS NVARCHAR(180)))) AS raw_name,
-        COUNT_BIG(*) AS cnt
-      FROM dbo.${escBracket(tbl)}
-      WHERE ${aBr} IS NOT NULL
-        AND LTRIM(RTRIM(CAST(${aBr} AS NVARCHAR(180)))) NOT IN ('', '-')
-      GROUP BY LTRIM(RTRIM(CAST(${aBr} AS NVARCHAR(180))))
-    `);
+  if (!forceRefresh && inFlightCountsPromise) {
+    return inFlightCountsPromise;
   }
 
-  const countsByKey: Record<string, number> = {};
-  const rawNames: string[] = [];
+  const runPromise = (async (): Promise<RawDbCountsCacheEntry> => {
+    const pool = await getTelegramSqlPool();
+    const schema = await getUnifiedTelegramSchema(false);
 
-  if (branches.length > 0) {
-    const res = await pool.request().query(`
-      SELECT raw_name, SUM(cnt) AS total_casos
-      FROM (${branches.join('\nUNION ALL\n')}) AS u_raw
-      GROUP BY raw_name
-    `);
-    const recs: any[] = res.recordset || [];
-    for (const r of recs) {
-      const name = String(r.raw_name || '').trim();
-      if (!name) continue;
-      const cnt = Number(r.total_casos || 0);
-      rawNames.push(name);
-      const key = normalizeHomologacionKey(name);
-      countsByKey[key] = (countsByKey[key] || 0) + cnt;
+    const perTableQueries = TELEGRAM_TABLES.map(async (tbl) => {
+      const tblSchema = schema.schemasByTable.get(tbl);
+      const asesorCol = tblSchema?.actualColByLower.get('asesor_nombre');
+      if (!tblSchema || !asesorCol) return [];
+
+      const aBr = escBracket(asesorCol.actualName);
+      const isLegacyLob =
+        asesorCol.maxLen === -1 ||
+        asesorCol.dataType === 'text' ||
+        asesorCol.dataType === 'ntext';
+      const groupExpr = isLegacyLob ? `CAST(${aBr} AS NVARCHAR(180))` : aBr;
+
+      const whereClauses: string[] = [`${aBr} IS NOT NULL`];
+      if (!isLegacyLob) {
+        whereClauses.push(`${aBr} <> ''`, `${aBr} <> '-'`);
+      }
+
+      if (tblSchema.dateColActual) {
+        const dBr = escBracket(tblSchema.dateColActual);
+        whereClauses.push(`${dBr} >= DATEADD(DAY, -@windowDays, SYSUTCDATETIME())`);
+      }
+
+      const req = pool.request();
+      req.input('windowDays', sql.Int, STATS_WINDOW_DAYS);
+
+      const res = await req.query(`
+        SELECT
+          ${groupExpr} AS raw_name,
+          COUNT_BIG(*) AS cnt
+        FROM dbo.${escBracket(tbl)} WITH (NOLOCK)
+        WHERE ${whereClauses.join(' AND ')}
+        GROUP BY ${groupExpr}
+      `);
+
+      return res.recordset || [];
+    });
+
+    const settled = await Promise.allSettled(perTableQueries);
+    const countsByKey: Record<string, number> = {};
+    const displayByKey = new Map<string, { nombreRespondedor: string; totalCasos: number }>();
+
+    for (const outcome of settled) {
+      if (outcome.status !== 'fulfilled') continue;
+      for (const r of outcome.value) {
+        const trimmed = String(r.raw_name || '').trim();
+        if (!trimmed || trimmed === '-') continue;
+        const cnt = Number(r.cnt || 0);
+        if (cnt <= 0) continue;
+
+        const key = normalizeHomologacionKey(trimmed);
+        countsByKey[key] = (countsByKey[key] || 0) + cnt;
+
+        const prev = displayByKey.get(key);
+        if (prev) {
+          prev.totalCasos += cnt;
+        } else {
+          displayByKey.set(key, { nombreRespondedor: trimmed, totalCasos: cnt });
+        }
+      }
+    }
+
+    const rawItems: RawResponderStatItem[] = Array.from(displayByKey.entries())
+      .map(([nombreClave, info]) => ({
+        nombreRespondedor: info.nombreRespondedor,
+        nombreClave,
+        totalCasos: info.totalCasos,
+      }))
+      .sort((a, b) => b.totalCasos - a.totalCasos);
+
+    const entry: RawDbCountsCacheEntry = {
+      expiresAt: Date.now() + 3 * 60 * 1000,
+      windowDays: STATS_WINDOW_DAYS,
+      countsByKey,
+      rawItems,
+    };
+
+    rawDbCountsCache = entry;
+    return entry;
+  })();
+
+  inFlightCountsPromise = runPromise;
+  try {
+    return await runPromise;
+  } finally {
+    if (inFlightCountsPromise === runPromise) {
+      inFlightCountsPromise = null;
     }
   }
-
-  rawDbCountsCache = {
-    expiresAt: Date.now() + 2 * 60 * 1000,
-    countsByKey,
-    rawNames,
-  };
-
-  return rawDbCountsCache;
 }
 
 export async function resolveRawNamesForFilter(selectedAsesor: string): Promise<string[]> {
@@ -259,11 +333,8 @@ export async function resolveRawNamesForFilter(selectedAsesor: string): Promise<
   if (!clean || clean === 'TODOS' || clean === 'SIN_ASESOR') return [];
 
   const targetLower = clean.toLowerCase();
-  const [rules, resolver, dbInfo] = await Promise.all([
-    listHomologacionRules(false),
-    getHomologacionResolver(false),
-    getRawDbAsesorCounts(false),
-  ]);
+  const rules = await listHomologacionRules(false);
+  const resolver = buildResolverFromRules(rules);
 
   const rawSet = new Set<string>();
   for (const r of rules) {
@@ -271,10 +342,15 @@ export async function resolveRawNamesForFilter(selectedAsesor: string): Promise<
       rawSet.add(r.nombreRespondedor);
     }
   }
-  for (const rawName of dbInfo.rawNames) {
-    if (resolver(rawName).nombreCorto.trim().toLowerCase() === targetLower) {
-      rawSet.add(rawName);
+
+  if (rawDbCountsCache && Date.now() < rawDbCountsCache.expiresAt) {
+    for (const item of rawDbCountsCache.rawItems) {
+      if (resolver(item.nombreRespondedor).nombreCorto.trim().toLowerCase() === targetLower) {
+        rawSet.add(item.nombreRespondedor);
+      }
     }
+  } else {
+    void getRawDbAsesorCounts(false).catch(() => {});
   }
 
   if (rawSet.size === 0) {
@@ -283,29 +359,28 @@ export async function resolveRawNamesForFilter(selectedAsesor: string): Promise<
   return Array.from(rawSet);
 }
 
-// === SEGMENTO: PANEL COMPLETO Y CRUD DE ACTUALIZACIÓN / MODIFICACIÓN ===
+// === SEGMENTO: CATÁLOGO MAESTRO CRUD INSTANTÁNEO (DESACOPLADO DE STATS) ===
 export async function getHomologacionControlData(forceRefresh: boolean = false) {
-  const [rules, resolver, dbInfo] = await Promise.all([
-    listHomologacionRules(forceRefresh),
-    getHomologacionResolver(forceRefresh),
-    getRawDbAsesorCounts(forceRefresh),
-  ]);
+  const rules = await listHomologacionRules(forceRefresh);
+  const resolver = buildResolverFromRules(rules);
+  const warmStats =
+    rawDbCountsCache && Date.now() < rawDbCountsCache.expiresAt ? rawDbCountsCache : null;
 
   const unmapped: { nombreRespondedor: string; totalCasos: number }[] = [];
-
-  for (const rawName of dbInfo.rawNames) {
-    const res = resolver(rawName);
-    if (!res.isHomologado) {
-      const cnt = dbInfo.countsByKey[normalizeHomologacionKey(rawName)] || 0;
-      unmapped.push({ nombreRespondedor: rawName, totalCasos: cnt });
+  if (warmStats) {
+    for (const item of warmStats.rawItems) {
+      if (!resolver(item.nombreRespondedor).isHomologado) {
+        unmapped.push({
+          nombreRespondedor: item.nombreRespondedor,
+          totalCasos: item.totalCasos,
+        });
+      }
     }
   }
 
-  unmapped.sort((a, b) => b.totalCasos - a.totalCasos);
-
   const enrichedRules: HomologacionEnrichedRule[] = rules.map((r: HomologacionRuleRecord) => ({
     ...r,
-    totalCasosBd: dbInfo.countsByKey[r.nombreClave] || 0,
+    totalCasosBd: warmStats ? warmStats.countsByKey[r.nombreClave] || 0 : 0,
   }));
 
   const distinctNombresCortos = Array.from(
@@ -314,11 +389,39 @@ export async function getHomologacionControlData(forceRefresh: boolean = false) 
 
   return {
     ok: true,
+    statsReady: Boolean(warmStats),
     totalRules: enrichedRules.length,
     totalNombresCortos: distinctNombresCortos.length,
     nombresCortosCatalog: distinctNombresCortos,
     unmapped,
     rules: enrichedRules,
+  };
+}
+
+// === SEGMENTO: ESTADÍSTICAS SECUNDARIAS Y DETECCIÓN DE PENDIENTES ===
+export async function getHomologacionStats(forceRefresh: boolean = false) {
+  const [rules, dbInfo] = await Promise.all([
+    listHomologacionRules(false),
+    getRawDbAsesorCounts(forceRefresh),
+  ]);
+  const resolver = buildResolverFromRules(rules);
+
+  const unmapped: { nombreRespondedor: string; totalCasos: number }[] = [];
+  for (const item of dbInfo.rawItems) {
+    if (!resolver(item.nombreRespondedor).isHomologado) {
+      unmapped.push({
+        nombreRespondedor: item.nombreRespondedor,
+        totalCasos: item.totalCasos,
+      });
+    }
+  }
+
+  return {
+    ok: true,
+    windowDays: dbInfo.windowDays,
+    countsByKey: dbInfo.countsByKey,
+    rawItems: dbInfo.rawItems,
+    unmapped,
   };
 }
 

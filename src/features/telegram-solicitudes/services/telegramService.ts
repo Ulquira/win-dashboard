@@ -4,6 +4,7 @@ import type {
   TelegramAnalyticsResponse,
   TelegramByOrderResponse,
   TelegramHomologacionResponse,
+  TelegramHomologacionStatsResponse,
   TelegramOriginFilter,
   TelegramSummaryResponse,
   TelegramUnifiedDataResponse,
@@ -129,6 +130,14 @@ export function fetchTelegramHomologaciones(
 ): Promise<TelegramHomologacionResponse> {
   const qs = refresh ? '?refresh=true' : '';
   return apiFetch(`/api/telegram-solicitudes/homologacion${qs}`, { signal });
+}
+
+export function fetchTelegramHomologacionStats(
+  refresh = false,
+  signal?: AbortSignal
+): Promise<TelegramHomologacionStatsResponse> {
+  const qs = refresh ? '?refresh=true' : '';
+  return apiFetch(`/api/telegram-solicitudes/homologacion/stats${qs}`, { signal });
 }
 
 export function saveTelegramHomologacion(payload: {

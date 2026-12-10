@@ -13,6 +13,7 @@ import {
   getHomologacionCacheVersion,
   getHomologacionControlData,
   getHomologacionResolver,
+  getHomologacionStats,
   resolveRawNamesForFilter,
   upsertTelegramHomologacion,
 } from '../services/telegramHomologacion.service';
@@ -39,6 +40,20 @@ router.get('/telegram-solicitudes/homologacion', async (req: Request, res: Respo
     return res.json(payload);
   } catch (err: any) {
     console.error('❌ Error en GET /telegram-solicitudes/homologacion:', err.message);
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+router.get('/telegram-solicitudes/homologacion/stats', async (req: Request, res: Response) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+
+  try {
+    const forceRefresh = req.query.refresh === 'true';
+    const payload = await getHomologacionStats(forceRefresh);
+    return res.json(payload);
+  } catch (err: any) {
+    console.error('❌ Error en GET /telegram-solicitudes/homologacion/stats:', err.message);
     return res.status(500).json({ ok: false, error: err.message });
   }
 });

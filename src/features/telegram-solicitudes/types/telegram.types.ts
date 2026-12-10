@@ -80,13 +80,28 @@ export interface TelegramUnmappedAsesor {
   totalCasos: number;
 }
 
+export interface TelegramRawResponderStat {
+  nombreRespondedor: string;
+  nombreClave: string;
+  totalCasos: number;
+}
+
 export interface TelegramHomologacionResponse {
   ok: boolean;
+  statsReady?: boolean;
   totalRules: number;
   totalNombresCortos: number;
   nombresCortosCatalog: string[];
   unmapped: TelegramUnmappedAsesor[];
   rules: TelegramHomologacionRule[];
+}
+
+export interface TelegramHomologacionStatsResponse {
+  ok: boolean;
+  windowDays: number;
+  countsByKey: Record<string, number>;
+  rawItems: TelegramRawResponderStat[];
+  unmapped: TelegramUnmappedAsesor[];
 }
 
 export interface TelegramHoraMetric {

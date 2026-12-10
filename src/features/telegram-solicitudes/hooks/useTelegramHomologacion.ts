@@ -1,11 +1,50 @@
+import { useMemo } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  fetchTelegramHomologacionStats,
   fetchTelegramHomologaciones,
   removeTelegramHomologacion,
   saveTelegramHomologacion,
 } from '../services/telegramService';
+import type {
+  TelegramHomologacionResponse,
+  TelegramHomologacionRule,
+  TelegramUnmappedAsesor,
+} from '../types/telegram.types';
 
-// === SEGMENTO: HOOK DE GESTIÓN Y SINCRONIZACIÓN DE HOMOLOGACIÓN DE ASESORES ===
+function normalizeKey(raw: string): string {
+  return String(raw || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function collapseQuestionMarks(key: string): string {
+  return key.replace(/\?+/g, '?').replace(/\s+/g, ' ').trim();
+}
+
+function isRuleMapped(
+  rawAsesor: string,
+  exactKeys: Set<string>,
+  qCollapsedKeys: Set<string>
+): boolean {
+  const trimmed = String(rawAsesor || '').trim();
+  if (!trimmed || trimmed === '-') return false;
+
+  const key = normalizeKey(trimmed);
+  if (exactKeys.has(key) || qCollapsedKeys.has(collapseQuestionMarks(key))) {
+    return true;
+  }
+
+  const handleMatch = trimmed.match(/^(.+?)\s*\(@[^)]+\)$/);
+  if (handleMatch) {
+    const baseKey = normalizeKey(handleMatch[1]);
+    if (exactKeys.has(baseKey) || qCollapsedKeys.has(collapseQuestionMarks(baseKey))) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+// === SEGMENTO: HOOK DE GESTIÓN INSTANTÁNEA (CRUD) + ESTADÍSTICAS NO BLOQUEANTES ===
 export function useTelegramHomologacion(enabled = true) {
   const queryClient = useQueryClient();
 
@@ -14,6 +53,14 @@ export function useTelegramHomologacion(enabled = true) {
     queryFn: ({ signal }) => fetchTelegramHomologaciones(false, signal),
     enabled,
     staleTime: 1000 * 60 * 2,
+  });
+
+  const statsQuery = useQuery({
+    queryKey: ['telegramHomologacionStats'],
+    queryFn: ({ signal }) => fetchTelegramHomologacionStats(false, signal),
+    enabled,
+    staleTime: 1000 * 60 * 2,
+    retry: 1,
   });
 
   const invalidateRelated = () => {
@@ -37,10 +84,49 @@ export function useTelegramHomologacion(enabled = true) {
     },
   });
 
+  const mergedData = useMemo<TelegramHomologacionResponse | undefined>(() => {
+    const base = listQuery.data;
+    if (!base) return undefined;
+
+    const stats = statsQuery.data;
+    if (!stats) return base;
+
+    const exactKeys = new Set<string>();
+    const qCollapsedKeys = new Set<string>();
+    for (const r of base.rules) {
+      exactKeys.add(r.nombreClave);
+      qCollapsedKeys.add(collapseQuestionMarks(r.nombreClave));
+    }
+
+    const rules: TelegramHomologacionRule[] = base.rules.map((r) => ({
+      ...r,
+      totalCasosBd: stats.countsByKey[r.nombreClave] ?? 0,
+    }));
+
+    const unmapped: TelegramUnmappedAsesor[] = (stats.rawItems || [])
+      .filter((item) => !isRuleMapped(item.nombreRespondedor, exactKeys, qCollapsedKeys))
+      .map((item) => ({
+        nombreRespondedor: item.nombreRespondedor,
+        totalCasos: item.totalCasos,
+      }));
+
+    return {
+      ...base,
+      statsReady: true,
+      rules,
+      unmapped,
+    };
+  }, [listQuery.data, statsQuery.data]);
+
+  const statsReady = Boolean(statsQuery.data || listQuery.data?.statsReady);
+
   return {
-    data: listQuery.data,
+    data: mergedData,
     loading: listQuery.isFetching,
+    statsLoading: statsQuery.isFetching,
+    statsReady,
     error: listQuery.error ? (listQuery.error as Error).message : null,
+    statsError: statsQuery.error ? (statsQuery.error as Error).message : null,
     saving: upsertMutation.isPending,
     deleting: deleteMutation.isPending,
     mutationError:
@@ -49,10 +135,17 @@ export function useTelegramHomologacion(enabled = true) {
       null,
     upsertRule: upsertMutation.mutateAsync,
     deleteRule: deleteMutation.mutateAsync,
-    refresh: () =>
-      queryClient.fetchQuery({
-        queryKey: ['telegramHomologacion'],
-        queryFn: ({ signal }) => fetchTelegramHomologaciones(true, signal),
-      }),
+    refresh: async () => {
+      await Promise.allSettled([
+        queryClient.fetchQuery({
+          queryKey: ['telegramHomologacion'],
+          queryFn: ({ signal }) => fetchTelegramHomologaciones(true, signal),
+        }),
+        queryClient.fetchQuery({
+          queryKey: ['telegramHomologacionStats'],
+          queryFn: ({ signal }) => fetchTelegramHomologacionStats(true, signal),
+        }),
+      ]);
+    },
   };
 }

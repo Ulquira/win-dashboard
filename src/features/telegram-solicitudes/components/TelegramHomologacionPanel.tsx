@@ -19,7 +19,10 @@ export function TelegramHomologacionPanel() {
   const {
     data,
     loading,
+    statsLoading,
+    statsReady,
     error,
+    statsError,
     saving,
     deleting,
     mutationError,
@@ -103,6 +106,12 @@ export function TelegramHomologacionPanel() {
         </div>
       )}
 
+      {statsError && !error && (
+        <div className="bg-amber-50 border border-amber-200 text-amber-800 px-4 py-2 rounded-2xl text-xs font-medium">
+          La tabla de homologación está activa y editable; el conteo secundario de casos tardó en responder ({statsError}).
+        </div>
+      )}
+
       {/* BANDEJA DE NOMBRES DETECTADOS EN SQL SERVER SIN HOMOLOGAR */}
       <TelegramUnmappedBanner
         unmapped={data?.unmapped || []}
@@ -182,7 +191,10 @@ export function TelegramHomologacionPanel() {
               onClick={() => refresh()}
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-[11px] cursor-pointer"
             >
-              <RefreshCw size={12} className={loading ? 'animate-spin text-[#FF5500]' : ''} />
+              <RefreshCw
+                size={12}
+                className={loading || statsLoading ? 'animate-spin text-[#FF5500]' : ''}
+              />
               <span>Actualizar</span>
             </button>
 
@@ -251,7 +263,11 @@ export function TelegramHomologacionPanel() {
                     </td>
 
                     <td className="py-2 px-3 text-right font-semibold text-slate-600">
-                      {rule.totalCasosBd.toLocaleString('es-PE')}
+                      {!statsReady && statsLoading ? (
+                        <span className="text-slate-400 font-normal">...</span>
+                      ) : (
+                        rule.totalCasosBd.toLocaleString('es-PE')
+                      )}
                     </td>
 
                     <td className="py-2 px-3 text-right whitespace-nowrap">
