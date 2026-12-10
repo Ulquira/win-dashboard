@@ -71,6 +71,7 @@ export interface TelegramHoraMetric {
   pct: number;
   atendidasAsesor: number;
   autoaprobadas: number;
+  autoaprobacionPct: number;
   pendientes: number;
   sinAsesor: number;
   asesoresActivos: number;
@@ -83,6 +84,7 @@ export interface TelegramAnalyticsKpis {
   totalSolicitudes: number;
   atendidasAsesor: number;
   autoaprobadas: number;
+  autoaprobacionPct: number;
   sinAsesor: number;
   asesoresActivos: number;
   avgRespuestaSeg: number | null;

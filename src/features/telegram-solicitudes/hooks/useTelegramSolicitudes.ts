@@ -6,7 +6,7 @@ import {
   fetchTelegramUnifiedRows,
 } from '../services/telegramService';
 
-// === SEGMENTO: HOOK ORQUESTADOR DE FILTRADO CRUZADO (ASESORES + HORAS PICO + TABLA) ===
+// === SEGMENTO: HOOK ORQUESTADOR DE FILTRADO CRUZADO (ASESORES + HORAS + AUTOAPROBACIÓN) ===
 export function useTelegramSolicitudes(params: {
   startDate: string;
   endDate: string;
@@ -18,6 +18,7 @@ export function useTelegramSolicitudes(params: {
   const [tipoFilter, setTipoFilter] = useState<string>('TODOS');
   const [asesorFilter, setAsesorFilter] = useState<string>('TODOS');
   const [horaFilter, setHoraFilter] = useState<number | null>(null);
+  const [onlyAuto, setOnlyAuto] = useState<boolean>(false);
   const [tzOffset, setTzOffset] = useState<number>(-5);
   const [debouncedQ, setDebouncedQ] = useState<string>(params.globalSearch.trim());
   const [page, setPage] = useState<number>(1);
@@ -55,6 +56,11 @@ export function useTelegramSolicitudes(params: {
     setPage(1);
   };
 
+  const toggleOnlyAuto = () => {
+    setOnlyAuto((prev) => !prev);
+    setPage(1);
+  };
+
   const updateTzOffset = (offset: number) => {
     setTzOffset(offset);
     setHoraFilter(null);
@@ -66,6 +72,7 @@ export function useTelegramSolicitudes(params: {
     setTipoFilter('TODOS');
     setAsesorFilter('TODOS');
     setHoraFilter(null);
+    setOnlyAuto(false);
     setPage(1);
   };
 
@@ -102,6 +109,7 @@ export function useTelegramSolicitudes(params: {
       tipoFilter,
       asesorFilter,
       horaFilter,
+      onlyAuto,
       tzOffset,
       params.consultTrigger,
     ],
@@ -115,6 +123,7 @@ export function useTelegramSolicitudes(params: {
         tipoSolicitud: tipoFilter,
         asesor: asesorFilter,
         hora: horaFilter,
+        onlyAuto,
         tzOffset,
         refresh: params.consultTrigger > 0,
         signal,
@@ -130,6 +139,7 @@ export function useTelegramSolicitudes(params: {
       tipoFilter,
       asesorFilter,
       horaFilter,
+      onlyAuto,
       tzOffset,
       params.startDate,
       params.endDate,
@@ -149,6 +159,7 @@ export function useTelegramSolicitudes(params: {
         tipoSolicitud: tipoFilter,
         asesor: asesorFilter,
         hora: horaFilter,
+        onlyAuto,
         tzOffset,
         startDate: params.startDate,
         endDate: params.endDate,
@@ -163,7 +174,8 @@ export function useTelegramSolicitudes(params: {
     estadoFilter !== 'TODOS' ||
     tipoFilter !== 'TODOS' ||
     asesorFilter !== 'TODOS' ||
-    horaFilter !== null;
+    horaFilter !== null ||
+    onlyAuto;
 
   return {
     estadoFilter,
@@ -174,6 +186,8 @@ export function useTelegramSolicitudes(params: {
     updateAsesor,
     horaFilter,
     updateHora,
+    onlyAuto,
+    toggleOnlyAuto,
     tzOffset,
     updateTzOffset,
     debouncedQ,

@@ -38,6 +38,7 @@ export function fetchTelegramAnalytics(params: {
   tipoSolicitud: string;
   asesor: string;
   hora: number | null;
+  onlyAuto: boolean;
   tzOffset: number;
   refresh?: boolean;
   signal?: AbortSignal;
@@ -51,6 +52,7 @@ export function fetchTelegramAnalytics(params: {
     tipoSolicitud: params.tipoSolicitud,
     asesor: params.asesor,
     hora: params.hora !== null ? String(params.hora) : 'TODAS',
+    onlyAuto: params.onlyAuto ? 'true' : 'false',
     tzOffset: String(params.tzOffset),
     refresh: params.refresh ? 'true' : 'false',
   });
@@ -68,6 +70,7 @@ export function fetchTelegramUnifiedRows(params: {
   tipoSolicitud: string;
   asesor: string;
   hora: number | null;
+  onlyAuto: boolean;
   tzOffset: number;
   startDate: string;
   endDate: string;
@@ -83,6 +86,7 @@ export function fetchTelegramUnifiedRows(params: {
     tipoSolicitud: params.tipoSolicitud,
     asesor: params.asesor,
     hora: params.hora !== null ? String(params.hora) : 'TODAS',
+    onlyAuto: params.onlyAuto ? 'true' : 'false',
     tzOffset: String(params.tzOffset),
     startDate: params.startDate,
     endDate: params.endDate,

@@ -41,6 +41,7 @@ export interface FilterOptions {
   tipoSolicitud: string;
   asesor?: string;
   hora?: number | null;
+  onlyAuto?: boolean;
   tzOffset?: number;
   startDate: string;
   endDate: string;
@@ -193,7 +194,7 @@ export async function getUnifiedTelegramSchema(forceRefresh = false): Promise<Ca
   return schemaCache;
 }
 
-// === SEGMENTO: CONSTRUCTOR DE FILTROS SQL (FECHAS, BÚSQUEDA, ASESOR Y HORA) ===
+// === SEGMENTO: CONSTRUCTOR DE FILTROS SQL (FECHAS, BÚSQUEDA, ASESOR, HORA Y AUTOAPROBACIÓN) ===
 export function bindFilterInputs(req: sql.Request, filters: FilterOptions): void {
   const qClean = cleanSearchToken(filters.q);
   if (qClean) {
@@ -278,6 +279,21 @@ export function buildTableWhereSql(tblSchema: TableSchemaMap, filters: FilterOpt
     } else {
       whereParts.push('1 = 0');
     }
+  }
+
+  if (filters.onlyAuto) {
+    const autoCol = tblSchema.actualColByLower.get('autoaprobado');
+    const ctxCol = tblSchema.actualColByLower.get('contexto');
+    const autoConds: string[] = [];
+    if (autoCol) {
+      autoConds.push(`TRY_CAST(${escBracket(autoCol.actualName)} AS BIT) = 1`);
+    }
+    if (ctxCol) {
+      const cBr = escBracket(ctxCol.actualName);
+      autoConds.push(`CHARINDEX('"aprobado_automaticamente": true', ${cBr}) > 0`);
+      autoConds.push(`CHARINDEX('"aprobado_automaticamente":true', ${cBr}) > 0`);
+    }
+    whereParts.push(autoConds.length > 0 ? `(${autoConds.join(' OR ')})` : '1 = 0');
   }
 
   const qClean = cleanSearchToken(filters.q);
@@ -473,6 +489,7 @@ export async function queryTelegramUnifiedRows(params: {
   tipoSolicitud: string;
   asesor?: string;
   hora?: number | null;
+  onlyAuto?: boolean;
   tzOffset?: number;
   startDate: string;
   endDate: string;
@@ -498,6 +515,7 @@ export async function queryTelegramUnifiedRows(params: {
     tipoSolicitud: params.tipoSolicitud,
     asesor: params.asesor || 'TODOS',
     hora: params.hora ?? null,
+    onlyAuto: Boolean(params.onlyAuto),
     tzOffset: params.tzOffset ?? -5,
     startDate: params.startDate,
     endDate: params.endDate,
@@ -538,7 +556,7 @@ export async function queryTelegramUnifiedRows(params: {
   if (!hasMorePages && (page === 1 || pageRows.length > 0)) {
     total = offset + pageRows.length;
   } else {
-    const cntKey = `tg_cnt_v4_${params.origen}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${cleanSearchToken(params.q)}_${params.estado}_${params.tipoSolicitud}_${filterOpts.asesor}_${filterOpts.hora}_${filterOpts.tzOffset}`;
+    const cntKey = `tg_cnt_v5_${params.origen}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${cleanSearchToken(params.q)}_${params.estado}_${params.tipoSolicitud}_${filterOpts.asesor}_${filterOpts.hora}_${filterOpts.onlyAuto}_${filterOpts.tzOffset}`;
     const cachedTotal = queryCache.get<number>(cntKey);
 
     if (typeof cachedTotal === 'number') {

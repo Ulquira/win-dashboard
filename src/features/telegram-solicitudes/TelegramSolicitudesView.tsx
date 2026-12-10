@@ -6,10 +6,11 @@ import { TelegramUnifiedHeader } from './components/TelegramUnifiedHeader';
 import { TelegramKpiCards } from './components/TelegramKpiCards';
 import { TelegramAsesoresPanel } from './components/TelegramAsesoresPanel';
 import { TelegramHourlyControlTable } from './components/TelegramHourlyControlTable';
+import { TelegramHourlyAutoApprovalChart } from './components/TelegramHourlyAutoApprovalChart';
 import { TelegramTableViewer } from './components/TelegramTableViewer';
 import { TelegramOrderDetailDrawer } from './components/TelegramOrderDetailDrawer';
 
-// === SEGMENTO: VISTA ORQUESTADORA CON PANEL DE CONTROL DE ASESORES Y HORAS PICO ===
+// === SEGMENTO: VISTA ORQUESTADORA CON PANEL DE ASESORES, HORAS PICO Y AUTOAPROBACIÓN ===
 export interface TelegramSolicitudesViewProps {
   startDate?: string;
   endDate?: string;
@@ -41,6 +42,8 @@ export function TelegramSolicitudesView({
     updateAsesor,
     horaFilter,
     updateHora,
+    onlyAuto,
+    toggleOnlyAuto,
     tzOffset,
     updateTzOffset,
     debouncedQ,
@@ -99,18 +102,17 @@ export function TelegramSolicitudesView({
         onClearLocalPills={clearLocalPills}
       />
 
-      {/* === SEGMENTO: PANEL DE CONTROL DINÁMICO (KPIS + ASESORES + HORAS PICO) === */}
+      {/* === SEGMENTO: PANEL DE CONTROL (KPIS + ASESORES + HORAS PICO + AUTOAPROBACIÓN) === */}
       {showControlPanel && (
         <div className="space-y-4">
           <TelegramKpiCards
             kpis={analyticsData?.kpis}
+            byHora={analyticsData?.byHora || []}
             loading={loadingAnalytics}
-            selectedHora={horaFilter}
-            onSelectPeakHour={updateHora}
           />
 
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-            <div className="xl:col-span-6">
+            <div className="xl:col-span-5">
               <TelegramAsesoresPanel
                 asesores={analyticsData?.byAsesor || []}
                 sinAsesorCount={analyticsData?.kpis?.sinAsesor || 0}
@@ -119,7 +121,7 @@ export function TelegramSolicitudesView({
               />
             </div>
 
-            <div className="xl:col-span-6">
+            <div className="xl:col-span-7">
               <TelegramHourlyControlTable
                 byHora={analyticsData?.byHora || []}
                 selectedHora={horaFilter}
@@ -129,6 +131,16 @@ export function TelegramSolicitudesView({
               />
             </div>
           </div>
+
+          <TelegramHourlyAutoApprovalChart
+            byHora={analyticsData?.byHora || []}
+            totalAutoaprobadas={analyticsData?.kpis?.autoaprobadas || 0}
+            globalAutoPct={analyticsData?.kpis?.autoaprobacionPct || 0}
+            selectedHora={horaFilter}
+            onSelectHora={updateHora}
+            onlyAuto={onlyAuto}
+            onToggleOnlyAuto={toggleOnlyAuto}
+          />
         </div>
       )}
 

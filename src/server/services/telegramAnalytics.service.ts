@@ -27,7 +27,7 @@ function formatHourRangeLabel(hour: number): string {
   return `${hh}:00 - ${hh}:59`;
 }
 
-// === SEGMENTO: PROYECCIÓN ANALÍTICA HOMOLOGADA ENTRE LAS 3 TABLAS ===
+// === SEGMENTO: PROYECCIÓN ANALÍTICA CON DETECCIÓN DE AUTOAPROBACIÓN SQL + CONTEXTO ===
 function buildAnalyticsUnionSql(
   activeTables: TelegramTableName[],
   schema: CachedSchemaBundle,
@@ -44,6 +44,7 @@ function buildAnalyticsUnionSql(
     const asesorCol = tblSchema.actualColByLower.get('asesor_nombre');
     const estCol = tblSchema.actualColByLower.get('estado');
     const autoCol = tblSchema.actualColByLower.get('autoaprobado');
+    const ctxCol = tblSchema.actualColByLower.get('contexto');
     const alertaCol = tblSchema.actualColByLower.get('alerta_15min_enviada');
 
     const horaExpr = dateCol
@@ -62,9 +63,17 @@ function buildAnalyticsUnionSql(
       ? `LOWER(LTRIM(RTRIM(COALESCE(CAST(${escBracket(estCol.actualName)} AS NVARCHAR(60)), ''))))`
       : `CAST('' AS NVARCHAR(60))`;
 
-    const autoExpr = autoCol
-      ? `CASE WHEN TRY_CAST(${escBracket(autoCol.actualName)} AS BIT) = 1 THEN 1 ELSE 0 END`
-      : `0`;
+    const autoConds: string[] = [];
+    if (autoCol) {
+      autoConds.push(`TRY_CAST(${escBracket(autoCol.actualName)} AS BIT) = 1`);
+    }
+    if (ctxCol) {
+      const cBr = escBracket(ctxCol.actualName);
+      autoConds.push(`CHARINDEX('"aprobado_automaticamente": true', ${cBr}) > 0`);
+      autoConds.push(`CHARINDEX('"aprobado_automaticamente":true', ${cBr}) > 0`);
+    }
+    const autoExpr =
+      autoConds.length > 0 ? `CASE WHEN ${autoConds.join(' OR ')} THEN 1 ELSE 0 END` : `0`;
 
     const alertaExpr = alertaCol
       ? `CASE WHEN TRY_CAST(${escBracket(alertaCol.actualName)} AS BIT) = 1 THEN 1 ELSE 0 END`
@@ -100,7 +109,7 @@ function buildAnalyticsUnionSql(
   return branches.join('\nUNION ALL\n');
 }
 
-// === SEGMENTO: CÁLCULO DE KPIS, RANKING DE ASESORES Y MATRIZ POR HORA ===
+// === SEGMENTO: CÁLCULO DE KPIS, RANKING DE ASESORES, HORAS PICO Y AUTOAPROBACIÓN ===
 export async function getTelegramAnalytics(params: {
   startDate: string;
   endDate: string;
@@ -110,12 +119,14 @@ export async function getTelegramAnalytics(params: {
   tipoSolicitud: string;
   asesor: string;
   hora: number | null;
+  onlyAuto?: boolean;
   tzOffset: number;
   forceRefresh?: boolean;
 }) {
   const qClean = cleanSearchToken(params.q);
   const tzOffset = Number.isInteger(params.tzOffset) ? params.tzOffset : -5;
-  const cacheKey = `tg_analytics_v1_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${params.hora}_${tzOffset}`;
+  const onlyAuto = Boolean(params.onlyAuto);
+  const cacheKey = `tg_analytics_v2_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${params.hora}_${onlyAuto}_${tzOffset}`;
 
   if (!params.forceRefresh) {
     const cached = queryCache.get<any>(cacheKey);
@@ -134,16 +145,15 @@ export async function getTelegramAnalytics(params: {
     tipoSolicitud: params.tipoSolicitud,
     asesor: params.asesor,
     hora: params.hora,
+    onlyAuto,
     tzOffset,
     startDate: params.startDate,
     endDate: params.endDate,
     ignoreDates: params.ignoreDates,
   };
 
-  // Para la tabla de Asesores mantenemos visibles todos los asesores del filtro/hora actual
   const asesoresFilters: FilterOptions = { ...fullFilters, asesor: 'TODOS' };
-  // Para la tabla de Control por Hora mantenemos las 24h del filtro/asesor actual
-  const horasFilters: FilterOptions = { ...fullFilters, hora: null };
+  const horasFilters: FilterOptions = { ...fullFilters, hora: null, onlyAuto: false };
 
   const kpiUnion = buildAnalyticsUnionSql(activeTables, schema, fullFilters);
   const asesoresUnion = buildAnalyticsUnionSql(activeTables, schema, asesoresFilters);
@@ -163,7 +173,7 @@ export async function getTelegramAnalytics(params: {
       SELECT
         COUNT_BIG(*) AS total_solicitudes,
         SUM(CASE WHEN asesor_clean IS NOT NULL THEN 1 ELSE 0 END) AS atendidas_asesor,
-        SUM(CASE WHEN asesor_clean IS NULL AND auto_flag = 1 THEN 1 ELSE 0 END) AS autoaprobadas,
+        SUM(CASE WHEN auto_flag = 1 THEN 1 ELSE 0 END) AS autoaprobadas,
         SUM(CASE WHEN asesor_clean IS NULL AND auto_flag = 0 THEN 1 ELSE 0 END) AS sin_asesor,
         COUNT(DISTINCT asesor_clean) AS asesores_activos,
         SUM(CASE WHEN asesor_clean IS NOT NULL AND resp_sec IS NOT NULL THEN 1 ELSE 0 END) AS con_respuesta,
@@ -194,7 +204,7 @@ export async function getTelegramAnalytics(params: {
         hora_slot AS hora,
         COUNT_BIG(*) AS total,
         SUM(CASE WHEN asesor_clean IS NOT NULL THEN 1 ELSE 0 END) AS atendidas_asesor,
-        SUM(CASE WHEN asesor_clean IS NULL AND auto_flag = 1 THEN 1 ELSE 0 END) AS autoaprobadas,
+        SUM(CASE WHEN auto_flag = 1 THEN 1 ELSE 0 END) AS autoaprobadas,
         SUM(CASE WHEN estado_clean LIKE '%pendient%' THEN 1 ELSE 0 END) AS pendientes,
         COUNT(DISTINCT asesor_clean) AS asesores_activos,
         AVG(CASE WHEN asesor_clean IS NOT NULL THEN CAST(resp_sec AS FLOAT) ELSE NULL END) AS avg_resp_sec
@@ -230,16 +240,20 @@ export async function getTelegramAnalytics(params: {
       aprobados: Number(r.aprobados || 0),
       pendientes: Number(r.pendientes || 0),
       conRespuesta: conResp,
-      avgRespuestaSeg: r.avg_resp_sec !== null && r.avg_resp_sec !== undefined ? Math.round(Number(r.avg_resp_sec)) : null,
-      minRespuestaSeg: r.min_resp_sec !== null && r.min_resp_sec !== undefined ? Number(r.min_resp_sec) : null,
-      maxRespuestaSeg: r.max_resp_sec !== null && r.max_resp_sec !== undefined ? Number(r.max_resp_sec) : null,
+      avgRespuestaSeg:
+        r.avg_resp_sec !== null && r.avg_resp_sec !== undefined
+          ? Math.round(Number(r.avg_resp_sec))
+          : null,
+      minRespuestaSeg:
+        r.min_resp_sec !== null && r.min_resp_sec !== undefined ? Number(r.min_resp_sec) : null,
+      maxRespuestaSeg:
+        r.max_resp_sec !== null && r.max_resp_sec !== undefined ? Number(r.max_resp_sec) : null,
       dentro5Min: dentro5m,
       mayor15Min: Number(r.mayor_15m || 0),
       sla5MinPct: conResp > 0 ? Number(((dentro5m / conResp) * 100).toFixed(1)) : 0,
     };
   });
 
-  // Construir matriz completa de 24 horas (00:00 a 23:00) y detectar top 3 horas pico
   const rawHourMap = new Map<number, any>();
   let totalHourlyTraffic = 0;
   for (const hr of horasRes.recordset || []) {
@@ -262,6 +276,7 @@ export async function getTelegramAnalytics(params: {
     const row = rawHourMap.get(h);
     const total = Number(row?.total || 0);
     const atendidas = Number(row?.atendidas_asesor || 0);
+    const autoaprobadas = Number(row?.autoaprobadas || 0);
     const asesoresAct = Number(row?.asesores_activos || 0);
 
     return {
@@ -270,9 +285,10 @@ export async function getTelegramAnalytics(params: {
       total,
       pct: totalHourlyTraffic > 0 ? Number(((total / totalHourlyTraffic) * 100).toFixed(1)) : 0,
       atendidasAsesor: atendidas,
-      autoaprobadas: Number(row?.autoaprobadas || 0),
+      autoaprobadas,
+      autoaprobacionPct: total > 0 ? Number(((autoaprobadas / total) * 100).toFixed(1)) : 0,
       pendientes: Number(row?.pendientes || 0),
-      sinAsesor: Math.max(0, total - atendidas - Number(row?.autoaprobadas || 0)),
+      sinAsesor: Math.max(0, total - atendidas - autoaprobadas),
       asesoresActivos: asesoresAct,
       cargaPorAsesor: asesoresAct > 0 ? Number((atendidas / asesoresAct).toFixed(1)) : 0,
       avgRespuestaSeg:
@@ -286,14 +302,17 @@ export async function getTelegramAnalytics(params: {
   const topPeak = rankedHours.length > 0 ? byHora[rankedHours[0][0]] : null;
   const conRespGlobal = Number(rawKpi.con_respuesta || 0);
   const dentro5mGlobal = Number(rawKpi.dentro_5m || 0);
+  const totalSol = Number(rawKpi.total_solicitudes || 0);
+  const totalAuto = Number(rawKpi.autoaprobadas || 0);
 
   const payload = {
     ok: true,
     tzOffset,
     kpis: {
-      totalSolicitudes: Number(rawKpi.total_solicitudes || 0),
+      totalSolicitudes: totalSol,
       atendidasAsesor: Number(rawKpi.atendidas_asesor || 0),
-      autoaprobadas: Number(rawKpi.autoaprobadas || 0),
+      autoaprobadas: totalAuto,
+      autoaprobacionPct: totalSol > 0 ? Number(((totalAuto / totalSol) * 100).toFixed(1)) : 0,
       sinAsesor: Number(rawKpi.sin_asesor || 0),
       asesoresActivos: Number(rawKpi.asesores_activos || 0),
       avgRespuestaSeg:

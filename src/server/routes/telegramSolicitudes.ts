@@ -63,6 +63,7 @@ router.get('/telegram-solicitudes/analytics', async (req: Request, res: Response
     const tipoSolicitud = String(req.query.tipoSolicitud || 'TODOS').trim();
     const asesor = String(req.query.asesor || 'TODOS').trim();
     const hora = parseOptionalHour(req.query.hora);
+    const onlyAuto = req.query.onlyAuto === 'true';
     const tzOffset = req.query.tzOffset !== undefined ? Number(req.query.tzOffset) : -5;
     const forceRefresh = req.query.refresh === 'true';
 
@@ -75,6 +76,7 @@ router.get('/telegram-solicitudes/analytics', async (req: Request, res: Response
       tipoSolicitud,
       asesor,
       hora,
+      onlyAuto,
       tzOffset: Number.isInteger(tzOffset) ? tzOffset : -5,
       forceRefresh,
     });
@@ -126,6 +128,7 @@ router.get('/telegram-solicitudes/unified', async (req: Request, res: Response) 
     const tipoSolicitud = String(req.query.tipoSolicitud || 'TODOS').trim();
     const asesor = String(req.query.asesor || 'TODOS').trim();
     const hora = parseOptionalHour(req.query.hora);
+    const onlyAuto = req.query.onlyAuto === 'true';
     const tzOffset = req.query.tzOffset !== undefined ? Number(req.query.tzOffset) : -5;
 
     const rawStart = String(req.query.startDate || '').trim();
@@ -143,6 +146,7 @@ router.get('/telegram-solicitudes/unified', async (req: Request, res: Response) 
       tipoSolicitud,
       asesor,
       hora,
+      onlyAuto,
       tzOffset: Number.isInteger(tzOffset) ? tzOffset : -5,
       startDate,
       endDate,
