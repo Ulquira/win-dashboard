@@ -51,6 +51,8 @@ export interface TelegramAsesorMetric {
   asesorRaw: string;
   asesorNombre: string;
   asesorHandle: string | null;
+  aliases?: string[];
+  isHomologado?: boolean;
   totalCasos: number;
   sharePct: number;
   aprobados: number;
@@ -62,6 +64,29 @@ export interface TelegramAsesorMetric {
   dentro5Min: number;
   mayor15Min: number;
   sla5MinPct: number;
+}
+
+export interface TelegramHomologacionRule {
+  id: number;
+  nombreRespondedor: string;
+  nombreClave: string;
+  nombreCorto: string;
+  updatedAt: string;
+  totalCasosBd: number;
+}
+
+export interface TelegramUnmappedAsesor {
+  nombreRespondedor: string;
+  totalCasos: number;
+}
+
+export interface TelegramHomologacionResponse {
+  ok: boolean;
+  totalRules: number;
+  totalNombresCortos: number;
+  nombresCortosCatalog: string[];
+  unmapped: TelegramUnmappedAsesor[];
+  rules: TelegramHomologacionRule[];
 }
 
 export interface TelegramHoraMetric {

@@ -11,23 +11,18 @@ import {
   type FilterOptions,
   type TelegramTableName,
 } from './telegramUnified.service';
+import {
+  getHomologacionCacheVersion,
+  getHomologacionResolver,
+} from './telegramHomologacion.service';
 
-// === SEGMENTO: SEPARACIÓN DE NOMBRE E IDENTIFICADOR (@HANDLE) DEL ASESOR ===
-function parseAsesorDisplay(raw: string): { nombre: string; handle: string | null } {
-  const trimmed = String(raw || '').trim();
-  const match = trimmed.match(/^(.+?)\s*\((@[^)]+)\)$/);
-  if (match) {
-    return { nombre: match[1].trim(), handle: match[2].trim() };
-  }
-  return { nombre: trimmed, handle: null };
-}
-
+// === SEGMENTO: FORMATO DE FRANJA HORARIA ===
 function formatHourRangeLabel(hour: number): string {
   const hh = String(hour).padStart(2, '0');
   return `${hh}:00 - ${hh}:59`;
 }
 
-// === SEGMENTO: PROYECCIÓN ANALÍTICA CON DETECCIÓN DE AUTOAPROBACIÓN SQL + CONTEXTO ===
+// === SEGMENTO: PROYECCIÓN ANALÍTICA HOMOLOGADA ENTRE LAS 3 TABLAS ===
 function buildAnalyticsUnionSql(
   activeTables: TelegramTableName[],
   schema: CachedSchemaBundle,
@@ -109,7 +104,7 @@ function buildAnalyticsUnionSql(
   return branches.join('\nUNION ALL\n');
 }
 
-// === SEGMENTO: CÁLCULO DE KPIS, RANKING DE ASESORES, HORAS PICO Y AUTOAPROBACIÓN ===
+// === SEGMENTO: CÁLCULO DE KPIS, RANKING CONSOLIDADO POR ASESOR HOMOLOGADO Y HORAS PICO ===
 export async function getTelegramAnalytics(params: {
   startDate: string;
   endDate: string;
@@ -118,6 +113,7 @@ export async function getTelegramAnalytics(params: {
   estado: string;
   tipoSolicitud: string;
   asesor: string;
+  asesorRawList?: string[];
   hora: number | null;
   onlyAuto?: boolean;
   tzOffset: number;
@@ -126,15 +122,20 @@ export async function getTelegramAnalytics(params: {
   const qClean = cleanSearchToken(params.q);
   const tzOffset = Number.isInteger(params.tzOffset) ? params.tzOffset : -5;
   const onlyAuto = Boolean(params.onlyAuto);
-  const cacheKey = `tg_analytics_v2_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${params.hora}_${onlyAuto}_${tzOffset}`;
+  const hVer = getHomologacionCacheVersion();
+  const cacheKey = `tg_analytics_v3_h${hVer}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${params.hora}_${onlyAuto}_${tzOffset}`;
 
   if (!params.forceRefresh) {
     const cached = queryCache.get<any>(cacheKey);
     if (cached) return cached;
   }
 
-  const pool = await getTelegramSqlPool();
-  const schema = await getUnifiedTelegramSchema(Boolean(params.forceRefresh));
+  const [pool, schema, resolver] = await Promise.all([
+    getTelegramSqlPool(),
+    getUnifiedTelegramSchema(Boolean(params.forceRefresh)),
+    getHomologacionResolver(Boolean(params.forceRefresh)),
+  ]);
+
   const activeTables = TELEGRAM_TABLES.filter(
     (t) => (schema.schemasByTable.get(t)?.actualColByLower.size || 0) > 0
   );
@@ -144,6 +145,7 @@ export async function getTelegramAnalytics(params: {
     estado: params.estado,
     tipoSolicitud: params.tipoSolicitud,
     asesor: params.asesor,
+    asesorRawList: params.asesorRawList,
     hora: params.hora,
     onlyAuto,
     tzOffset,
@@ -152,7 +154,11 @@ export async function getTelegramAnalytics(params: {
     ignoreDates: params.ignoreDates,
   };
 
-  const asesoresFilters: FilterOptions = { ...fullFilters, asesor: 'TODOS' };
+  const asesoresFilters: FilterOptions = {
+    ...fullFilters,
+    asesor: 'TODOS',
+    asesorRawList: undefined,
+  };
   const horasFilters: FilterOptions = { ...fullFilters, hora: null, onlyAuto: false };
 
   const kpiUnion = buildAnalyticsUnionSql(activeTables, schema, fullFilters);
@@ -168,19 +174,19 @@ export async function getTelegramAnalytics(params: {
   const horasReq = pool.request();
   bindFilterInputs(horasReq, horasFilters);
 
-  const [kpiRes, asesoresRes, horasRes] = await Promise.all([
+  const [kpiByRawRes, asesoresRes, horasByRawRes] = await Promise.all([
     kpiReq.query(`
       SELECT
+        asesor_clean AS asesor_raw,
         COUNT_BIG(*) AS total_solicitudes,
-        SUM(CASE WHEN asesor_clean IS NOT NULL THEN 1 ELSE 0 END) AS atendidas_asesor,
         SUM(CASE WHEN auto_flag = 1 THEN 1 ELSE 0 END) AS autoaprobadas,
         SUM(CASE WHEN asesor_clean IS NULL AND auto_flag = 0 THEN 1 ELSE 0 END) AS sin_asesor,
-        COUNT(DISTINCT asesor_clean) AS asesores_activos,
         SUM(CASE WHEN asesor_clean IS NOT NULL AND resp_sec IS NOT NULL THEN 1 ELSE 0 END) AS con_respuesta,
-        AVG(CASE WHEN asesor_clean IS NOT NULL THEN CAST(resp_sec AS FLOAT) ELSE NULL END) AS avg_resp_sec,
+        SUM(CASE WHEN asesor_clean IS NOT NULL AND resp_sec IS NOT NULL THEN resp_sec ELSE 0 END) AS sum_resp_sec,
         SUM(CASE WHEN asesor_clean IS NOT NULL AND resp_sec IS NOT NULL AND resp_sec <= 300 THEN 1 ELSE 0 END) AS dentro_5m,
         SUM(CASE WHEN (asesor_clean IS NOT NULL AND resp_sec > 900) OR alerta15_flag = 1 THEN 1 ELSE 0 END) AS alertas_15m
       FROM (${kpiUnion}) AS k
+      GROUP BY asesor_clean
     `),
     asesoresReq.query(`
       SELECT
@@ -189,7 +195,7 @@ export async function getTelegramAnalytics(params: {
         SUM(CASE WHEN estado_clean LIKE '%aprobad%' OR estado_clean LIKE '%finaliz%' THEN 1 ELSE 0 END) AS aprobados,
         SUM(CASE WHEN estado_clean LIKE '%pendient%' THEN 1 ELSE 0 END) AS pendientes,
         COUNT_BIG(resp_sec) AS con_respuesta,
-        AVG(CAST(resp_sec AS FLOAT)) AS avg_resp_sec,
+        SUM(COALESCE(resp_sec, 0)) AS sum_resp_sec,
         MIN(resp_sec) AS min_resp_sec,
         MAX(resp_sec) AS max_resp_sec,
         SUM(CASE WHEN resp_sec IS NOT NULL AND resp_sec <= 300 THEN 1 ELSE 0 END) AS dentro_5m,
@@ -197,75 +203,195 @@ export async function getTelegramAnalytics(params: {
       FROM (${asesoresUnion}) AS a
       WHERE asesor_clean IS NOT NULL
       GROUP BY asesor_clean
-      ORDER BY total_casos DESC
     `),
     horasReq.query(`
       SELECT
         hora_slot AS hora,
+        asesor_clean AS asesor_raw,
         COUNT_BIG(*) AS total,
-        SUM(CASE WHEN asesor_clean IS NOT NULL THEN 1 ELSE 0 END) AS atendidas_asesor,
         SUM(CASE WHEN auto_flag = 1 THEN 1 ELSE 0 END) AS autoaprobadas,
         SUM(CASE WHEN estado_clean LIKE '%pendient%' THEN 1 ELSE 0 END) AS pendientes,
-        COUNT(DISTINCT asesor_clean) AS asesores_activos,
-        AVG(CASE WHEN asesor_clean IS NOT NULL THEN CAST(resp_sec AS FLOAT) ELSE NULL END) AS avg_resp_sec
+        SUM(CASE WHEN asesor_clean IS NOT NULL AND resp_sec IS NOT NULL THEN 1 ELSE 0 END) AS con_respuesta,
+        SUM(CASE WHEN asesor_clean IS NOT NULL AND resp_sec IS NOT NULL THEN resp_sec ELSE 0 END) AS sum_resp_sec
       FROM (${horasUnion}) AS h
       WHERE hora_slot IS NOT NULL AND hora_slot BETWEEN 0 AND 23
-      GROUP BY hora_slot
-      ORDER BY hora_slot ASC
+      GROUP BY hora_slot, asesor_clean
     `),
   ]);
 
-  const rawKpi = kpiRes.recordset?.[0] || {};
-  const totalAtendidasAllAsesores = (asesoresRes.recordset || []).reduce(
-    (acc: number, r: any) => acc + Number(r.total_casos || 0),
-    0
-  );
+  // === SEGMENTO: AGREGACIÓN GLOBAL DE KPIS CON CONTEO ÚNICO DE ASESORES HOMOLOGADOS ===
+  let totalSol = 0;
+  let atendidasGlobal = 0;
+  let totalAuto = 0;
+  let sinAsesorGlobal = 0;
+  let conRespGlobal = 0;
+  let sumRespGlobal = 0;
+  let dentro5mGlobal = 0;
+  let alertas15mGlobal = 0;
+  const activeHomologatedSet = new Set<string>();
 
-  const byAsesor = (asesoresRes.recordset || []).map((r: any) => {
-    const rawName = String(r.asesor_raw || '');
-    const { nombre, handle } = parseAsesorDisplay(rawName);
-    const totalCasos = Number(r.total_casos || 0);
-    const conResp = Number(r.con_respuesta || 0);
-    const dentro5m = Number(r.dentro_5m || 0);
+  for (const r of kpiByRawRes.recordset || []) {
+    const cnt = Number(r.total_solicitudes || 0);
+    totalSol += cnt;
+    totalAuto += Number(r.autoaprobadas || 0);
+    sinAsesorGlobal += Number(r.sin_asesor || 0);
+    conRespGlobal += Number(r.con_respuesta || 0);
+    sumRespGlobal += Number(r.sum_resp_sec || 0);
+    dentro5mGlobal += Number(r.dentro_5m || 0);
+    alertas15mGlobal += Number(r.alertas_15m || 0);
 
-    return {
-      asesorRaw: rawName,
-      asesorNombre: nombre,
-      asesorHandle: handle,
-      totalCasos,
-      sharePct:
-        totalAtendidasAllAsesores > 0
-          ? Number(((totalCasos / totalAtendidasAllAsesores) * 100).toFixed(1))
-          : 0,
-      aprobados: Number(r.aprobados || 0),
-      pendientes: Number(r.pendientes || 0),
-      conRespuesta: conResp,
-      avgRespuestaSeg:
-        r.avg_resp_sec !== null && r.avg_resp_sec !== undefined
-          ? Math.round(Number(r.avg_resp_sec))
-          : null,
-      minRespuestaSeg:
-        r.min_resp_sec !== null && r.min_resp_sec !== undefined ? Number(r.min_resp_sec) : null,
-      maxRespuestaSeg:
-        r.max_resp_sec !== null && r.max_resp_sec !== undefined ? Number(r.max_resp_sec) : null,
-      dentro5Min: dentro5m,
-      mayor15Min: Number(r.mayor_15m || 0),
-      sla5MinPct: conResp > 0 ? Number(((dentro5m / conResp) * 100).toFixed(1)) : 0,
-    };
-  });
-
-  const rawHourMap = new Map<number, any>();
-  let totalHourlyTraffic = 0;
-  for (const hr of horasRes.recordset || []) {
-    const hNum = Number(hr.hora);
-    const cnt = Number(hr.total || 0);
-    totalHourlyTraffic += cnt;
-    rawHourMap.set(hNum, hr);
+    if (r.asesor_raw !== null && r.asesor_raw !== undefined) {
+      atendidasGlobal += cnt;
+      const hom = resolver(String(r.asesor_raw));
+      activeHomologatedSet.add(hom.nombreCorto);
+    }
   }
 
-  const rankedHours = Array.from(rawHourMap.entries())
-    .filter(([, v]) => Number(v.total || 0) > 0)
-    .sort((a, b) => Number(b[1].total || 0) - Number(a[1].total || 0));
+  // === SEGMENTO: FUSIÓN DE MÉTRICAS POR NOMBRE CORTO HOMOLOGADO ===
+  interface AsesorAcc {
+    nombreCorto: string;
+    aliases: Set<string>;
+    allHomologado: boolean;
+    totalCasos: number;
+    aprobados: number;
+    pendientes: number;
+    conRespuesta: number;
+    sumRespSec: number;
+    minRespSec: number | null;
+    maxRespSec: number | null;
+    dentro5Min: number;
+    mayor15Min: number;
+  }
+
+  const groupedAsesores = new Map<string, AsesorAcc>();
+  let totalAtendidasAllAsesores = 0;
+
+  for (const r of asesoresRes.recordset || []) {
+    const rawName = String(r.asesor_raw || '').trim();
+    if (!rawName) continue;
+
+    const hom = resolver(rawName);
+    const groupKey = hom.nombreCorto.toLowerCase();
+    const casos = Number(r.total_casos || 0);
+    totalAtendidasAllAsesores += casos;
+
+    let acc = groupedAsesores.get(groupKey);
+    if (!acc) {
+      acc = {
+        nombreCorto: hom.nombreCorto,
+        aliases: new Set<string>(),
+        allHomologado: hom.isHomologado,
+        totalCasos: 0,
+        aprobados: 0,
+        pendientes: 0,
+        conRespuesta: 0,
+        sumRespSec: 0,
+        minRespSec: null,
+        maxRespSec: null,
+        dentro5Min: 0,
+        mayor15Min: 0,
+      };
+      groupedAsesores.set(groupKey, acc);
+    }
+
+    acc.aliases.add(rawName);
+    acc.allHomologado = acc.allHomologado && hom.isHomologado;
+    acc.totalCasos += casos;
+    acc.aprobados += Number(r.aprobados || 0);
+    acc.pendientes += Number(r.pendientes || 0);
+    acc.conRespuesta += Number(r.con_respuesta || 0);
+    acc.sumRespSec += Number(r.sum_resp_sec || 0);
+    acc.dentro5Min += Number(r.dentro_5m || 0);
+    acc.mayor15Min += Number(r.mayor_15m || 0);
+
+    if (r.min_resp_sec !== null && r.min_resp_sec !== undefined) {
+      const minV = Number(r.min_resp_sec);
+      acc.minRespSec = acc.minRespSec === null ? minV : Math.min(acc.minRespSec, minV);
+    }
+    if (r.max_resp_sec !== null && r.max_resp_sec !== undefined) {
+      const maxV = Number(r.max_resp_sec);
+      acc.maxRespSec = acc.maxRespSec === null ? maxV : Math.max(acc.maxRespSec, maxV);
+    }
+  }
+
+  const byAsesor = Array.from(groupedAsesores.values())
+    .sort((a, b) => b.totalCasos - a.totalCasos)
+    .map((acc) => {
+      const aliasesList = Array.from(acc.aliases);
+      return {
+        asesorRaw: acc.nombreCorto,
+        asesorNombre: acc.nombreCorto,
+        asesorHandle: aliasesList.length > 1 ? `${aliasesList.length} alias` : null,
+        aliases: aliasesList,
+        isHomologado: acc.allHomologado,
+        totalCasos: acc.totalCasos,
+        sharePct:
+          totalAtendidasAllAsesores > 0
+            ? Number(((acc.totalCasos / totalAtendidasAllAsesores) * 100).toFixed(1))
+            : 0,
+        aprobados: acc.aprobados,
+        pendientes: acc.pendientes,
+        conRespuesta: acc.conRespuesta,
+        avgRespuestaSeg:
+          acc.conRespuesta > 0 ? Math.round(acc.sumRespSec / acc.conRespuesta) : null,
+        minRespuestaSeg: acc.minRespSec,
+        maxRespuestaSeg: acc.maxRespSec,
+        dentro5Min: acc.dentro5Min,
+        mayor15Min: acc.mayor15Min,
+        sla5MinPct:
+          acc.conRespuesta > 0
+            ? Number(((acc.dentro5Min / acc.conRespuesta) * 100).toFixed(1))
+            : 0,
+      };
+    });
+
+  // === SEGMENTO: MATRIZ HORARIA (00H-23H) CON ASESORES ACTIVOS HOMOLOGADOS ===
+  interface HourAcc {
+    total: number;
+    atendidas: number;
+    autoaprobadas: number;
+    pendientes: number;
+    conResp: number;
+    sumRespSec: number;
+    homologatedAdvisors: Set<string>;
+  }
+
+  const hourAccMap = new Map<number, HourAcc>();
+  let totalHourlyTraffic = 0;
+
+  for (const hr of horasByRawRes.recordset || []) {
+    const hNum = Number(hr.hora);
+    let hAcc = hourAccMap.get(hNum);
+    if (!hAcc) {
+      hAcc = {
+        total: 0,
+        atendidas: 0,
+        autoaprobadas: 0,
+        pendientes: 0,
+        conResp: 0,
+        sumRespSec: 0,
+        homologatedAdvisors: new Set<string>(),
+      };
+      hourAccMap.set(hNum, hAcc);
+    }
+
+    const cnt = Number(hr.total || 0);
+    totalHourlyTraffic += cnt;
+    hAcc.total += cnt;
+    hAcc.autoaprobadas += Number(hr.autoaprobadas || 0);
+    hAcc.pendientes += Number(hr.pendientes || 0);
+    hAcc.conResp += Number(hr.con_respuesta || 0);
+    hAcc.sumRespSec += Number(hr.sum_resp_sec || 0);
+
+    if (hr.asesor_raw !== null && hr.asesor_raw !== undefined) {
+      hAcc.atendidas += cnt;
+      hAcc.homologatedAdvisors.add(resolver(String(hr.asesor_raw)).nombreCorto);
+    }
+  }
+
+  const rankedHours = Array.from(hourAccMap.entries())
+    .filter(([, v]) => v.total > 0)
+    .sort((a, b) => b[1].total - a[1].total);
 
   const peakRankMap = new Map<number, number>();
   rankedHours.slice(0, 3).forEach(([hNum], idx) => {
@@ -273,11 +399,11 @@ export async function getTelegramAnalytics(params: {
   });
 
   const byHora = Array.from({ length: 24 }, (_, h) => {
-    const row = rawHourMap.get(h);
-    const total = Number(row?.total || 0);
-    const atendidas = Number(row?.atendidas_asesor || 0);
-    const autoaprobadas = Number(row?.autoaprobadas || 0);
-    const asesoresAct = Number(row?.asesores_activos || 0);
+    const hAcc = hourAccMap.get(h);
+    const total = hAcc?.total || 0;
+    const atendidas = hAcc?.atendidas || 0;
+    const autoaprobadas = hAcc?.autoaprobadas || 0;
+    const asesoresAct = hAcc ? hAcc.homologatedAdvisors.size : 0;
 
     return {
       hora: h,
@@ -287,41 +413,32 @@ export async function getTelegramAnalytics(params: {
       atendidasAsesor: atendidas,
       autoaprobadas,
       autoaprobacionPct: total > 0 ? Number(((autoaprobadas / total) * 100).toFixed(1)) : 0,
-      pendientes: Number(row?.pendientes || 0),
+      pendientes: hAcc?.pendientes || 0,
       sinAsesor: Math.max(0, total - atendidas - autoaprobadas),
       asesoresActivos: asesoresAct,
       cargaPorAsesor: asesoresAct > 0 ? Number((atendidas / asesoresAct).toFixed(1)) : 0,
       avgRespuestaSeg:
-        row?.avg_resp_sec !== null && row?.avg_resp_sec !== undefined
-          ? Math.round(Number(row.avg_resp_sec))
-          : null,
+        hAcc && hAcc.conResp > 0 ? Math.round(hAcc.sumRespSec / hAcc.conResp) : null,
       peakRank: peakRankMap.get(h) || null,
     };
   });
 
   const topPeak = rankedHours.length > 0 ? byHora[rankedHours[0][0]] : null;
-  const conRespGlobal = Number(rawKpi.con_respuesta || 0);
-  const dentro5mGlobal = Number(rawKpi.dentro_5m || 0);
-  const totalSol = Number(rawKpi.total_solicitudes || 0);
-  const totalAuto = Number(rawKpi.autoaprobadas || 0);
 
   const payload = {
     ok: true,
     tzOffset,
     kpis: {
       totalSolicitudes: totalSol,
-      atendidasAsesor: Number(rawKpi.atendidas_asesor || 0),
+      atendidasAsesor: atendidasGlobal,
       autoaprobadas: totalAuto,
       autoaprobacionPct: totalSol > 0 ? Number(((totalAuto / totalSol) * 100).toFixed(1)) : 0,
-      sinAsesor: Number(rawKpi.sin_asesor || 0),
-      asesoresActivos: Number(rawKpi.asesores_activos || 0),
-      avgRespuestaSeg:
-        rawKpi.avg_resp_sec !== null && rawKpi.avg_resp_sec !== undefined
-          ? Math.round(Number(rawKpi.avg_resp_sec))
-          : null,
+      sinAsesor: sinAsesorGlobal,
+      asesoresActivos: activeHomologatedSet.size,
+      avgRespuestaSeg: conRespGlobal > 0 ? Math.round(sumRespGlobal / conRespGlobal) : null,
       sla5MinPct:
         conRespGlobal > 0 ? Number(((dentro5mGlobal / conRespGlobal) * 100).toFixed(1)) : 0,
-      alertas15Min: Number(rawKpi.alertas_15m || 0),
+      alertas15Min: alertas15mGlobal,
       peakHour: topPeak
         ? {
             hora: topPeak.hora,

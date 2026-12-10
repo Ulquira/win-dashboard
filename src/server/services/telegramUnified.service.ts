@@ -40,6 +40,7 @@ export interface FilterOptions {
   estado: string;
   tipoSolicitud: string;
   asesor?: string;
+  asesorRawList?: string[];
   hora?: number | null;
   onlyAuto?: boolean;
   tzOffset?: number;
@@ -210,7 +211,13 @@ export function bindFilterInputs(req: sql.Request, filters: FilterOptions): void
     req.input('tipoSolicitud', sql.NVarChar(100), filters.tipoSolicitud.trim());
   }
   if (filters.asesor && filters.asesor !== 'TODOS' && filters.asesor !== 'SIN_ASESOR') {
-    req.input('asesor', sql.NVarChar(180), filters.asesor.trim());
+    const rawList =
+      filters.asesorRawList && filters.asesorRawList.length > 0
+        ? filters.asesorRawList.slice(0, 40)
+        : [filters.asesor.trim()];
+    rawList.forEach((val, idx) => {
+      req.input(`asesor_${idx}`, sql.NVarChar(180), val.trim());
+    });
   }
   if (filters.hora !== undefined && filters.hora !== null && Number.isInteger(filters.hora)) {
     req.input('hora', sql.Int, filters.hora);
@@ -266,7 +273,14 @@ export function buildTableWhereSql(tblSchema: TableSchemaMap, filters: FilterOpt
         whereParts.push(`(${aBr} IS NULL OR LTRIM(RTRIM(${aBr})) IN ('', '-'))`);
       }
     } else if (asesorCol) {
-      whereParts.push(`LTRIM(RTRIM(${escBracket(asesorCol.actualName)})) = @asesor`);
+      const rawList =
+        filters.asesorRawList && filters.asesorRawList.length > 0
+          ? filters.asesorRawList.slice(0, 40)
+          : [filters.asesor.trim()];
+      const placeholders = rawList.map((_, idx) => `@asesor_${idx}`).join(', ');
+      whereParts.push(
+        `LTRIM(RTRIM(CAST(${escBracket(asesorCol.actualName)} AS NVARCHAR(180)))) IN (${placeholders})`
+      );
     } else {
       whereParts.push('1 = 0');
     }
@@ -488,6 +502,9 @@ export async function queryTelegramUnifiedRows(params: {
   estado: string;
   tipoSolicitud: string;
   asesor?: string;
+  asesorRawList?: string[];
+  homologateAsesor?: (raw: string) => string;
+  cacheVersion?: number;
   hora?: number | null;
   onlyAuto?: boolean;
   tzOffset?: number;
@@ -514,6 +531,7 @@ export async function queryTelegramUnifiedRows(params: {
     estado: params.estado,
     tipoSolicitud: params.tipoSolicitud,
     asesor: params.asesor || 'TODOS',
+    asesorRawList: params.asesorRawList,
     hora: params.hora ?? null,
     onlyAuto: Boolean(params.onlyAuto),
     tzOffset: params.tzOffset ?? -5,
@@ -576,18 +594,36 @@ export async function queryTelegramUnifiedRows(params: {
     }
   }
 
+  const asesorColName =
+    schema.unifiedColumns.find((c) => c.name.toLowerCase() === 'asesor_nombre')?.name || null;
+
+  const outColumns: { name: string; dataType: string }[] = [
+    { name: 'ORIGEN_TABLA', dataType: 'nvarchar' },
+  ];
+  for (const c of schema.unifiedColumns) {
+    if (asesorColName && c.name === asesorColName && params.homologateAsesor) {
+      outColumns.push({ name: 'ASESOR_HOMOLOGADO', dataType: 'nvarchar' });
+    }
+    outColumns.push({ name: c.name, dataType: c.displayType });
+  }
+
+  const enrichedRows =
+    asesorColName && params.homologateAsesor
+      ? pageRows.map((r) => ({
+          ...r,
+          ASESOR_HOMOLOGADO: params.homologateAsesor!(String(r[asesorColName] ?? '')),
+        }))
+      : pageRows;
+
   return {
     ok: true,
     origen: params.origen,
-    columns: [
-      { name: 'ORIGEN_TABLA', dataType: 'nvarchar' },
-      ...schema.unifiedColumns.map((c) => ({ name: c.name, dataType: c.displayType })),
-    ],
+    columns: outColumns,
     total,
     page,
     pageSize,
     totalPages: Math.max(1, Math.ceil(total / pageSize)),
-    rows: pageRows,
+    rows: enrichedRows,
   };
 }
 

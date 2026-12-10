@@ -9,8 +9,9 @@ import { TelegramHourlyControlTable } from './components/TelegramHourlyControlTa
 import { TelegramHourlyAutoApprovalChart } from './components/TelegramHourlyAutoApprovalChart';
 import { TelegramTableViewer } from './components/TelegramTableViewer';
 import { TelegramOrderDetailDrawer } from './components/TelegramOrderDetailDrawer';
+import { TelegramHomologacionPanel } from './components/TelegramHomologacionPanel';
 
-// === SEGMENTO: VISTA ORQUESTADORA DE BOT TELEGRAM CON PESTAÑAS SEPARADAS ===
+// === SEGMENTO: PROPIEDADES DE LA VISTA ORQUESTADORA BOT TELEGRAM ===
 export interface TelegramSolicitudesViewProps {
   startDate?: string;
   endDate?: string;
@@ -21,6 +22,7 @@ export interface TelegramSolicitudesViewProps {
   onSelectOrder?: (order: RealOrder) => void;
 }
 
+// === SEGMENTO: COMPONENTE PRINCIPAL CON PESTAÑAS (GRÁFICOS / DATOS / HOMOLOGACIÓN) ===
 export function TelegramSolicitudesView({
   startDate = '',
   endDate = '',
@@ -180,6 +182,9 @@ export function TelegramSolicitudesView({
           />
         </>
       )}
+
+      {/* === SEGMENTO: PESTAÑA 3 - TABLA DE CONTROL DE HOMOLOGACIÓN TB_NOMBRES === */}
+      {activeTab === 'homologacion' && <TelegramHomologacionPanel />}
     </div>
   );
 }

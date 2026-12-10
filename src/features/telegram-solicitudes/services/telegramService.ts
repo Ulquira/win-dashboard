@@ -3,6 +3,7 @@ import type { RealOrder } from '../../../types/dashboard';
 import type {
   TelegramAnalyticsResponse,
   TelegramByOrderResponse,
+  TelegramHomologacionResponse,
   TelegramOriginFilter,
   TelegramSummaryResponse,
   TelegramUnifiedDataResponse,
@@ -119,4 +120,30 @@ export function fetchTelegramHistoryByOrder(
   signal?: AbortSignal
 ): Promise<TelegramByOrderResponse> {
   return apiFetch(`/api/telegram-solicitudes/by-order/${ordenId}`, { signal });
+}
+
+// === SEGMENTO: CLIENTE HTTP PARA TABLA DE CONTROL DE HOMOLOGACIÓN DE ASESORES ===
+export function fetchTelegramHomologaciones(
+  refresh = false,
+  signal?: AbortSignal
+): Promise<TelegramHomologacionResponse> {
+  const qs = refresh ? '?refresh=true' : '';
+  return apiFetch(`/api/telegram-solicitudes/homologacion${qs}`, { signal });
+}
+
+export function saveTelegramHomologacion(payload: {
+  nombreRespondedor: string;
+  nombreCorto: string;
+}): Promise<TelegramHomologacionResponse> {
+  return apiFetch('/api/telegram-solicitudes/homologacion', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function removeTelegramHomologacion(id: number): Promise<TelegramHomologacionResponse> {
+  return apiFetch(`/api/telegram-solicitudes/homologacion/${id}`, {
+    method: 'DELETE',
+  });
 }

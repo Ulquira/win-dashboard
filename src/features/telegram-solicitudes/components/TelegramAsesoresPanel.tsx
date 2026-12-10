@@ -3,7 +3,7 @@ import { Users, Search, ArrowUpDown, UserX } from 'lucide-react';
 import type { TelegramAsesorMetric } from '../types/telegram.types';
 import { formatDurationSeconds, getSlaDurationBadgeCls } from '../utils/contextParser';
 
-// === SEGMENTO: PANEL DE CONTROL DE ATENCIÓN Y TIEMPO PROMEDIO POR ASESOR ===
+// === SEGMENTO: PANEL DE CONTROL DE ATENCIÓN POR ASESOR HOMOLOGADO ===
 interface TelegramAsesoresPanelProps {
   asesores: TelegramAsesorMetric[];
   sinAsesorCount: number;
@@ -37,7 +37,11 @@ export function TelegramAsesoresPanel({
   const visibleAsesores = useMemo(() => {
     const q = search.trim().toLowerCase();
     const filtered = q
-      ? asesores.filter((a) => a.asesorRaw.toLowerCase().includes(q))
+      ? asesores.filter(
+          (a) =>
+            a.asesorNombre.toLowerCase().includes(q) ||
+            (a.aliases || []).some((al) => al.toLowerCase().includes(q))
+        )
       : asesores;
 
     const factor = sortAsc ? 1 : -1;
@@ -60,9 +64,8 @@ export function TelegramAsesoresPanel({
   );
 
   return (
-    <div className="bg-white border border-slate-100 rounded-2xl p-5 shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] flex flex-col justify-between space-y-3.5">
+    <div className="bg-white border border-slate-100 rounded-2xl p-5 shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] flex flex-col justify-between space-y-3.5 h-full">
       <div className="space-y-3">
-        {/* CABECERA Y BUSCADOR DE ASESOR */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div className="flex items-center gap-2">
             <div className="p-2 rounded-xl bg-sky-50 text-sky-600">
@@ -73,7 +76,7 @@ export function TelegramAsesoresPanel({
                 Control de Atención por Asesor ({asesores.length})
               </h3>
               <p className="text-[10.5px] text-slate-400">
-                Casos atendidos y demora promedio • Clic para filtrar
+                Nombres homologados • Clic para filtrar
               </p>
             </div>
           </div>
@@ -106,12 +109,11 @@ export function TelegramAsesoresPanel({
           </div>
         </div>
 
-        {/* TABLA RANKING DE ASESORES */}
         <div className="overflow-x-auto max-h-[380px] border border-slate-100 rounded-xl">
           <table className="w-full text-xs">
             <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-[10px] font-bold uppercase text-slate-500">
               <tr>
-                <th className="py-2.5 px-3 text-left">Asesor</th>
+                <th className="py-2.5 px-3 text-left">Asesor Homologado</th>
                 <th className="py-2.5 px-2.5 text-right">
                   <button
                     type="button"
@@ -150,18 +152,31 @@ export function TelegramAsesoresPanel({
               {visibleAsesores.map((a) => {
                 const isSelected = selectedAsesor === a.asesorRaw;
                 const barWidth = Math.max(4, Math.round((a.totalCasos / maxCasos) * 100));
+                const aliasTooltip =
+                  a.aliases && a.aliases.length > 0
+                    ? `Alias en Telegram: ${a.aliases.join(' | ')}`
+                    : a.asesorNombre;
 
                 return (
                   <tr
                     key={a.asesorRaw}
                     onClick={() => onSelectAsesor(a.asesorRaw)}
+                    title={aliasTooltip}
                     className={`cursor-pointer transition ${
                       isSelected ? 'bg-[#FFF0E5]/75' : 'hover:bg-slate-50/90'
                     }`}
                   >
-                    <td className="py-2 px-3 max-w-[200px]">
-                      <div className="font-bold text-slate-900 truncate" title={a.asesorRaw}>
-                        {a.asesorNombre}
+                    <td className="py-2 px-3 max-w-[205px]">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-bold text-slate-900 truncate">
+                          {a.asesorNombre}
+                        </span>
+                        {a.isHomologado === false && (
+                          <span
+                            className="w-2 h-2 rounded-full bg-amber-500 shrink-0"
+                            title="Sin regla en TB_Nombres"
+                          />
+                        )}
                       </div>
                       <div className="flex items-center gap-1.5 mt-0.5">
                         <div className="w-16 h-1.5 bg-slate-100 rounded-full overflow-hidden shrink-0">

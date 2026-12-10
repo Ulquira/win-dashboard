@@ -3,6 +3,7 @@ import {
   Bot,
   Database,
   BarChart3,
+  Users,
   RotateCcw,
   Calendar,
   Search,
@@ -12,7 +13,7 @@ import {
 import type { TelegramSummaryResponse } from '../types/telegram.types';
 
 // === SEGMENTO: TIPOS Y PROPIEDADES DE CABECERA CON NAVEGACIÓN POR PESTAÑAS ===
-export type BotTelegramTab = 'graficos' | 'datos';
+export type BotTelegramTab = 'graficos' | 'datos' | 'homologacion';
 
 interface TelegramUnifiedHeaderProps {
   activeTab: BotTelegramTab;
@@ -126,6 +127,19 @@ export function TelegramUnifiedHeader({
               >
                 {fmt(currentCount)}
               </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onChangeTab('homologacion')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[11.5px] font-extrabold transition cursor-pointer ${
+                activeTab === 'homologacion'
+                  ? 'bg-white text-[#FF5500] shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Users size={13} />
+              <span>Homologación</span>
             </button>
           </div>
         </div>
