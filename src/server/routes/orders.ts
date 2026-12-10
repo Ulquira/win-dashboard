@@ -252,12 +252,73 @@ router.get('/orders/search', async (req: Request, res: Response) => {
         pkParams.push(...ordSrvFilter.params);
       }
 
+      // === SEGMENTO: CONSULTA PK EN MAT_FUNNEL CON FALLBACK EN VIVO A VW_WINORDETRABA ===
       const [pkRows]: any = await pool.query(
         `SELECT v.orden_id FROM mat_funnel_casos_360 v WHERE ${pkClauses.join(' AND ')} LIMIT 1`,
         pkParams
       );
       const matchedIds = (pkRows || []).map((r: any) => Number(r.orden_id));
-      const orders = await hydrateOrdersByIds(matchedIds);
+      let orders = await hydrateOrdersByIds(matchedIds);
+
+      if (orders.length === 0) {
+        try {
+          const [liveRows]: any = await pool.query(
+            `
+            SELECT
+              w.OrdenId AS orden_id,
+              w.CodiSegui AS ticket,
+              w.CodiSegui AS codi_segui_ot,
+              w.CodiSeguiClien AS codi_segui_clien,
+              w.CodiClien AS codi_clien,
+              COALESCE(w.Cliente, 'Cliente WIN') AS cliente,
+              COALESCE(w.TeleMovilNume, '') AS telefono,
+              COALESCE(w.\`Número Documento\`, '') AS numero_documento,
+              COALESCE(w.Producto, '') AS producto,
+              COALESCE(w.TipoTraba, w.\`Motivo Trabajo\`, '') AS tipo_trabajo,
+              COALESCE(NULLIF(TRIM(w.EstadoOT), ''), NULLIF(TRIM(w.Estado), ''), 'AGENDADA') AS estado_ot,
+              COALESCE(w.FVisita, '-') AS fecha_solicitud_fmt,
+              COALESCE(w.\`Sector Operativo\`, 'SIN SECTOR') AS sector_operativo,
+              COALESCE(w.Localidad, w.Provincia, '-') AS distrito,
+              COALESCE(w.Direccion, '') AS direccion_cliente,
+              COALESCE(w.Proveedeor, 'SIN PARTNER') AS partner,
+              COALESCE(w.Proveedeor, 'SIN PARTNER') AS proveedor_ot,
+              COALESCE(w.Cuadrilla, 'SIN CUADRILLA') AS cuadrilla,
+              COALESCE(w.Cuadrilla, 'SIN CUADRILLA') AS cuadrilla_completa,
+              COALESCE(w.IdenServi, '') AS plan_contratado,
+              w.\`Diagnóstico Técnico\` AS diagnostico_tecnico,
+              w.\`Observaciones Tareas\` AS observaciones_tareas,
+              w.\`Historial Estados\` AS historial_estados,
+              w.\`Datos Técnicos\` AS datos_tecnicos,
+              w.Georeferencia AS georeferencia_cliente,
+              w.\`Motivo Finalización\` AS motivo_finalizacion
+            FROM vw_winordetraba w
+            WHERE w.OrdenId = ?
+            LIMIT 1
+            `,
+            [targetId]
+          );
+          if (Array.isArray(liveRows) && liveRows[0]) {
+            const lr = liveRows[0];
+            orders = [
+              {
+                ...lr,
+                se_envio_wsp: 'NO',
+                estado_wsp: 'NO ENVIADO',
+                ingreso_tracking: 'NO',
+                link_tracking: '',
+                servicio_tipo: classifyOrderServiceType(
+                  lr.producto,
+                  '',
+                  getServicioToTipoMap(),
+                  lr.tipo_trabajo
+                ),
+              },
+            ];
+          }
+        } catch (liveErr: any) {
+          console.warn('⚠️ Fallback live vw_winordetraba omitido:', liveErr.message);
+        }
+      }
 
       return res.json({
         ok: true,

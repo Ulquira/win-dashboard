@@ -10,8 +10,13 @@ import {
   X,
 } from 'lucide-react';
 import type { TelegramColumnMeta } from '../types/telegram.types';
+import {
+  formatSqlDateTime,
+  getTelegramEstadoBadgeCls,
+  parseContextColumn,
+} from '../utils/contextParser';
 
-// === SEGMENTO: PROPIEDADES Y EXTRACTOR DE JSON DE LA COLUMNA CONTEXTO ===
+// === SEGMENTO: PROPIEDADES DEL VISOR TABULAR PRINCIPAL ===
 interface TelegramTableViewerProps {
   columns: TelegramColumnMeta[];
   rows: Record<string, any>[];
@@ -23,67 +28,9 @@ interface TelegramTableViewerProps {
   onChangeSearch: (val: string) => void;
   onChangePage: (p: number) => void;
   onRefresh: () => void;
-  onOpenOrdenId?: (ordenId: number, contextMeta: Record<string, any>) => void;
+  onSelectRow: (row: Record<string, any>) => void;
 }
 
-interface ParsedContextInfo {
-  ordenId: number | null;
-  nombre: string | null;
-  prettyJson: string | null;
-  rawObj: Record<string, any>;
-}
-
-function parseContextColumn(raw: unknown): ParsedContextInfo {
-  if (!raw || typeof raw !== 'string') {
-    return { ordenId: null, nombre: null, prettyJson: null, rawObj: {} };
-  }
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith('{')) {
-    return { ordenId: null, nombre: null, prettyJson: null, rawObj: {} };
-  }
-  try {
-    const obj = JSON.parse(trimmed);
-    const rawOrd = obj?.orden_id ?? obj?.ordenId ?? obj?.OrdenId ?? obj?.orden ?? null;
-    const numOrd = rawOrd && /^\d+$/.test(String(rawOrd).trim()) ? Number(rawOrd) : null;
-    const nombre = obj?.nombre ?? obj?.tecnico ?? obj?.cuadrilla ?? obj?.cliente ?? null;
-    return {
-      ordenId: numOrd,
-      nombre: nombre ? String(nombre) : null,
-      prettyJson: JSON.stringify(obj, null, 2),
-      rawObj: obj || {},
-    };
-  } catch {
-    return { ordenId: null, nombre: null, prettyJson: trimmed, rawObj: {} };
-  }
-}
-
-function formatCellValue(val: unknown): string {
-  if (val === null || val === undefined) return '-';
-  if (typeof val === 'boolean') return val ? 'true' : 'false';
-  if (val instanceof Date) return val.toISOString().replace('T', ' ').slice(0, 19);
-  if (typeof val === 'object') return JSON.stringify(val);
-  const str = String(val);
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(str)) {
-    return str.replace('T', ' ').slice(0, 19);
-  }
-  return str || '-';
-}
-
-function getEstadoBadgeCls(raw: unknown): string {
-  const st = String(raw || '').trim().toLowerCase();
-  if (st.includes('aprobad') || st.includes('finaliz') || st.includes('complet')) {
-    return 'bg-emerald-100 text-emerald-800 border-emerald-200';
-  }
-  if (st.includes('pendient') || st.includes('espera')) {
-    return 'bg-amber-100 text-amber-800 border-amber-200';
-  }
-  if (st.includes('rechaz') || st.includes('cancel') || st.includes('error')) {
-    return 'bg-rose-100 text-rose-800 border-rose-200';
-  }
-  return 'bg-slate-100 text-slate-700 border-slate-200';
-}
-
-// === SEGMENTO: TABLA PRINCIPAL CONSOLIDADA DE SOLICITUDES ===
 export function TelegramTableViewer({
   columns,
   rows,
@@ -95,7 +42,7 @@ export function TelegramTableViewer({
   onChangeSearch,
   onChangePage,
   onRefresh,
-  onOpenOrdenId,
+  onSelectRow,
 }: TelegramTableViewerProps) {
   const [inspectedJson, setInspectedJson] = useState<{ title: string; content: string } | null>(
     null
@@ -119,7 +66,7 @@ export function TelegramTableViewer({
       const rowCells = [
         ctx?.ordenId ? String(ctx.ordenId) : '',
         ctx?.nombre ? `"${ctx.nombre.replace(/"/g, '""')}"` : '',
-        ...visibleColumns.map((col) => `"${formatCellValue(r[col.name]).replace(/"/g, '""')}"`),
+        ...visibleColumns.map((col) => `"${formatSqlDateTime(r[col.name]).replace(/"/g, '""')}"`),
       ];
       lines.push(rowCells.join(';'));
     }
@@ -135,7 +82,7 @@ export function TelegramTableViewer({
 
   return (
     <div className="bg-white border border-slate-100 rounded-2xl p-5 shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] space-y-4">
-      {/* === SEGMENTO: BARRA DE BÚSQUEDA Y ACCIONES === */}
+      {/* === SEGMENTO: BARRA DE BÚSQUEDA Y EXPORTACIÓN === */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3.5 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FFF0E5] text-[#FF5500] font-semibold text-[11px]">
@@ -179,7 +126,7 @@ export function TelegramTableViewer({
         </div>
       </div>
 
-      {/* === SEGMENTO: LISTADO TABULAR === */}
+      {/* === SEGMENTO: TABLA INTERACTIVA CON APERTURA DE DESGLOSE === */}
       <div className="overflow-x-auto max-h-[580px] border border-slate-100 rounded-xl">
         <table className="w-full text-xs">
           <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-[10.5px] font-semibold uppercase text-slate-600">
@@ -188,7 +135,7 @@ export function TelegramTableViewer({
                 <th className="py-2.5 px-3 text-left whitespace-nowrap bg-orange-50/60 text-[#FF5500]">
                   <div>Orden / Solicitante</div>
                   <div className="text-[9px] font-normal lowercase text-slate-400">
-                    contexto
+                    clic para ver desglose
                   </div>
                 </th>
               )}
@@ -212,21 +159,20 @@ export function TelegramTableViewer({
               const ctx = contextColName ? parseContextColumn(row[contextColName]) : null;
 
               return (
-                <tr key={idx} className="hover:bg-slate-50/90 transition">
+                <tr
+                  key={idx}
+                  onClick={() => onSelectRow(row)}
+                  className="hover:bg-[#FFF0E5]/40 transition cursor-pointer"
+                >
                   {contextColName && (
                     <td className="py-2 px-3 whitespace-nowrap bg-orange-50/20">
                       {ctx?.ordenId ? (
-                        <button
-                          type="button"
-                          onClick={() => onOpenOrdenId?.(ctx.ordenId!, ctx.rawObj)}
-                          className="inline-flex items-center gap-1 font-extrabold text-[#FF5500] hover:underline cursor-pointer"
-                          title="Abrir ficha 360 de la Orden"
-                        >
+                        <span className="inline-flex items-center gap-1 font-extrabold text-[#FF5500] hover:underline">
                           <span>#{ctx.ordenId}</span>
                           <ExternalLink size={11} />
-                        </button>
+                        </span>
                       ) : (
-                        <span className="text-slate-400">-</span>
+                        <span className="text-slate-500 font-semibold">Ver detalle</span>
                       )}
                       {ctx?.nombre && (
                         <div
@@ -242,13 +188,13 @@ export function TelegramTableViewer({
                   {visibleColumns.map((col) => {
                     const colLower = col.name.toLowerCase();
                     const rawVal = row[col.name];
-                    const formatted = formatCellValue(rawVal);
+                    const formatted = formatSqlDateTime(rawVal);
 
                     if (colLower === 'estado') {
                       return (
                         <td key={col.name} className="py-2 px-3 whitespace-nowrap">
                           <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${getEstadoBadgeCls(
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${getTelegramEstadoBadgeCls(
                               rawVal
                             )}`}
                           >
@@ -263,14 +209,15 @@ export function TelegramTableViewer({
                         <td key={col.name} className="py-2 px-3 max-w-[260px] whitespace-nowrap">
                           <button
                             type="button"
-                            onClick={() =>
+                            onClick={(e) => {
+                              e.stopPropagation();
                               setInspectedJson({
-                                title: `Contexto Solicitud #${row.ID ?? row.id ?? idx + 1}`,
+                                title: `JSON Crudo Solicitud #${row.ID ?? row.id ?? idx + 1}`,
                                 content: ctx.prettyJson!,
-                              })
-                            }
+                              });
+                            }}
                             className="text-left text-slate-600 hover:text-[#FF5500] truncate max-w-[240px] block cursor-pointer font-mono text-[11px]"
-                            title="Clic para inspeccionar JSON completo"
+                            title="Clic para ver JSON crudo"
                           >
                             {formatted}
                           </button>
@@ -326,7 +273,7 @@ export function TelegramTableViewer({
         </div>
       </div>
 
-      {/* === SEGMENTO: VISOR MODAL DEL JSON CONTEXTO === */}
+      {/* === SEGMENTO: MODAL OPCIONAL DE JSON CRUDO === */}
       {inspectedJson && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4"

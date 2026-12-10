@@ -3,13 +3,14 @@ import { requireAuth } from '../auth/middleware';
 import {
   getTelegramUnifiedSummary,
   isAllowedTelegramTable,
+  queryTelegramRequestsByOrderId,
   queryTelegramUnifiedRows,
   type TelegramOriginFilter,
 } from '../services/telegramUnified.service';
 
 const router = Router();
 
-// === SEGMENTO: ENDPOINT DE RESUMEN UNIFICADO Y AGREGACIONES DE LAS 3 TABLAS ===
+// === SEGMENTO: ENDPOINT DE RESUMEN UNIFICADO Y AGREGACIONES ===
 router.get('/telegram-solicitudes/summary', async (req: Request, res: Response) => {
   const user = requireAuth(req, res);
   if (!user) return;
@@ -24,7 +25,26 @@ router.get('/telegram-solicitudes/summary', async (req: Request, res: Response) 
   }
 });
 
-// === SEGMENTO: ENDPOINT UNIFICADO (solicitudes3 + solicitudes2 + solicitudes) ===
+// === SEGMENTO: ENDPOINT HISTORIAL DE SOLICITUDES POR ORDEN_ID ===
+router.get('/telegram-solicitudes/by-order/:ordenId', async (req: Request, res: Response) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+
+  const ordenId = Number(String(req.params.ordenId || '').replace(/\D/g, ''));
+  if (!ordenId) {
+    return res.status(400).json({ ok: false, error: 'Número de orden inválido' });
+  }
+
+  try {
+    const payload = await queryTelegramRequestsByOrderId(ordenId);
+    return res.json(payload);
+  } catch (err: any) {
+    console.error('❌ Error en /api/telegram-solicitudes/by-order:', err.message);
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// === SEGMENTO: ENDPOINT DE TABLA PRINCIPAL UNIFICADA ===
 router.get('/telegram-solicitudes/unified', async (req: Request, res: Response) => {
   const user = requireAuth(req, res);
   if (!user) return;

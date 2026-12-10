@@ -1,4 +1,4 @@
-// === SEGMENTO: TIPOS DEL MÓDULO UNIFICADO SOLICITUDES TELEGRAM ===
+// === SEGMENTO: TIPOS DEL MÓDULO UNIFICADO Y DESGLOSE DE ORDEN TELEGRAM ===
 export type TelegramTableName = 'solicitudes3' | 'solicitudes2' | 'solicitudes';
 export type TelegramOriginFilter = 'ALL' | TelegramTableName;
 
@@ -38,5 +38,11 @@ export interface TelegramUnifiedDataResponse {
   page: number;
   pageSize: number;
   totalPages: number;
+  rows: Record<string, any>[];
+}
+
+export interface TelegramByOrderResponse {
+  ok: boolean;
+  ordenId: number;
   rows: Record<string, any>[];
 }

@@ -480,3 +480,86 @@ export async function queryTelegramUnifiedRows(params: {
     rows: rowsRes.recordset || [],
   };
 }
+
+// === SEGMENTO: HISTORIAL DE SOLICITUDES TELEGRAM ASOCIADAS A UN ORDEN_ID ===
+export async function queryTelegramRequestsByOrderId(ordenId: number) {
+  const pool = await getTelegramSqlPool();
+  const schema = await getUnifiedTelegramSchema(false);
+  const needle = String(ordenId);
+
+  const activeTables = TELEGRAM_TABLES.filter(
+    (t) => (schema.schemasByTable.get(t)?.actualColByLower.size || 0) > 0
+  );
+
+  const branches: string[] = [];
+
+  for (const table of activeTables) {
+    const tblSchema = schema.schemasByTable.get(table)!;
+    const ctxCol = tblSchema.actualColByLower.get('contexto');
+    if (!ctxCol) continue;
+
+    const selectCols: string[] = [`CAST('${table}' AS NVARCHAR(30)) AS [ORIGEN_TABLA]`];
+    for (const uCol of schema.unifiedColumns) {
+      const actual = tblSchema.actualColByLower.get(uCol.name.toLowerCase());
+      if (actual) {
+        selectCols.push(
+          `TRY_CAST(${escBracket(actual.actualName)} AS ${uCol.sqlCastType}) AS ${escBracket(uCol.name)}`
+        );
+      } else {
+        selectCols.push(`CAST(NULL AS ${uCol.sqlCastType}) AS ${escBracket(uCol.name)}`);
+      }
+    }
+
+    const branchDate = schema.primaryDateCol
+      ? tblSchema.actualColByLower.get(schema.primaryDateCol.toLowerCase())
+      : null;
+    const branchId = tblSchema.actualColByLower.get(schema.primaryIdCol.toLowerCase());
+    const orderCols: string[] = [];
+    if (branchDate) orderCols.push(`${escBracket(branchDate.actualName)} DESC`);
+    if (branchId) orderCols.push(`${escBracket(branchId.actualName)} DESC`);
+
+    branches.push(`SELECT * FROM (
+      SELECT TOP (25) ${selectCols.join(', ')}
+      FROM dbo.${escBracket(table)}
+      WHERE CHARINDEX(@needle, CAST(${escBracket(ctxCol.actualName)} AS NVARCHAR(MAX))) > 0
+      ${orderCols.length > 0 ? `ORDER BY ${orderCols.join(', ')}` : ''}
+    ) AS sub_ord_${table}`);
+  }
+
+  if (branches.length === 0) {
+    return { ok: true, ordenId, rows: [] };
+  }
+
+  const outerOrder: string[] = [];
+  if (schema.primaryDateCol) outerOrder.push(`${escBracket(schema.primaryDateCol)} DESC`);
+  outerOrder.push(`${escBracket(schema.primaryIdCol)} DESC`);
+
+  const req = pool.request();
+  req.input('needle', sql.NVarChar(32), needle);
+
+  const res = await req.query(`
+    SELECT TOP (40) *
+    FROM (${branches.join('\nUNION ALL\n')}) AS u_ord
+    ORDER BY ${outerOrder.join(', ')}
+  `);
+
+  const exactRows = (res.recordset || []).filter((r: any) => {
+    const rawCtx = String(r.CONTEXTO ?? r.contexto ?? '');
+    if (!rawCtx.includes(needle)) return false;
+    try {
+      const parsed = JSON.parse(rawCtx);
+      const idVal = String(
+        parsed?.orden_id ?? parsed?.ordenId ?? parsed?.OrdenId ?? parsed?.orden ?? ''
+      ).trim();
+      return idVal === needle;
+    } catch {
+      return true;
+    }
+  });
+
+  return {
+    ok: true,
+    ordenId,
+    rows: exactRows,
+  };
+}

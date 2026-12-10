@@ -1,16 +1,19 @@
+import { useState } from 'react';
 import { AlertCircle } from 'lucide-react';
-import { apiFetch } from '../../config/api';
 import type { RealOrder } from '../../types/dashboard';
 import { useTelegramSolicitudes } from './hooks/useTelegramSolicitudes';
 import { TelegramUnifiedHeader } from './components/TelegramUnifiedHeader';
 import { TelegramTableViewer } from './components/TelegramTableViewer';
+import { TelegramOrderDetailDrawer } from './components/TelegramOrderDetailDrawer';
 
-// === SEGMENTO: VISTA PRINCIPAL DE SOLICITUDES TELEGRAM ===
+// === SEGMENTO: VISTA ORQUESTADORA DE SOLICITUDES TELEGRAM Y DRAWER DE DESGLOSE ===
 interface TelegramSolicitudesViewProps {
   onSelectOrder?: (order: RealOrder) => void;
 }
 
 export function TelegramSolicitudesView({ onSelectOrder }: TelegramSolicitudesViewProps) {
+  const [selectedRow, setSelectedRow] = useState<Record<string, any> | null>(null);
+
   const {
     estadoFilter,
     updateEstado,
@@ -34,47 +37,6 @@ export function TelegramSolicitudesView({ onSelectOrder }: TelegramSolicitudesVi
     rowsError,
     refetchAll,
   } = useTelegramSolicitudes();
-
-  const handleOpenOrdenFromContext = async (ordenId: number, ctxObj: Record<string, any>) => {
-    if (!onSelectOrder) return;
-
-    onSelectOrder({
-      orden_id: ordenId,
-      ticket: String(ctxObj.ticket || ctxObj.codisegui || ''),
-      cliente: String(ctxObj.cliente || '-'),
-      telefono: String(ctxObj.telefono || ''),
-      producto: String(ctxObj.tipo || ctxObj.servicio || '-'),
-      servicio_tipo: String(ctxObj.servicio || ''),
-      tipo_trabajo: String(ctxObj.motivo || ''),
-      estado_ot: 'Consultando...',
-      fecha_solicitud_fmt: '-',
-      sector_operativo: String(ctxObj.sector || '-'),
-      distrito: String(ctxObj.distrito || '-'),
-      partner: String(ctxObj.partner || '-'),
-      cuadrilla: String(ctxObj.nombre || ctxObj.cuadrilla || '-'),
-      se_envio_wsp: 'NO',
-      estado_wsp: '',
-      ingreso_tracking: 'NO',
-      link_tracking: '',
-    });
-
-    try {
-      const sp = new URLSearchParams({
-        service: 'Todos los servicios',
-        orden: String(ordenId),
-        exactOrden: 'true',
-        ignoreDates: 'true',
-        page: '1',
-        pageSize: '1',
-      });
-      const res: any = await apiFetch(`/api/orders/search?${sp.toString()}`);
-      if (Array.isArray(res?.orders) && res.orders[0]) {
-        onSelectOrder(res.orders[0]);
-      }
-    } catch {
-      // Mantiene los datos extraídos del contexto si la orden no existe en MySQL
-    }
-  };
 
   return (
     <div className="space-y-5">
@@ -121,7 +83,13 @@ export function TelegramSolicitudesView({ onSelectOrder }: TelegramSolicitudesVi
         onChangeSearch={setSearchInput}
         onChangePage={setPage}
         onRefresh={refetchAll}
-        onOpenOrdenId={onSelectOrder ? handleOpenOrdenFromContext : undefined}
+        onSelectRow={setSelectedRow}
+      />
+
+      <TelegramOrderDetailDrawer
+        selectedRow={selectedRow}
+        onClose={() => setSelectedRow(null)}
+        onOpenGlobalDrawer={onSelectOrder}
       />
     </div>
   );

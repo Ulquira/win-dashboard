@@ -1097,7 +1097,7 @@ export default function App() {
             />
           )}
 
-          {/* === SEGMENTO: RENDERIZADO DE SOLICITUDES TELEGRAM (SQL SERVER) === */}
+          {/* === SEGMENTO: RENDERIZADO DE SOLICITUDES TELEGRAM CON ENLACE A FICHA 360 === */}
           {activeNav === 'Solicitudes Telegram' && canSeeView('Solicitudes Telegram') && (
             <TelegramSolicitudesView onSelectOrder={setSelectedOrder} />
           )}
