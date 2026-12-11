@@ -54,7 +54,11 @@ export interface AssistantQueryOutput {
 }
 
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
-const GEMINI_MODEL = (process.env.GEMINI_MODEL || 'gemini-2.5-flash-lite').trim();
+const GEMINI_MODEL = (
+  process.env.GEMINI_ASSISTANT_MODEL ||
+  process.env.GEMINI_MODEL ||
+  'gemini-2.5-flash'
+).trim();
 
 // === SEGMENTO: FECHA ACTUAL EN ZONA HORARIA PERÚ (AMERICA/LIMA) ===
 function getLimaReferenceDates(): { today: string; yesterday: string; last7Days: string } {
