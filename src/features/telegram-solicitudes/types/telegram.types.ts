@@ -1,4 +1,4 @@
-// === SEGMENTO: TIPOS DEL MÓDULO UNIFICADO, HOMOLOGACIÓN CON CARGO Y PANEL DE CONTROL ===
+// === SEGMENTO: TIPOS BASE DE TABLAS Y RESUMEN UNIFICADO ===
 export type TelegramTableName = 'solicitudes3' | 'solicitudes2' | 'solicitudes';
 export type TelegramOriginFilter = 'ALL' | TelegramTableName;
 export type TelegramCargo = 'Asesor' | 'Supervisor';
@@ -49,6 +49,7 @@ export interface TelegramByOrderResponse {
   rows: Record<string, any>[];
 }
 
+// === SEGMENTO: TIPOS DE MÉTRICAS DE ASESORES Y HOMOLOGACIÓN CON CARGO ===
 export interface TelegramAsesorMetric {
   asesorRaw: string;
   asesorNombre: string;
@@ -110,6 +111,7 @@ export interface TelegramHomologacionStatsResponse {
   unmapped: TelegramUnmappedAsesor[];
 }
 
+// === SEGMENTO: TIPOS DE TRAMOS HORARIOS, KPIS, LÍNEA DE CALOR Y TOKENS ===
 export type TelegramIntervalMinutes = 60 | 30 | 15;
 
 export interface TelegramHoraMetric {
@@ -178,6 +180,16 @@ export interface TelegramTokenStatsResponse {
   tokenStats: TelegramTokenStats;
 }
 
+export interface TelegramAsesorHeatmapRow {
+  asesorRaw: string;
+  asesorNombre: string;
+  cargo: TelegramCargo;
+  isHomologado: boolean;
+  totalDia: number;
+  peakSlotCount: number;
+  slots: Record<number, number>;
+}
+
 export interface TelegramAnalyticsResponse {
   ok: boolean;
   tzOffset: number;
@@ -187,4 +199,5 @@ export interface TelegramAnalyticsResponse {
   kpis: TelegramAnalyticsKpis;
   byAsesor: TelegramAsesorMetric[];
   byHora: TelegramHoraMetric[];
+  heatmapByAsesor?: TelegramAsesorHeatmapRow[];
 }
