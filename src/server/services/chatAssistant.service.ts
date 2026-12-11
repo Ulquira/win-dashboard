@@ -91,7 +91,6 @@ function extractIdentifierCandidates(
     return Array.from(new Set(direct)).slice(0, 4);
   }
 
-  // Si el usuario aclara "es un DNI" o "es código de seguimiento", rescatar el número del turno previo
   if (
     message.trim().length <= 60 &&
     /\b(dni|documento|cod|c[oó]digo|orden|ticket|celular|tel[eé]fono)\b/i.test(message)
@@ -163,7 +162,6 @@ async function resolveUniversalOrderIds(rawTokens: (string | number)[]): Promise
     const phone9 = digitsOnly.length >= 9 ? digitsOnly.slice(-9) : '';
     const phone51 = phone9 ? `51${phone9}` : '';
 
-    // 1. Condiciones en mat_funnel_casos_360
     const mfConds: string[] = [
       `v.ticket = ?`,
       `TRIM(v.ops_num_doc) = ?`,
@@ -189,7 +187,6 @@ async function resolveUniversalOrderIds(rawTokens: (string | number)[]): Promise
       mfParams.push(phone9, phone51, `%${phone9}`);
     }
 
-    // 2. Subconsultas UNION indexadas en vw_winordetraba (donde viven Número Documento y CodiSegui en vivo)
     const winUnions: string[] = [
       `SELECT w.OrdenId AS orden_id FROM vw_winordetraba w WHERE w.\`Número Documento\` = ?`,
       `SELECT w.OrdenId AS orden_id FROM vw_winordetraba w WHERE w.CodiSegui = ?`,
@@ -209,7 +206,6 @@ async function resolveUniversalOrderIds(rawTokens: (string | number)[]): Promise
       winParams.push(`%${phone9}`);
     }
 
-    // Ejecutar las 4 fuentes en paralelo siempre
     const [mfHits, winHits, mantraHits, logHits]: any = await Promise.all([
       pool
         .query(
@@ -304,13 +300,24 @@ const ASSISTANT_TOOLS = [
       {
         name: 'search_conversations',
         description:
-          'Busca conversaciones en WhatsApp Mantra, Chat Web SOS (logs_chat) y Auditorías IA por palabras clave, nombre de cliente, DNI, Cód.Segui, partner, gravedades o motivos.',
+          'Busca conversaciones en WhatsApp Mantra, Chat Web SOS (logs_chat) y Auditorías IA. Usa keywordGroups cuando el caso requiera cumplir VARIAS condiciones simultáneas (ej. [["iniciado", "en proceso", "camino", "instalando"], ["no llegó", "no llego", "no vino", "aún no"], ["enlace", "link", "web", "app", "tracking", "seguimiento"]]), o keywords para coincidencia amplia.',
         parameters: {
           type: 'OBJECT',
           properties: {
             keywords: {
               type: 'ARRAY',
               items: { type: 'STRING' },
+              description:
+                'Lista de palabras clave o sinónimos cortos a buscar con lógica OR cuando no haya grupos obligatorios.',
+            },
+            keywordGroups: {
+              type: 'ARRAY',
+              items: {
+                type: 'ARRAY',
+                items: { type: 'STRING' },
+              },
+              description:
+                'Grupos de sinónimos que deben cumplirse EN CONJUNTO (AND entre grupos, OR dentro de cada grupo). Ideal para patrones compuestos como estado iniciado/en proceso + reclamo de no llegada + enlace/web/app.',
             },
             partner: { type: 'STRING' },
             gravedades: {
@@ -600,10 +607,11 @@ async function execGetChatAuditStats(
   };
 }
 
-// === SEGMENTO: CONSULTA FLEXIBLE CON AUTO-RELAJACIÓN (TOOL 2) ===
+// === SEGMENTO: CONSULTA SQL CON GRUPOS AND/OR Y AUTO-RELAJACIÓN (TOOL 2) ===
 async function runConversationSqlPass(
   opts: {
     keywords: string[];
+    keywordGroups?: string[][];
     partner?: string;
     gravedades: string[];
     motivos: string[];
@@ -700,7 +708,29 @@ async function runConversationSqlPass(
     )`);
   }
 
-  if (opts.keywords.length > 0) {
+  const validGroups = (opts.keywordGroups || [])
+    .map((grp) => grp.map((t) => String(t || '').trim()).filter(Boolean).slice(0, 6))
+    .filter((grp) => grp.length > 0)
+    .slice(0, 4);
+
+  if (validGroups.length > 0) {
+    for (const grp of validGroups) {
+      const orBranchSqls: string[] = [];
+      for (const term of grp) {
+        const tLike = `%${term}%`;
+        orBranchSqls.push(`(
+          v.ops_estado LIKE ?
+          OR v.estado_ot LIKE ?
+          OR a.resumen_ejecutivo LIKE ?
+          OR lc.motivo LIKE ?
+          OR CAST(lc.mensajes_json AS CHAR) LIKE ?
+          OR CAST(h.ultimos_mensajes_json AS CHAR) LIKE ?
+        )`);
+        sqlParams.push(tLike, tLike, tLike, tLike, tLike, tLike);
+      }
+      where.push(`(${orBranchSqls.join(' OR ')})`);
+    }
+  } else if (opts.keywords.length > 0) {
     const kwGroupConds: string[] = [];
     for (const kw of opts.keywords.slice(0, 6)) {
       const kwLike = `%${kw}%`;
@@ -808,11 +838,24 @@ async function execSearchConversations(
       ? [String(args.keyword).trim()].filter(Boolean)
       : [];
 
+  const keywordGroups: string[][] = Array.isArray(args.keywordGroups)
+    ? args.keywordGroups
+        .map((grp: any) =>
+          Array.isArray(grp) ? grp.map((t: any) => String(t || '').trim()).filter(Boolean) : []
+        )
+        .filter((grp: string[]) => grp.length > 0)
+    : [];
+
   const codeCandidates = rawKeywords
     .map((k) => k.replace(/^#/, '').trim())
     .filter((k) => /^[A-Za-z0-9_-]{6,20}$/.test(k) && /\d{6,}/.test(k));
 
-  if (codeCandidates.length > 0 && !args.motivos && !args.gravedades) {
+  if (
+    codeCandidates.length > 0 &&
+    !args.motivos &&
+    !args.gravedades &&
+    keywordGroups.length === 0
+  ) {
     const exactResolved = await resolveUniversalOrderIds(codeCandidates);
     if (exactResolved.length > 0) {
       return execGetOrderChatTranscript({ identifiers: exactResolved }, ctx, citationsMap);
@@ -866,6 +909,7 @@ async function execSearchConversations(
   let passResult = await runConversationSqlPass(
     {
       keywords: uniqueKeywords,
+      keywordGroups,
       partner: args.partner,
       gravedades,
       motivos,
@@ -883,7 +927,11 @@ async function execSearchConversations(
 
   let relaxationNote: string | null = null;
 
-  if (passResult.rows.length === 0 && (gravedades.length > 0 || motivos.length > 0)) {
+  if (
+    passResult.rows.length === 0 &&
+    keywordGroups.length === 0 &&
+    (gravedades.length > 0 || motivos.length > 0)
+  ) {
     const widenedGravedades = gravedades.length > 0 ? ['CRITICA', 'ALTA', 'MEDIA'] : [];
     const widenedMotivos = Array.from(
       new Set(motivos.flatMap((m) => RELATED_MOTIVOS[m] || [m]))
@@ -913,7 +961,12 @@ async function execSearchConversations(
     }
   }
 
-  if (passResult.rows.length === 0 && (uniqueKeywords.length > 0 || motivos.length > 0)) {
+  const allGroupTerms = keywordGroups.flat();
+  if (
+    passResult.rows.length === 0 &&
+    keywordGroups.length === 0 &&
+    (uniqueKeywords.length > 0 || motivos.length > 0)
+  ) {
     const fallbackTerms = Array.from(
       new Set([
         ...uniqueKeywords,
@@ -944,7 +997,9 @@ async function execSearchConversations(
     }
   }
 
-  const lowerTerms = uniqueKeywords.map((k) => k.toLowerCase());
+  const lowerTerms = Array.from(new Set([...uniqueKeywords, ...allGroupTerms])).map((k) =>
+    k.toLowerCase()
+  );
 
   const items = passResult.rows.map((r: any) => {
     const { messages } = parseChronologicalMessages(r.chat_json_mantra, r.log_mensajes_json);
@@ -1009,8 +1064,8 @@ async function execSearchConversations(
     return {
       orden_id: citation.orden_id,
       ticket: citation.ticket,
-      cod_segui: r.ops_codi_segui_clien || r.lc_codisegui || r.ticket || null,
-      documento_dni: r.ops_num_doc || null,
+      cod_segui: citation.cod_segui,
+      documento_dni: citation.documento_dni,
       fecha_orden: citation.fecha_fmt,
       ultima_actividad_web: r.web_ultima_actividad || null,
       cliente: citation.cliente,
@@ -1189,7 +1244,6 @@ async function execGetOrderChatTranscript(
     const telefono = String(mf?.telefono || w?.telefono || h?.phone || lc?.phone || '');
     const phone9 = telefono.replace(/\D/g, '').slice(-9);
 
-    // Fallback idéntico a TrackingView: si Mantra no cruzó por orden_id, buscar por los últimos 9 dígitos del celular
     if ((!h || !h.ultimos_mensajes_json) && phone9.length === 9) {
       try {
         const [byPhoneRows]: any = await pool.query(
@@ -1326,7 +1380,6 @@ export async function runChatAssistantQuery(
   const toolsUsed: string[] = [];
   const limaDates = getLimaReferenceDates();
 
-  // Pre-detección determinista en Node.js: si hay un DNI, Cód.Segui, Orden, Ticket o Celular, lo buscamos antes de invocar a Gemini
   let preloadedBlock = '';
   const detectedCodes = extractIdentifierCandidates(input.message, input.history || []);
   if (detectedCodes.length > 0) {
@@ -1341,8 +1394,8 @@ export async function runChatAssistantQuery(
     )} (DNI / Cód.Segui / Orden / Ticket / Celular)]:\n${JSON.stringify(preloaded)}`;
   }
 
-  const systemInstruction = `Eres el Copiloto Analítico e Investigador de Conversaciones de WIN en Ruta (Perú).
-Tienes búsqueda directa y total por: DNI / Número de Documento, Código de Seguimiento (Cód.Segui / CodiSegui), N° de Orden (orden_id), Ticket, Celular/Teléfono, Nombre de Cliente y contenido de chats (WhatsApp Mantra + Chat Web SOS + Auditorías IA).
+  const systemInstruction = `Eres Asistente EnRuta, investigador analítico de conversaciones de WIN en Ruta (Perú).
+Tienes búsqueda directa por: DNI / Número de Documento, Código de Seguimiento (Cód.Segui / CodiSegui), N° de Orden (orden_id), Ticket, Celular/Teléfono, Nombre de Cliente y contenido real de chats (WhatsApp Mantra + Chat Web SOS + Auditorías IA).
 
 Referencias temporales reales (Hora Perú UTC-5):
 - HOY es: ${limaDates.today}
@@ -1353,9 +1406,9 @@ Referencias temporales reales (Hora Perú UTC-5):
 
 Reglas estrictas:
 1. JAMÁS digas que no tienes capacidad de buscar por DNI, documento o código de seguimiento: SÍ tienes acceso total mediante get_order_chat_transcript(identifiers=[...]) y además el sistema pre-carga automáticamente los códigos detectados en el mensaje.
-2. Si recibes un bloque [RESULTADO REAL PRE-CONSULTADO EN BD_PHOENIX...], úsalo de inmediato para analizar qué pasó en la conversación real del cliente (qué reclama el cliente, qué le respondió el asesor o bot, estado de la OT, partner, cuadrilla, DNI y Cód.Segui) sin volver a pedir confirmación.
-3. Si el usuario habla de "chats críticos", "graves", "quejas" o "reclamos", usa search_conversations con gravedades=["CRITICA", "ALTA"] e includeLiveUnaudited=true.
-4. Responde en español ejecutivo, claro y accionable citando siempre #orden_id, Cliente, DNI, Cód.Segui, Partner y el resumen real de los mensajes.`;
+2. Cuando el usuario pida un escenario compuesto (por ejemplo: que el estado/aviso diga iniciado/en proceso/llegó/instalando, que el cliente reclame que no llegó/no se presentó y que mencione enlace/link/web/app/tracking/seguimiento), USA keywordGroups con cada grupo de sinónimos por separado para exigir que se cumplan todos los aspectos solicitados, en vez de mezclar todo con un OR suelto.
+3. Si en el rango actual hay 0 casos que cumplan todos los grupos, dilo con honestidad y ofrece ampliar a todo el historial o relajar una condición en vez de colar casos donde el cliente dice "Ya llegó, lo está arreglando" como si fuera una queja de no llegada.
+4. Responde en español ejecutivo y veraz basándote estrictamente en extracto_conversacion y transcripcion, citando #orden_id, Cliente, DNI, Cód.Segui, Partner, Estado OT y qué dijo exactamente el cliente.`;
 
   const contents: any[] = [];
   const trimmedHistory = (input.history || []).slice(-6);
