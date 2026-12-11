@@ -1,7 +1,18 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Calendar, ChevronDown, RefreshCw, Search, Globe, Check, Menu, Sun, Moon } from 'lucide-react';
+import {
+  Calendar,
+  ChevronDown,
+  RefreshCw,
+  Search,
+  Globe,
+  Check,
+  Menu,
+  Sun,
+  Moon,
+} from 'lucide-react';
 import { NavSection, ViewMode } from '../types/dashboard';
 
+// === SEGMENTO: PROPIEDADES DE LA CABECERA GLOBAL ===
 interface HeaderProps {
   activeNav: NavSection;
   viewMode: ViewMode;
@@ -24,6 +35,7 @@ interface HeaderProps {
   onToggleDarkMode?: () => void;
 }
 
+// === SEGMENTO: COMPONENTE HEADER CON FILTROS GLOBALES ===
 export function Header({
   activeNav,
   viewMode,
@@ -64,7 +76,6 @@ export function Header({
     } else {
       setSelectedServices([...selectedServices, srv]);
     }
-
   };
 
   const serviceSummaryLabel =
@@ -89,19 +100,21 @@ export function Header({
             ? 'Experiencia (CSAT)'
             : activeNav === 'ATC Llamadas'
               ? 'ATC Llamadas'
-              : activeNav === 'Accesos'
-              ? 'Usuarios y Roles'
-              : activeNav === 'Inicio'
-                ? 'Inicio'
-                : viewMode === 'ejecutiva'
-                  ? 'Vista Ejecutiva'
-                  : viewMode === 'operativa'
-                    ? 'Vista Operativa'
-                    : viewMode === 'tecnicos'
-                      ? 'Operación Técnicos'
-                      : viewMode === 'impacto'
-                        ? 'Impacto'
-                        : 'Operaciones de Campo';
+              : activeNav === 'Solicitudes Telegram'
+                ? 'Solicitudes Telegram'
+                : activeNav === 'Accesos'
+                  ? 'Usuarios y Roles'
+                  : activeNav === 'Inicio'
+                    ? 'Inicio'
+                    : viewMode === 'ejecutiva'
+                      ? 'Vista Ejecutiva'
+                      : viewMode === 'operativa'
+                        ? 'Vista Operativa'
+                        : viewMode === 'tecnicos'
+                          ? 'Operación Técnicos'
+                          : viewMode === 'impacto'
+                            ? 'Impacto'
+                            : 'Operaciones de Campo';
 
   return (
     <header className="flex flex-col sm:flex-row flex-wrap items-start sm:items-center justify-between gap-4 border-b border-slate-200/80 pb-4">
@@ -122,18 +135,19 @@ export function Header({
           </h2>
         </div>
 
-        {/* BADGES PASTEL PILL */}
         <span
-          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold ${loading
-            ? 'bg-amber-100 text-amber-800'
-            : dbOnline
-              ? 'bg-emerald-100 text-emerald-800'
-              : 'bg-rose-100 text-rose-800'
-            }`}
+          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold ${
+            loading
+              ? 'bg-amber-100 text-amber-800'
+              : dbOnline
+                ? 'bg-emerald-100 text-emerald-800'
+                : 'bg-rose-100 text-rose-800'
+          }`}
         >
           <span
-            className={`w-2 h-2 rounded-full ${loading ? 'bg-amber-500 animate-pulse' : dbOnline ? 'bg-emerald-600' : 'bg-rose-600'
-              }`}
+            className={`w-2 h-2 rounded-full ${
+              loading ? 'bg-amber-500 animate-pulse' : dbOnline ? 'bg-emerald-600' : 'bg-rose-600'
+            }`}
           />
           {loading ? 'Cargando' : dbOnline ? 'Conectado' : 'Desconectado'}
         </span>
@@ -165,10 +179,11 @@ export function Header({
         {/* Botón Histórico BD */}
         <button
           onClick={() => setIgnoreDates(!ignoreDates)}
-          className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition shrink-0 ${ignoreDates
-            ? 'bg-sky-100 text-sky-800 font-bold border border-sky-200'
-            : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50 shadow-xs'
-            }`}
+          className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition shrink-0 ${
+            ignoreDates
+              ? 'bg-sky-100 text-sky-800 font-bold border border-sky-200'
+              : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50 shadow-xs'
+          }`}
           title="Buscar en todo el histórico sin límite de fechas"
         >
           <Globe size={14} className={ignoreDates ? 'text-sky-700' : 'text-slate-400'} />
@@ -177,8 +192,9 @@ export function Header({
 
         {/* 2. Rango de Fechas */}
         <div
-          className={`flex items-center gap-1.5 bg-white border border-slate-200 rounded-xl px-3 py-1.5 shadow-xs transition shrink-0 ${ignoreDates ? 'opacity-40 pointer-events-none' : ''
-            }`}
+          className={`flex items-center gap-1.5 bg-white border border-slate-200 rounded-xl px-3 py-1.5 shadow-xs transition shrink-0 ${
+            ignoreDates ? 'opacity-40 pointer-events-none' : ''
+          }`}
         >
           <Calendar size={14} className="text-[#FF5500] shrink-0" />
           <input
@@ -201,13 +217,17 @@ export function Header({
           <button
             type="button"
             onClick={() => setDropdownOpen(!dropdownOpen)}
-            className={`flex items-center justify-between gap-2 bg-white border rounded-xl px-3.5 py-2 text-xs transition w-full sm:min-w-[175px] shadow-xs ${selectedServices.length > 0
-              ? 'border-[#FF5500] text-[#FF5500] font-bold bg-[#FFF0E5]'
-              : 'border-slate-200 text-slate-700 hover:border-slate-300'
-              }`}
+            className={`flex items-center justify-between gap-2 bg-white border rounded-xl px-3.5 py-2 text-xs transition w-full sm:min-w-[175px] shadow-xs ${
+              selectedServices.length > 0
+                ? 'border-[#FF5500] text-[#FF5500] font-bold bg-[#FFF0E5]'
+                : 'border-slate-200 text-slate-700 hover:border-slate-300'
+            }`}
           >
             <span className="truncate">{serviceSummaryLabel}</span>
-            <ChevronDown size={14} className={selectedServices.length > 0 ? 'text-[#FF5500]' : 'text-slate-400'} />
+            <ChevronDown
+              size={14}
+              className={selectedServices.length > 0 ? 'text-[#FF5500]' : 'text-slate-400'}
+            />
           </button>
 
           {dropdownOpen && (
@@ -216,12 +236,17 @@ export function Header({
                 <>
                   <div
                     onClick={() => setSelectedServices([])}
-                    className={`px-3 py-2 rounded-xl cursor-pointer flex items-center justify-between text-xs font-semibold transition ${selectedServices.length === 0
-                      ? 'bg-[#FF5500] text-white'
-                      : 'text-slate-700 hover:bg-slate-50'
-                      }`}
+                    className={`px-3 py-2 rounded-xl cursor-pointer flex items-center justify-between text-xs font-semibold transition ${
+                      selectedServices.length === 0
+                        ? 'bg-[#FF5500] text-white'
+                        : 'text-slate-700 hover:bg-slate-50'
+                    }`}
                   >
-                    <span>{serviceOptions.length < 7 ? `Todos mis servicios (${serviceOptions.length})` : 'Todos los servicios'}</span>
+                    <span>
+                      {serviceOptions.length < 7
+                        ? `Todos mis servicios (${serviceOptions.length})`
+                        : 'Todos los servicios'}
+                    </span>
                     {selectedServices.length === 0 && <Check size={14} />}
                   </div>
 
@@ -235,10 +260,11 @@ export function Header({
                   <div
                     key={srv}
                     onClick={() => toggleServiceItem(srv)}
-                    className={`px-3 py-2 rounded-xl cursor-pointer flex items-center justify-between text-xs transition ${checked
-                      ? 'bg-[#FFF0E5] text-[#FF5500] font-bold'
-                      : 'text-slate-700 hover:bg-slate-50'
-                      }`}
+                    className={`px-3 py-2 rounded-xl cursor-pointer flex items-center justify-between text-xs transition ${
+                      checked
+                        ? 'bg-[#FFF0E5] text-[#FF5500] font-bold'
+                        : 'text-slate-700 hover:bg-slate-50'
+                    }`}
                   >
                     <span>{srv}</span>
                     {checked && <Check size={14} className="text-[#FF5500]" />}
@@ -270,7 +296,8 @@ export function Header({
             {darkMode ? <Sun size={15} className="text-amber-400" /> : <Moon size={15} />}
           </button>
         )}
-      </div>
+
+        </div>
     </header>
   );
 }

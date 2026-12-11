@@ -27,6 +27,7 @@ import mobileFieldRoutes from './src/server/routes/mobileField';
 import telegramSolicitudesRoutes from './src/server/routes/telegramSolicitudes';
 import cohortsRoutes from './src/server/routes/cohorts';
 import atcLlamadasRoutes from './src/server/routes/atcLlamadas';
+import chatAssistantRoutes from './src/server/routes/chatAssistant';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -63,6 +64,7 @@ app.use('/api', cohortsRoutes);
 app.use('/api', mobileFieldRoutes);
 app.use('/api', atcLlamadasRoutes);
 app.use('/api', telegramSolicitudesRoutes);
+app.use('/api', chatAssistantRoutes);
 
 // Middleware global de manejo de errores
 app.use(errorHandler);

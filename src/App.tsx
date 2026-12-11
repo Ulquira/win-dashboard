@@ -9,7 +9,7 @@ import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
 import { KpiCards } from './components/KpiCards';
 import { OrderDetailDrawer } from './components/OrderDetailDrawer';
-// === SEGMENTO: IMPORTACIONES Y CARGA PEREZOSA DE VISTAS ===
+import { ChatAssistantDrawer } from './features/chat-assistant';
 import { LoginView } from './views/LoginView';
 import { apiFetch, API_BASE_URL, AUTH_TOKEN_KEY, AUTH_USER_KEY } from './config/api';
 
@@ -189,6 +189,16 @@ export default function App() {
 
   const [selectedOrder, setSelectedOrder] = useState<RealOrder | null>(null);
   const [consultTrigger, setConsultTrigger] = useState<number>(0);
+  const [assistantOpen, setAssistantOpen] = useState<boolean>(() => {
+    return localStorage.getItem('win_assistant_open') === 'true';
+  });
+  const toggleAssistant = () => {
+    setAssistantOpen((prev) => {
+      const next = !prev;
+      localStorage.setItem('win_assistant_open', String(next));
+      return next;
+    });
+  };
 
   const { data: filtersData } = useQuery<any>({
     queryKey: ['catalogFilters'],
@@ -1117,6 +1127,16 @@ export default function App() {
           onClose={() => setSelectedOrder(null)}
         />
       </main>
+
+      <ChatAssistantDrawer
+        isOpen={assistantOpen}
+        onToggle={toggleAssistant}
+        startDate={startDate}
+        endDate={endDate}
+        ignoreDates={ignoreDates}
+        service={service}
+        onSelectOrder={setSelectedOrder}
+      />
     </div>
   );
 }
