@@ -61,6 +61,8 @@ export function TelegramSolicitudesView({
     summaryError,
     analyticsData,
     loadingAnalytics,
+    tokenStatsData,
+    loadingTokenStats,
     tableData,
     loadingRows,
     rowsError,
@@ -71,6 +73,7 @@ export function TelegramSolicitudesView({
     globalSearch,
     ignoreDates,
     consultTrigger,
+    enableAnalytics: activeTab === 'graficos',
     enableRows: activeTab === 'datos',
   });
 
@@ -156,8 +159,8 @@ export function TelegramSolicitudesView({
           </div>
 
           <TelegramTokenValidationPanel
-            tokenStats={analyticsData?.tokenStats}
-            loading={loadingAnalytics}
+            tokenStats={tokenStatsData?.tokenStats}
+            loading={loadingTokenStats}
           />
         </div>
       )}

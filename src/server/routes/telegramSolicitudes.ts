@@ -7,7 +7,11 @@ import {
   queryTelegramUnifiedRows,
   type TelegramOriginFilter,
 } from '../services/telegramUnified.service';
-import { getTelegramAnalytics } from '../services/telegramAnalytics.service';
+import {
+  getTelegramAnalytics,
+  getTelegramTokenStats,
+  normalizeIntervalMinutes,
+} from '../services/telegramAnalytics.service';
 import {
   deleteTelegramHomologacion,
   getHomologacionCacheVersion,
@@ -20,8 +24,7 @@ import {
 
 const router = Router();
 
-// === SEGMENTO: PARSER DE TRAMO HORARIO E INTERVALO EN MINUTOS ===
-function parseOptionalHour(raw: unknown): number | null {
+function parseOptionalSlotMinute(raw: unknown): number | null {
   if (raw === undefined || raw === null || String(raw).trim() === '' || raw === 'TODAS') {
     return null;
   }
@@ -29,13 +32,7 @@ function parseOptionalHour(raw: unknown): number | null {
   return Number.isInteger(num) && num >= 0 && num <= 1439 ? num : null;
 }
 
-function parseIntervalMinutes(raw: unknown): 15 | 30 | 60 {
-  const num = Number(raw);
-  if (num === 15 || num === 30) return num;
-  return 60;
-}
-
-// === SEGMENTO: ENDPOINTS CRUD DE TABLA DE CONTROL DE HOMOLOGACIÓN DE ASESORES ===
+// === SEGMENTO: ENDPOINTS CRUD Y ESTADÍSTICAS DE HOMOLOGACIÓN DE ASESORES ===
 router.get('/telegram-solicitudes/homologacion', async (req: Request, res: Response) => {
   const user = requireAuth(req, res);
   if (!user) return;
@@ -69,8 +66,8 @@ router.post('/telegram-solicitudes/homologacion', async (req: Request, res: Resp
   if (!user) return;
 
   try {
-    const rawId = Number(req.body?.id);
-    const id = Number.isInteger(rawId) && rawId > 0 ? rawId : undefined;
+    const rawId = req.body?.id !== undefined ? Number(req.body.id) : undefined;
+    const id = rawId && Number.isInteger(rawId) && rawId > 0 ? rawId : undefined;
     const nombreRespondedor = String(req.body?.nombreRespondedor || '').trim();
     const nombreCorto = String(req.body?.nombreCorto || '').trim();
     const payload = await upsertTelegramHomologacion({ id, nombreRespondedor, nombreCorto });
@@ -127,7 +124,7 @@ router.get('/telegram-solicitudes/summary', async (req: Request, res: Response) 
   }
 });
 
-// === SEGMENTO: ENDPOINT PANEL DE CONTROL (ASESORES HOMOLOGADOS + HORAS PICO) ===
+// === SEGMENTO: ENDPOINT PANEL DE CONTROL Y GRÁFICOS RÁPIDOS (SIN ESCANEO JSON) ===
 router.get('/telegram-solicitudes/analytics', async (req: Request, res: Response) => {
   const user = requireAuth(req, res);
   if (!user) return;
@@ -142,8 +139,8 @@ router.get('/telegram-solicitudes/analytics', async (req: Request, res: Response
     const estado = String(req.query.estado || 'TODOS').trim();
     const tipoSolicitud = String(req.query.tipoSolicitud || 'TODOS').trim();
     const asesor = String(req.query.asesor || 'TODOS').trim();
-    const hora = parseOptionalHour(req.query.hora);
-    const intervalMinutes = parseIntervalMinutes(req.query.intervalMinutes);
+    const hora = parseOptionalSlotMinute(req.query.hora);
+    const intervalMinutes = normalizeIntervalMinutes(Number(req.query.intervalMinutes));
     const onlyAuto = req.query.onlyAuto === 'true';
     const tzOffset = req.query.tzOffset !== undefined ? Number(req.query.tzOffset) : -5;
     const forceRefresh = req.query.refresh === 'true';
@@ -172,6 +169,55 @@ router.get('/telegram-solicitudes/analytics', async (req: Request, res: Response
     return res.json(payload);
   } catch (err: any) {
     console.error('❌ Error en /api/telegram-solicitudes/analytics:', err.message);
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// === SEGMENTO: ENDPOINT DESACOPLADO DE VALIDACIÓN DE TOKEN (Pin_token vs token_cl) ===
+router.get('/telegram-solicitudes/token-stats', async (req: Request, res: Response) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+
+  try {
+    const rawStart = String(req.query.startDate || '').trim();
+    const rawEnd = String(req.query.endDate || '').trim();
+    const startDate = /^\d{4}-\d{2}-\d{2}$/.test(rawStart) ? rawStart : '';
+    const endDate = /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) ? rawEnd : '';
+    const ignoreDates = req.query.ignoreDates === 'true' || (!startDate && !endDate);
+    const q = String(req.query.q || '').trim();
+    const estado = String(req.query.estado || 'TODOS').trim();
+    const tipoSolicitud = String(req.query.tipoSolicitud || 'TODOS').trim();
+    const asesor = String(req.query.asesor || 'TODOS').trim();
+    const hora = parseOptionalSlotMinute(req.query.hora);
+    const intervalMinutes = normalizeIntervalMinutes(Number(req.query.intervalMinutes));
+    const onlyAuto = req.query.onlyAuto === 'true';
+    const tzOffset = req.query.tzOffset !== undefined ? Number(req.query.tzOffset) : -5;
+    const forceRefresh = req.query.refresh === 'true';
+
+    const asesorRawList =
+      asesor !== 'TODOS' && asesor !== 'SIN_ASESOR'
+        ? await resolveRawNamesForFilter(asesor)
+        : undefined;
+
+    const payload = await getTelegramTokenStats({
+      startDate,
+      endDate,
+      ignoreDates,
+      q,
+      estado,
+      tipoSolicitud,
+      asesor,
+      asesorRawList,
+      hora,
+      intervalMinutes,
+      onlyAuto,
+      tzOffset: Number.isInteger(tzOffset) ? tzOffset : -5,
+      forceRefresh,
+    });
+
+    return res.json(payload);
+  } catch (err: any) {
+    console.error('❌ Error en /api/telegram-solicitudes/token-stats:', err.message);
     return res.status(500).json({ ok: false, error: err.message });
   }
 });
@@ -215,8 +261,8 @@ router.get('/telegram-solicitudes/unified', async (req: Request, res: Response) 
     const estado = String(req.query.estado || 'TODOS').trim();
     const tipoSolicitud = String(req.query.tipoSolicitud || 'TODOS').trim();
     const asesor = String(req.query.asesor || 'TODOS').trim();
-    const hora = parseOptionalHour(req.query.hora);
-    const intervalMinutes = parseIntervalMinutes(req.query.intervalMinutes);
+    const hora = parseOptionalSlotMinute(req.query.hora);
+    const intervalMinutes = normalizeIntervalMinutes(Number(req.query.intervalMinutes));
     const onlyAuto = req.query.onlyAuto === 'true';
     const tzOffset = req.query.tzOffset !== undefined ? Number(req.query.tzOffset) : -5;
 

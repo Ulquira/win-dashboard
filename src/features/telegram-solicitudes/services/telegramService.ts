@@ -7,10 +7,11 @@ import type {
   TelegramHomologacionStatsResponse,
   TelegramOriginFilter,
   TelegramSummaryResponse,
+  TelegramTokenStatsResponse,
   TelegramUnifiedDataResponse,
 } from '../types/telegram.types';
 
-// === SEGMENTO: CLIENTE HTTP PARA RESUMEN, ANALÍTICA Y LISTADO UNIFICADO ===
+// === SEGMENTO: CLIENTE HTTP PARA RESUMEN, ANALÍTICA, TOKENS Y LISTADO UNIFICADO ===
 export function fetchTelegramSummary(params: {
   startDate: string;
   endDate: string;
@@ -61,6 +62,40 @@ export function fetchTelegramAnalytics(params: {
     refresh: params.refresh ? 'true' : 'false',
   });
   return apiFetch(`/api/telegram-solicitudes/analytics?${sp.toString()}`, {
+    signal: params.signal,
+  });
+}
+
+export function fetchTelegramTokenStats(params: {
+  startDate: string;
+  endDate: string;
+  ignoreDates: boolean;
+  q: string;
+  estado: string;
+  tipoSolicitud: string;
+  asesor: string;
+  hora: number | null;
+  intervalMinutes: number;
+  onlyAuto: boolean;
+  tzOffset: number;
+  refresh?: boolean;
+  signal?: AbortSignal;
+}): Promise<TelegramTokenStatsResponse> {
+  const sp = new URLSearchParams({
+    startDate: params.startDate,
+    endDate: params.endDate,
+    ignoreDates: params.ignoreDates ? 'true' : 'false',
+    q: params.q,
+    estado: params.estado,
+    tipoSolicitud: params.tipoSolicitud,
+    asesor: params.asesor,
+    hora: params.hora !== null ? String(params.hora) : 'TODAS',
+    intervalMinutes: String(params.intervalMinutes),
+    onlyAuto: params.onlyAuto ? 'true' : 'false',
+    tzOffset: String(params.tzOffset),
+    refresh: params.refresh ? 'true' : 'false',
+  });
+  return apiFetch(`/api/telegram-solicitudes/token-stats?${sp.toString()}`, {
     signal: params.signal,
   });
 }

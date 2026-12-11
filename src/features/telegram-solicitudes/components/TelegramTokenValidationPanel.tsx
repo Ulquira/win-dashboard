@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { KeyRound, CheckCircle2, XCircle, Search, Users } from 'lucide-react';
+import { KeyRound, CheckCircle2, XCircle, Search, Users, Loader2 } from 'lucide-react';
 import type { TelegramTokenStats } from '../types/telegram.types';
 
 // === SEGMENTO: PANEL DE CUANTIFICACIÓN DE TOKEN (Pin_token vs token_cl) ===
@@ -58,6 +58,12 @@ export function TelegramTokenValidationPanel({
               <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10.5px] font-extrabold tabular-nums">
                 {loading && !tokenStats ? '...' : `${precisionPct}% acierto`}
               </span>
+              {loading && (
+                <span className="inline-flex items-center gap-1 text-[10.5px] text-[#FF5500] font-semibold">
+                  <Loader2 size={12} className="animate-spin" />
+                  <span>Calculando tokens...</span>
+                </span>
+              )}
             </div>
             <p className="text-[10.5px] text-slate-400">
               Compara el Pin_token asignado en la orden contra el token_cl ingresado por el técnico
@@ -109,7 +115,7 @@ export function TelegramTokenValidationPanel({
         </div>
       </div>
 
-      {/* === SEGMENTO: TARJETAS RESUMEN (3 COLUMNAS) === */}
+      {/* === SEGMENTO: TARJETAS RESUMEN (3 COLUMNAS SIN TOKEN VACÍO) === */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs tabular-nums">
         <div className="bg-slate-50 border border-slate-200/70 rounded-xl p-3">
           <div className="flex items-center justify-between text-[10.5px] font-bold text-slate-500">
@@ -117,7 +123,7 @@ export function TelegramTokenValidationPanel({
             <Users size={13} className="text-indigo-600" />
           </div>
           <div className="mt-1 text-xl font-black text-slate-900">
-            {fmt(tokenStats?.tecnicosEvaluados)}
+            {loading && !tokenStats ? '...' : fmt(tokenStats?.tecnicosEvaluados)}
           </div>
           <div className="text-[10px] text-slate-500">
             {fmt(tokenStats?.tecnicos100Pct)} al 100% • {fmt(tokenStats?.tecnicosConError)} con error
@@ -129,7 +135,9 @@ export function TelegramTokenValidationPanel({
             <span>Token Correcto</span>
             <CheckCircle2 size={13} className="text-emerald-600" />
           </div>
-          <div className="mt-1 text-xl font-black text-emerald-800">{fmt(correctos)}</div>
+          <div className="mt-1 text-xl font-black text-emerald-800">
+            {loading && !tokenStats ? '...' : fmt(correctos)}
+          </div>
           <div className="text-[10px] text-emerald-700">
             {precisionPct}% de {fmt(total)} solicitudes
           </div>
@@ -140,7 +148,9 @@ export function TelegramTokenValidationPanel({
             <span>Token Incorrecto</span>
             <XCircle size={13} className="text-rose-600" />
           </div>
-          <div className="mt-1 text-xl font-black text-rose-800">{fmt(incorrectos)}</div>
+          <div className="mt-1 text-xl font-black text-rose-800">
+            {loading && !tokenStats ? '...' : fmt(incorrectos)}
+          </div>
           <div className="text-[10px] text-rose-700">
             {total > 0 ? ((incorrectos / total) * 100).toFixed(1) : '0.0'}% no coincide
           </div>
@@ -225,7 +235,7 @@ export function TelegramTokenValidationPanel({
           </tbody>
         </table>
 
-        {visibleTecnicos.length === 0 && (
+        {!loading && visibleTecnicos.length === 0 && (
           <div className="py-8 text-center text-xs text-slate-400">
             No se encontraron registros con Pin_token y token_cl en este filtro.
           </div>

@@ -1,19 +1,21 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   fetchTelegramAnalytics,
   fetchTelegramSummary,
+  fetchTelegramTokenStats,
   fetchTelegramUnifiedRows,
 } from '../services/telegramService';
 import type { TelegramIntervalMinutes } from '../types/telegram.types';
 
-// === SEGMENTO: HOOK ORQUESTADOR DE BOT TELEGRAM (PESTAÑAS GRÁFICOS Y BASE DE DATOS) ===
+// === SEGMENTO: HOOK ORQUESTADOR DE BOT TELEGRAM (CARGA PARALELA Y CACHÉ REAL) ===
 export function useTelegramSolicitudes(params: {
   startDate: string;
   endDate: string;
   globalSearch: string;
   ignoreDates: boolean;
   consultTrigger: number;
+  enableAnalytics: boolean;
   enableRows: boolean;
 }) {
   const [estadoFilter, setEstadoFilter] = useState<string>('TODOS');
@@ -27,6 +29,11 @@ export function useTelegramSolicitudes(params: {
   const [page, setPage] = useState<number>(1);
   const pageSize = 50;
 
+  // === SEGMENTO: CONTROL DE REFRESH EXPLÍCITO SIN ROMPER CACHÉ EN FILTROS LOCALES ===
+  const seenSumTriggerRef = useRef<number>(params.consultTrigger);
+  const seenAnalyticsTriggerRef = useRef<number>(params.consultTrigger);
+  const seenTokenTriggerRef = useRef<number>(params.consultTrigger);
+
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedQ(params.globalSearch.trim());
@@ -39,6 +46,7 @@ export function useTelegramSolicitudes(params: {
     setPage(1);
   }, [params.startDate, params.endDate, params.ignoreDates, params.consultTrigger]);
 
+  // === SEGMENTO: MANEJADORES DE FILTROS INTERACTIVOS ===
   const updateEstado = (next: string) => {
     setEstadoFilter((prev) => (prev === next ? 'TODOS' : next));
     setPage(1);
@@ -85,6 +93,7 @@ export function useTelegramSolicitudes(params: {
     setPage(1);
   };
 
+  // === SEGMENTO: CONSULTAS REACT QUERY (RESUMEN, GRÁFICOS, TOKENS Y TABLA) ===
   const summaryQuery = useQuery({
     queryKey: [
       'telegramUnifiedSummary',
@@ -94,15 +103,18 @@ export function useTelegramSolicitudes(params: {
       debouncedQ,
       params.consultTrigger,
     ],
-    queryFn: ({ signal }) =>
-      fetchTelegramSummary({
+    queryFn: ({ signal }) => {
+      const shouldRefresh = params.consultTrigger > seenSumTriggerRef.current;
+      seenSumTriggerRef.current = params.consultTrigger;
+      return fetchTelegramSummary({
         startDate: params.startDate,
         endDate: params.endDate,
         ignoreDates: params.ignoreDates,
         q: debouncedQ,
-        refresh: params.consultTrigger > 0,
+        refresh: shouldRefresh,
         signal,
-      }),
+      });
+    },
     placeholderData: (prev) => prev,
     staleTime: 1000 * 60,
   });
@@ -123,8 +135,10 @@ export function useTelegramSolicitudes(params: {
       tzOffset,
       params.consultTrigger,
     ],
-    queryFn: ({ signal }) =>
-      fetchTelegramAnalytics({
+    queryFn: ({ signal }) => {
+      const shouldRefresh = params.consultTrigger > seenAnalyticsTriggerRef.current;
+      seenAnalyticsTriggerRef.current = params.consultTrigger;
+      return fetchTelegramAnalytics({
         startDate: params.startDate,
         endDate: params.endDate,
         ignoreDates: params.ignoreDates,
@@ -136,11 +150,53 @@ export function useTelegramSolicitudes(params: {
         intervalMinutes,
         onlyAuto,
         tzOffset,
-        refresh: params.consultTrigger > 0,
+        refresh: shouldRefresh,
         signal,
-      }),
+      });
+    },
+    enabled: params.enableAnalytics,
     placeholderData: (prev) => prev,
     staleTime: 1000 * 60,
+  });
+
+  const tokenStatsQuery = useQuery({
+    queryKey: [
+      'telegramTokenStats',
+      params.startDate,
+      params.endDate,
+      params.ignoreDates,
+      debouncedQ,
+      estadoFilter,
+      tipoFilter,
+      asesorFilter,
+      horaFilter,
+      intervalMinutes,
+      onlyAuto,
+      tzOffset,
+      params.consultTrigger,
+    ],
+    queryFn: ({ signal }) => {
+      const shouldRefresh = params.consultTrigger > seenTokenTriggerRef.current;
+      seenTokenTriggerRef.current = params.consultTrigger;
+      return fetchTelegramTokenStats({
+        startDate: params.startDate,
+        endDate: params.endDate,
+        ignoreDates: params.ignoreDates,
+        q: debouncedQ,
+        estado: estadoFilter,
+        tipoSolicitud: tipoFilter,
+        asesor: asesorFilter,
+        hora: horaFilter,
+        intervalMinutes,
+        onlyAuto,
+        tzOffset,
+        refresh: shouldRefresh,
+        signal,
+      });
+    },
+    enabled: params.enableAnalytics,
+    placeholderData: (prev) => prev,
+    staleTime: 1000 * 120,
   });
 
   const rowsQuery = useQuery({
@@ -191,6 +247,7 @@ export function useTelegramSolicitudes(params: {
     horaFilter !== null ||
     onlyAuto;
 
+  // === SEGMENTO: RETORNO DEL HOOK ===
   return {
     estadoFilter,
     updateEstado,
@@ -216,12 +273,17 @@ export function useTelegramSolicitudes(params: {
     summaryError: summaryQuery.error ? (summaryQuery.error as Error).message : null,
     analyticsData: analyticsQuery.data,
     loadingAnalytics: analyticsQuery.isFetching,
+    tokenStatsData: tokenStatsQuery.data,
+    loadingTokenStats: tokenStatsQuery.isFetching,
     tableData: rowsQuery.data,
     loadingRows: rowsQuery.isFetching,
     rowsError: rowsQuery.error ? (rowsQuery.error as Error).message : null,
     refetchAll: () => {
       summaryQuery.refetch();
-      analyticsQuery.refetch();
+      if (params.enableAnalytics) {
+        analyticsQuery.refetch();
+        tokenStatsQuery.refetch();
+      }
       if (params.enableRows) rowsQuery.refetch();
     },
   };

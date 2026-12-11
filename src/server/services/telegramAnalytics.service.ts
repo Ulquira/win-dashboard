@@ -1,5 +1,5 @@
 import { getTelegramSqlPool } from '../config/sqlServerTelegram';
-import { queryCache } from '../config/cache';
+import { inFlightRequests, queryCache } from '../config/cache';
 import {
   TELEGRAM_TABLES,
   bindFilterInputs,
@@ -18,6 +18,21 @@ import {
 
 // === SEGMENTO: FORMATO DINÁMICO DE TRAMOS (60M / 30M / 15M) ===
 export type TelegramIntervalMinutes = 60 | 30 | 15;
+
+interface BaseGroupedRow {
+  slot_15m: number | null;
+  asesor_raw: string | null;
+  auto_flag: number;
+  total_rows: number;
+  aprobados: number;
+  pendientes: number;
+  con_respuesta: number;
+  sum_resp_sec: number;
+  min_resp_sec: number | null;
+  max_resp_sec: number | null;
+  dentro_5m: number;
+  alertas_15m: number;
+}
 
 export function normalizeIntervalMinutes(raw?: number): TelegramIntervalMinutes {
   if (raw === 15 || raw === 30) return raw;
@@ -40,17 +55,48 @@ function formatSlotShortLabel(slotMin: number, intervalMinutes: TelegramInterval
   return `${hh}:${mm}`;
 }
 
-// === SEGMENTO: PROYECCIÓN ANALÍTICA HOMOLOGADA ENTRE LAS 3 TABLAS ===
-function buildAnalyticsUnionSql(
+async function runSingleFlightCached<T>(
+  key: string,
+  ttlSeconds: number,
+  forceRefresh: boolean,
+  computeFn: () => Promise<T>
+): Promise<T> {
+  if (!forceRefresh) {
+    const cached = queryCache.get<T>(key);
+    if (cached !== undefined) return cached;
+  }
+
+  const inFlight = inFlightRequests.get(key);
+  if (inFlight && !forceRefresh) {
+    return inFlight as Promise<T>;
+  }
+
+  const promise = computeFn()
+    .then((res) => {
+      queryCache.set(key, res, ttlSeconds);
+      return res;
+    })
+    .finally(() => {
+      if (inFlightRequests.get(key) === promise) {
+        inFlightRequests.delete(key);
+      }
+    });
+
+  inFlightRequests.set(key, promise);
+  return promise;
+}
+
+// === SEGMENTO: ESCANEO SQL ÚNICO EN BLOQUES DE 15 MIN CON SHORT-CIRCUIT DE LOB ===
+function buildBaseAnalyticsUnionSql(
   activeTables: TelegramTableName[],
   schema: CachedSchemaBundle,
-  filters: FilterOptions
+  baseFilters: FilterOptions
 ): string {
   const branches: string[] = [];
 
   for (const tbl of activeTables) {
     const tblSchema = schema.schemasByTable.get(tbl)!;
-    const whereSql = buildTableWhereSql(tblSchema, filters);
+    const whereSql = buildTableWhereSql(tblSchema, baseFilters);
 
     const dateCol = tblSchema.dateColActual;
     const respCol = tblSchema.actualColByLower.get('fecha_respuesta');
@@ -61,8 +107,8 @@ function buildAnalyticsUnionSql(
     const alertaCol = tblSchema.actualColByLower.get('alerta_15min_enviada');
 
     const shiftedDate = dateCol ? `DATEADD(HOUR, @tzOffset, ${escBracket(dateCol)})` : '';
-    const horaExpr = dateCol
-      ? `(DATEPART(HOUR, ${shiftedDate}) * 60 + (DATEPART(MINUTE, ${shiftedDate}) / @intervalMinutes) * @intervalMinutes)`
+    const slot15Expr = dateCol
+      ? `(DATEPART(HOUR, ${shiftedDate}) * 60 + (DATEPART(MINUTE, ${shiftedDate}) / 15) * 15)`
       : `CAST(NULL AS INT)`;
 
     const asesorExpr = asesorCol
@@ -77,17 +123,26 @@ function buildAnalyticsUnionSql(
       ? `LOWER(LTRIM(RTRIM(COALESCE(CAST(${escBracket(estCol.actualName)} AS NVARCHAR(60)), ''))))`
       : `CAST('' AS NVARCHAR(60))`;
 
-    const autoConds: string[] = [];
-    if (autoCol) {
-      autoConds.push(`TRY_CAST(${escBracket(autoCol.actualName)} AS BIT) = 1`);
-    }
-    if (ctxCol) {
+    let autoExpr = '0';
+    if (autoCol && ctxCol) {
+      const aBr = escBracket(autoCol.actualName);
       const cBr = escBracket(ctxCol.actualName);
-      autoConds.push(`CHARINDEX('"aprobado_automaticamente": true', ${cBr}) > 0`);
-      autoConds.push(`CHARINDEX('"aprobado_automaticamente":true', ${cBr}) > 0`);
+      autoExpr = `CASE
+        WHEN TRY_CAST(${aBr} AS BIT) = 1 THEN 1
+        WHEN CHARINDEX('"aprobado_automaticamente": true', ${cBr}) > 0 THEN 1
+        WHEN CHARINDEX('"aprobado_automaticamente":true', ${cBr}) > 0 THEN 1
+        ELSE 0
+      END`;
+    } else if (autoCol) {
+      autoExpr = `CASE WHEN TRY_CAST(${escBracket(autoCol.actualName)} AS BIT) = 1 THEN 1 ELSE 0 END`;
+    } else if (ctxCol) {
+      const cBr = escBracket(ctxCol.actualName);
+      autoExpr = `CASE
+        WHEN CHARINDEX('"aprobado_automaticamente": true', ${cBr}) > 0 THEN 1
+        WHEN CHARINDEX('"aprobado_automaticamente":true', ${cBr}) > 0 THEN 1
+        ELSE 0
+      END`;
     }
-    const autoExpr =
-      autoConds.length > 0 ? `CASE WHEN ${autoConds.join(' OR ')} THEN 1 ELSE 0 END` : `0`;
 
     const alertaExpr = alertaCol
       ? `CASE WHEN TRY_CAST(${escBracket(alertaCol.actualName)} AS BIT) = 1 THEN 1 ELSE 0 END`
@@ -109,7 +164,7 @@ function buildAnalyticsUnionSql(
 
     branches.push(`
       SELECT
-        ${horaExpr} AS hora_slot,
+        ${slot15Expr} AS slot_15m,
         ${asesorExpr} AS asesor_clean,
         ${estadoExpr} AS estado_clean,
         ${autoExpr} AS auto_flag,
@@ -123,41 +178,90 @@ function buildAnalyticsUnionSql(
   return branches.join('\nUNION ALL\n');
 }
 
-// === SEGMENTO: CONSULTA DEDICADA Y PRE-FILTRADA PARA VALIDACIÓN DE TOKEN (CERO IMPACTO EN GRÁFICOS) ===
-function buildTokenValidationUnionSql(
-  activeTables: TelegramTableName[],
-  schema: CachedSchemaBundle,
-  filters: FilterOptions
-): string {
-  const branches: string[] = [];
+async function fetchBaseAnalyticsGroups(params: {
+  startDate: string;
+  endDate: string;
+  ignoreDates: boolean;
+  qClean: string;
+  estado: string;
+  tipoSolicitud: string;
+  tzOffset: number;
+  forceRefresh: boolean;
+}): Promise<BaseGroupedRow[]> {
+  const baseKey = `tg_base_grp_v1_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${params.qClean}_${params.estado}_${params.tipoSolicitud}_${params.tzOffset}`;
 
-  for (const tbl of activeTables) {
-    const tblSchema = schema.schemasByTable.get(tbl)!;
-    const ctxCol = tblSchema.actualColByLower.get('contexto');
-    if (!ctxCol) continue;
+  return runSingleFlightCached(baseKey, 90, params.forceRefresh, async () => {
+    const [pool, schema] = await Promise.all([
+      getTelegramSqlPool(),
+      getUnifiedTelegramSchema(false),
+    ]);
 
-    const cBr = escBracket(ctxCol.actualName);
-    const baseWhere = buildTableWhereSql(tblSchema, filters);
-    const tokenPreFilter = `CHARINDEX('Pin_token', ${cBr}) > 0 AND CHARINDEX('token_cl', ${cBr}) > 0`;
-    const whereSql = baseWhere
-      ? `${baseWhere} AND ${tokenPreFilter}`
-      : `WHERE ${tokenPreFilter}`;
+    const activeTables = TELEGRAM_TABLES.filter(
+      (t) => (schema.schemasByTable.get(t)?.actualColByLower.size || 0) > 0
+    );
+    if (activeTables.length === 0) return [];
 
-    branches.push(`
+    const baseFilters: FilterOptions = {
+      q: params.qClean,
+      estado: params.estado,
+      tipoSolicitud: params.tipoSolicitud,
+      asesor: 'TODOS',
+      asesorRawList: undefined,
+      hora: null,
+      intervalMinutes: 15,
+      onlyAuto: false,
+      tzOffset: params.tzOffset,
+      startDate: params.startDate,
+      endDate: params.endDate,
+      ignoreDates: params.ignoreDates,
+    };
+
+    const baseUnion = buildBaseAnalyticsUnionSql(activeTables, schema, baseFilters);
+    const req = pool.request();
+    bindFilterInputs(req, baseFilters);
+
+    const res = await req.query(`
       SELECT
-        NULLIF(LTRIM(RTRIM(CASE WHEN ISJSON(${cBr}) = 1 THEN COALESCE(JSON_VALUE(${cBr}, '$.Pin_token'), JSON_VALUE(${cBr}, '$.pin_token')) ELSE NULL END)), '') AS pin_token,
-        NULLIF(LTRIM(RTRIM(CASE WHEN ISJSON(${cBr}) = 1 THEN COALESCE(JSON_VALUE(${cBr}, '$.token_cl'), JSON_VALUE(${cBr}, '$.TOKEN_CL')) ELSE NULL END)), '') AS token_cl,
-        NULLIF(LTRIM(RTRIM(CASE WHEN ISJSON(${cBr}) = 1 THEN JSON_VALUE(${cBr}, '$.cuadrilla') ELSE NULL END)), '') AS cuadrilla_clean,
-        NULLIF(LTRIM(RTRIM(CASE WHEN ISJSON(${cBr}) = 1 THEN JSON_VALUE(${cBr}, '$.partner') ELSE NULL END)), '') AS partner_clean
-      FROM dbo.${escBracket(tbl)} WITH (NOLOCK)
-      ${whereSql}
+        slot_15m,
+        asesor_clean AS asesor_raw,
+        auto_flag,
+        COUNT_BIG(*) AS total_rows,
+        SUM(CASE WHEN estado_clean LIKE '%aprobad%' OR estado_clean LIKE '%finaliz%' THEN 1 ELSE 0 END) AS aprobados,
+        SUM(CASE WHEN estado_clean LIKE '%pendient%' THEN 1 ELSE 0 END) AS pendientes,
+        COUNT_BIG(resp_sec) AS con_respuesta,
+        SUM(COALESCE(resp_sec, 0)) AS sum_resp_sec,
+        MIN(resp_sec) AS min_resp_sec,
+        MAX(resp_sec) AS max_resp_sec,
+        SUM(CASE WHEN resp_sec IS NOT NULL AND resp_sec <= 300 THEN 1 ELSE 0 END) AS dentro_5m,
+        SUM(CASE WHEN (asesor_clean IS NOT NULL AND resp_sec > 900) OR alerta15_flag = 1 THEN 1 ELSE 0 END) AS alertas_15m
+      FROM (${baseUnion}) AS b
+      GROUP BY slot_15m, asesor_clean, auto_flag
     `);
-  }
 
-  return branches.join('\nUNION ALL\n');
+    return (res.recordset || []).map((r: any) => ({
+      slot_15m:
+        r.slot_15m !== null && r.slot_15m !== undefined ? Number(r.slot_15m) : null,
+      asesor_raw:
+        r.asesor_raw !== null && r.asesor_raw !== undefined
+          ? String(r.asesor_raw).trim() || null
+          : null,
+      auto_flag: Number(r.auto_flag || 0),
+      total_rows: Number(r.total_rows || 0),
+      aprobados: Number(r.aprobados || 0),
+      pendientes: Number(r.pendientes || 0),
+      con_respuesta: Number(r.con_respuesta || 0),
+      sum_resp_sec: Number(r.sum_resp_sec || 0),
+      min_resp_sec:
+        r.min_resp_sec !== null && r.min_resp_sec !== undefined ? Number(r.min_resp_sec) : null,
+      max_resp_sec:
+        r.max_resp_sec !== null && r.max_resp_sec !== undefined ? Number(r.max_resp_sec) : null,
+      dentro_5m: Number(r.dentro_5m || 0),
+      alertas_15m: Number(r.alertas_15m || 0),
+    }));
+  });
 }
 
-// === SEGMENTO: CÁLCULO DE KPIS, RANKING CONSOLIDADO POR ASESOR HOMOLOGADO Y HORAS PICO ===
+// === SEGMENTO: CÁLCULO DE KPIS, ASESORES Y HORAS PICO DESDE UN SOLO ESCANEO ===
 export async function getTelegramAnalytics(params: {
   startDate: string;
   endDate: string;
@@ -177,122 +281,37 @@ export async function getTelegramAnalytics(params: {
   const tzOffset = Number.isInteger(params.tzOffset) ? params.tzOffset : -5;
   const intervalMinutes = normalizeIntervalMinutes(params.intervalMinutes);
   const onlyAuto = Boolean(params.onlyAuto);
+  const forceRefresh = Boolean(params.forceRefresh);
   const hVer = getHomologacionCacheVersion();
-  const cacheKey = `tg_analytics_v6_h${hVer}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${params.hora}_${intervalMinutes}_${onlyAuto}_${tzOffset}`;
-  if (!params.forceRefresh) {
-    const cached = queryCache.get<any>(cacheKey);
+
+  const outCacheKey = `tg_analytics_v7_h${hVer}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${params.hora}_${intervalMinutes}_${onlyAuto}_${tzOffset}`;
+  if (!forceRefresh) {
+    const cached = queryCache.get<any>(outCacheKey);
     if (cached) return cached;
   }
 
-  const [pool, schema, resolver] = await Promise.all([
-    getTelegramSqlPool(),
-    getUnifiedTelegramSchema(Boolean(params.forceRefresh)),
-    getHomologacionResolver(Boolean(params.forceRefresh)),
+  const [baseRows, resolver] = await Promise.all([
+    fetchBaseAnalyticsGroups({
+      startDate: params.startDate,
+      endDate: params.endDate,
+      ignoreDates: params.ignoreDates,
+      qClean,
+      estado: params.estado,
+      tipoSolicitud: params.tipoSolicitud,
+      tzOffset,
+      forceRefresh,
+    }),
+    getHomologacionResolver(false),
   ]);
 
-  const activeTables = TELEGRAM_TABLES.filter(
-    (t) => (schema.schemasByTable.get(t)?.actualColByLower.size || 0) > 0
+  const asesorTargetLower =
+    params.asesor && params.asesor !== 'TODOS' && params.asesor !== 'SIN_ASESOR'
+      ? params.asesor.trim().toLowerCase()
+      : null;
+  const asesorRawLowerSet = new Set(
+    (params.asesorRawList || []).map((x) => x.trim().toLowerCase()).filter(Boolean)
   );
 
-  const fullFilters: FilterOptions = {
-    q: qClean,
-    estado: params.estado,
-    tipoSolicitud: params.tipoSolicitud,
-    asesor: params.asesor,
-    asesorRawList: params.asesorRawList,
-    hora: params.hora,
-    intervalMinutes,
-    onlyAuto,
-    tzOffset,
-    startDate: params.startDate,
-    endDate: params.endDate,
-    ignoreDates: params.ignoreDates,
-  };
-
-  const asesoresFilters: FilterOptions = {
-    ...fullFilters,
-    asesor: 'TODOS',
-    asesorRawList: undefined,
-  };
-  const horasFilters: FilterOptions = { ...fullFilters, hora: null, onlyAuto: false };
-
-  const kpiUnion = buildAnalyticsUnionSql(activeTables, schema, fullFilters);
-  const asesoresUnion = buildAnalyticsUnionSql(activeTables, schema, asesoresFilters);
-  const horasUnion = buildAnalyticsUnionSql(activeTables, schema, horasFilters);
-  const tokenUnion = buildTokenValidationUnionSql(activeTables, schema, fullFilters);
-
-  const kpiReq = pool.request();
-  bindFilterInputs(kpiReq, fullFilters);
-
-  const asesoresReq = pool.request();
-  bindFilterInputs(asesoresReq, asesoresFilters);
-
-  const horasReq = pool.request();
-  bindFilterInputs(horasReq, horasFilters);
-
-  const tokenReq = pool.request();
-  bindFilterInputs(tokenReq, fullFilters);
-
-  const [kpiByRawRes, asesoresRes, horasByRawRes, tokenByTecRes] = await Promise.all([
-    kpiReq.query(`
-      SELECT
-        asesor_clean AS asesor_raw,
-        COUNT_BIG(*) AS total_solicitudes,
-        SUM(CASE WHEN auto_flag = 1 THEN 1 ELSE 0 END) AS autoaprobadas,
-        SUM(CASE WHEN asesor_clean IS NULL AND auto_flag = 0 THEN 1 ELSE 0 END) AS sin_asesor,
-        SUM(CASE WHEN asesor_clean IS NOT NULL AND resp_sec IS NOT NULL THEN 1 ELSE 0 END) AS con_respuesta,
-        SUM(CASE WHEN asesor_clean IS NOT NULL AND resp_sec IS NOT NULL THEN resp_sec ELSE 0 END) AS sum_resp_sec,
-        SUM(CASE WHEN asesor_clean IS NOT NULL AND resp_sec IS NOT NULL AND resp_sec <= 300 THEN 1 ELSE 0 END) AS dentro_5m,
-        SUM(CASE WHEN (asesor_clean IS NOT NULL AND resp_sec > 900) OR alerta15_flag = 1 THEN 1 ELSE 0 END) AS alertas_15m
-      FROM (${kpiUnion}) AS k
-      GROUP BY asesor_clean
-    `),
-    asesoresReq.query(`
-      SELECT
-        asesor_clean AS asesor_raw,
-        COUNT_BIG(*) AS total_casos,
-        SUM(CASE WHEN estado_clean LIKE '%aprobad%' OR estado_clean LIKE '%finaliz%' THEN 1 ELSE 0 END) AS aprobados,
-        SUM(CASE WHEN estado_clean LIKE '%pendient%' THEN 1 ELSE 0 END) AS pendientes,
-        COUNT_BIG(resp_sec) AS con_respuesta,
-        SUM(COALESCE(resp_sec, 0)) AS sum_resp_sec,
-        MIN(resp_sec) AS min_resp_sec,
-        MAX(resp_sec) AS max_resp_sec,
-        SUM(CASE WHEN resp_sec IS NOT NULL AND resp_sec <= 300 THEN 1 ELSE 0 END) AS dentro_5m,
-        SUM(CASE WHEN (resp_sec IS NOT NULL AND resp_sec > 900) OR alerta15_flag = 1 THEN 1 ELSE 0 END) AS mayor_15m
-      FROM (${asesoresUnion}) AS a
-      WHERE asesor_clean IS NOT NULL
-      GROUP BY asesor_clean
-    `),
-    horasReq.query(`
-      SELECT
-        hora_slot AS hora,
-        asesor_clean AS asesor_raw,
-        COUNT_BIG(*) AS total,
-        SUM(CASE WHEN auto_flag = 1 THEN 1 ELSE 0 END) AS autoaprobadas,
-        SUM(CASE WHEN estado_clean LIKE '%pendient%' THEN 1 ELSE 0 END) AS pendientes,
-        SUM(CASE WHEN asesor_clean IS NOT NULL AND resp_sec IS NOT NULL THEN 1 ELSE 0 END) AS con_respuesta,
-        SUM(CASE WHEN asesor_clean IS NOT NULL AND resp_sec IS NOT NULL THEN resp_sec ELSE 0 END) AS sum_resp_sec
-      FROM (${horasUnion}) AS h
-      WHERE hora_slot IS NOT NULL AND hora_slot BETWEEN 0 AND 1439
-      GROUP BY hora_slot, asesor_clean
-    `),
-    tokenUnion
-      ? tokenReq.query(`
-          SELECT
-            COALESCE(cuadrilla_clean, 'SIN CUADRILLA') AS cuadrilla,
-            MAX(COALESCE(partner_clean, 'SIN PARTNER')) AS partner,
-            COUNT_BIG(*) AS total_evaluables,
-            SUM(CASE WHEN pin_token = token_cl THEN 1 ELSE 0 END) AS correctos,
-            SUM(CASE WHEN pin_token <> token_cl THEN 1 ELSE 0 END) AS incorrectos,
-            0 AS sin_token_cl
-          FROM (${tokenUnion}) AS t
-          WHERE pin_token IS NOT NULL AND token_cl IS NOT NULL
-          GROUP BY COALESCE(cuadrilla_clean, 'SIN CUADRILLA')
-        `)
-      : Promise.resolve({ recordset: [] }),
-  ]);
-
-  // === SEGMENTO: AGREGACIÓN GLOBAL DE KPIS CON CONTEO ÚNICO DE ASESORES HOMOLOGADOS ===
   let totalSol = 0;
   let atendidasGlobal = 0;
   let totalAuto = 0;
@@ -303,24 +322,6 @@ export async function getTelegramAnalytics(params: {
   let alertas15mGlobal = 0;
   const activeHomologatedSet = new Set<string>();
 
-  for (const r of kpiByRawRes.recordset || []) {
-    const cnt = Number(r.total_solicitudes || 0);
-    totalSol += cnt;
-    totalAuto += Number(r.autoaprobadas || 0);
-    sinAsesorGlobal += Number(r.sin_asesor || 0);
-    conRespGlobal += Number(r.con_respuesta || 0);
-    sumRespGlobal += Number(r.sum_resp_sec || 0);
-    dentro5mGlobal += Number(r.dentro_5m || 0);
-    alertas15mGlobal += Number(r.alertas_15m || 0);
-
-    if (r.asesor_raw !== null && r.asesor_raw !== undefined) {
-      atendidasGlobal += cnt;
-      const hom = resolver(String(r.asesor_raw));
-      activeHomologatedSet.add(hom.nombreCorto);
-    }
-  }
-
-  // === SEGMENTO: FUSIÓN DE MÉTRICAS POR NOMBRE CORTO HOMOLOGADO ===
   interface AsesorAcc {
     nombreCorto: string;
     aliases: Set<string>;
@@ -339,51 +340,127 @@ export async function getTelegramAnalytics(params: {
   const groupedAsesores = new Map<string, AsesorAcc>();
   let totalAtendidasAllAsesores = 0;
 
-  for (const r of asesoresRes.recordset || []) {
-    const rawName = String(r.asesor_raw || '').trim();
-    if (!rawName) continue;
+  interface HourAcc {
+    total: number;
+    atendidas: number;
+    autoaprobadas: number;
+    pendientes: number;
+    conResp: number;
+    sumRespSec: number;
+    homologatedAdvisors: Set<string>;
+  }
 
-    const hom = resolver(rawName);
-    const groupKey = hom.nombreCorto.toLowerCase();
-    const casos = Number(r.total_casos || 0);
-    totalAtendidasAllAsesores += casos;
+  const hourAccMap = new Map<number, HourAcc>();
+  let totalHourlyTraffic = 0;
 
-    let acc = groupedAsesores.get(groupKey);
-    if (!acc) {
-      acc = {
-        nombreCorto: hom.nombreCorto,
-        aliases: new Set<string>(),
-        allHomologado: hom.isHomologado,
-        totalCasos: 0,
-        aprobados: 0,
-        pendientes: 0,
-        conRespuesta: 0,
-        sumRespSec: 0,
-        minRespSec: null,
-        maxRespSec: null,
-        dentro5Min: 0,
-        mayor15Min: 0,
-      };
-      groupedAsesores.set(groupKey, acc);
+  for (const r of baseRows) {
+    const slot =
+      r.slot_15m !== null && r.slot_15m >= 0 && r.slot_15m <= 1439
+        ? Math.floor(r.slot_15m / intervalMinutes) * intervalMinutes
+        : null;
+
+    const hom = r.asesor_raw ? resolver(r.asesor_raw) : null;
+
+    let matchesAsesor = true;
+    if (params.asesor === 'SIN_ASESOR') {
+      matchesAsesor = r.asesor_raw === null;
+    } else if (asesorTargetLower) {
+      matchesAsesor =
+        r.asesor_raw !== null &&
+        (hom!.nombreCorto.trim().toLowerCase() === asesorTargetLower ||
+          asesorRawLowerSet.has(r.asesor_raw.toLowerCase()));
     }
 
-    acc.aliases.add(rawName);
-    acc.allHomologado = acc.allHomologado && hom.isHomologado;
-    acc.totalCasos += casos;
-    acc.aprobados += Number(r.aprobados || 0);
-    acc.pendientes += Number(r.pendientes || 0);
-    acc.conRespuesta += Number(r.con_respuesta || 0);
-    acc.sumRespSec += Number(r.sum_resp_sec || 0);
-    acc.dentro5Min += Number(r.dentro_5m || 0);
-    acc.mayor15Min += Number(r.mayor_15m || 0);
+    const matchesHora = params.hora === null || (slot !== null && slot === params.hora);
+    const matchesAuto = !onlyAuto || r.auto_flag === 1;
 
-    if (r.min_resp_sec !== null && r.min_resp_sec !== undefined) {
-      const minV = Number(r.min_resp_sec);
-      acc.minRespSec = acc.minRespSec === null ? minV : Math.min(acc.minRespSec, minV);
+    // 1. Acumulación de KPIs globales (aplica todos los filtros activos)
+    if (matchesAsesor && matchesHora && matchesAuto) {
+      totalSol += r.total_rows;
+      if (r.auto_flag === 1) totalAuto += r.total_rows;
+      if (r.asesor_raw === null && r.auto_flag === 0) sinAsesorGlobal += r.total_rows;
+      alertas15mGlobal += r.alertas_15m;
+
+      if (r.asesor_raw !== null && hom) {
+        atendidasGlobal += r.total_rows;
+        conRespGlobal += r.con_respuesta;
+        sumRespGlobal += r.sum_resp_sec;
+        dentro5mGlobal += r.dentro_5m;
+        activeHomologatedSet.add(hom.nombreCorto);
+      }
     }
-    if (r.max_resp_sec !== null && r.max_resp_sec !== undefined) {
-      const maxV = Number(r.max_resp_sec);
-      acc.maxRespSec = acc.maxRespSec === null ? maxV : Math.max(acc.maxRespSec, maxV);
+
+    // 2. Acumulación de Ranking de Asesores (ignora asesorFilter para mantener visible la lista)
+    if (matchesHora && matchesAuto && r.asesor_raw !== null && hom) {
+      const groupKey = hom.nombreCorto.toLowerCase();
+      totalAtendidasAllAsesores += r.total_rows;
+
+      let acc = groupedAsesores.get(groupKey);
+      if (!acc) {
+        acc = {
+          nombreCorto: hom.nombreCorto,
+          aliases: new Set<string>(),
+          allHomologado: hom.isHomologado,
+          totalCasos: 0,
+          aprobados: 0,
+          pendientes: 0,
+          conRespuesta: 0,
+          sumRespSec: 0,
+          minRespSec: null,
+          maxRespSec: null,
+          dentro5Min: 0,
+          mayor15Min: 0,
+        };
+        groupedAsesores.set(groupKey, acc);
+      }
+
+      acc.aliases.add(r.asesor_raw);
+      acc.allHomologado = acc.allHomologado && hom.isHomologado;
+      acc.totalCasos += r.total_rows;
+      acc.aprobados += r.aprobados;
+      acc.pendientes += r.pendientes;
+      acc.conRespuesta += r.con_respuesta;
+      acc.sumRespSec += r.sum_resp_sec;
+      acc.dentro5Min += r.dentro_5m;
+      acc.mayor15Min += r.alertas_15m;
+
+      if (r.min_resp_sec !== null) {
+        acc.minRespSec =
+          acc.minRespSec === null ? r.min_resp_sec : Math.min(acc.minRespSec, r.min_resp_sec);
+      }
+      if (r.max_resp_sec !== null) {
+        acc.maxRespSec =
+          acc.maxRespSec === null ? r.max_resp_sec : Math.max(acc.maxRespSec, r.max_resp_sec);
+      }
+    }
+
+    // 3. Acumulación de Matriz Horaria (ignora horaFilter y onlyAuto para mostrar toda la curva)
+    if (matchesAsesor && slot !== null) {
+      let hAcc = hourAccMap.get(slot);
+      if (!hAcc) {
+        hAcc = {
+          total: 0,
+          atendidas: 0,
+          autoaprobadas: 0,
+          pendientes: 0,
+          conResp: 0,
+          sumRespSec: 0,
+          homologatedAdvisors: new Set<string>(),
+        };
+        hourAccMap.set(slot, hAcc);
+      }
+
+      totalHourlyTraffic += r.total_rows;
+      hAcc.total += r.total_rows;
+      if (r.auto_flag === 1) hAcc.autoaprobadas += r.total_rows;
+      hAcc.pendientes += r.pendientes;
+
+      if (r.asesor_raw !== null && hom) {
+        hAcc.atendidas += r.total_rows;
+        hAcc.conResp += r.con_respuesta;
+        hAcc.sumRespSec += r.sum_resp_sec;
+        hAcc.homologatedAdvisors.add(hom.nombreCorto);
+      }
     }
   }
 
@@ -417,50 +494,6 @@ export async function getTelegramAnalytics(params: {
             : 0,
       };
     });
-
-  // === SEGMENTO: MATRIZ HORARIA (00H-23H) CON ASESORES ACTIVOS HOMOLOGADOS ===
-  interface HourAcc {
-    total: number;
-    atendidas: number;
-    autoaprobadas: number;
-    pendientes: number;
-    conResp: number;
-    sumRespSec: number;
-    homologatedAdvisors: Set<string>;
-  }
-
-  const hourAccMap = new Map<number, HourAcc>();
-  let totalHourlyTraffic = 0;
-
-  for (const hr of horasByRawRes.recordset || []) {
-    const hNum = Number(hr.hora);
-    let hAcc = hourAccMap.get(hNum);
-    if (!hAcc) {
-      hAcc = {
-        total: 0,
-        atendidas: 0,
-        autoaprobadas: 0,
-        pendientes: 0,
-        conResp: 0,
-        sumRespSec: 0,
-        homologatedAdvisors: new Set<string>(),
-      };
-      hourAccMap.set(hNum, hAcc);
-    }
-
-    const cnt = Number(hr.total || 0);
-    totalHourlyTraffic += cnt;
-    hAcc.total += cnt;
-    hAcc.autoaprobadas += Number(hr.autoaprobadas || 0);
-    hAcc.pendientes += Number(hr.pendientes || 0);
-    hAcc.conResp += Number(hr.con_respuesta || 0);
-    hAcc.sumRespSec += Number(hr.sum_resp_sec || 0);
-
-    if (hr.asesor_raw !== null && hr.asesor_raw !== undefined) {
-      hAcc.atendidas += cnt;
-      hAcc.homologatedAdvisors.add(resolver(String(hr.asesor_raw)).nombreCorto);
-    }
-  }
 
   const rankedHours = Array.from(hourAccMap.entries())
     .filter(([, v]) => v.total > 0)
@@ -505,54 +538,6 @@ export async function getTelegramAnalytics(params: {
       ? byHora.find((slot) => slot.hora === rankedHours[0][0]) || null
       : null;
 
-  let tokEvaluables = 0;
-  let tokCorrectos = 0;
-  let tokIncorrectos = 0;
-  let tokSinIngresar = 0;
-  let tecnicos100Pct = 0;
-  let tecnicosConError = 0;
-
-  const byTecnicoToken = (tokenByTecRes.recordset || [])
-    .map((r: any) => {
-      const total = Number(r.total_evaluables || 0);
-      const correctos = Number(r.correctos || 0);
-      const incorrectos = Number(r.incorrectos || 0);
-      const sinToken = Number(r.sin_token_cl || 0);
-      const precisionPct = total > 0 ? Number(((correctos / total) * 100).toFixed(1)) : 0;
-
-      tokEvaluables += total;
-      tokCorrectos += correctos;
-      tokIncorrectos += incorrectos;
-      tokSinIngresar += sinToken;
-
-      if (total > 0 && correctos === total) tecnicos100Pct++;
-      if (incorrectos > 0) tecnicosConError++;
-
-      return {
-        cuadrilla: String(r.cuadrilla || 'SIN CUADRILLA'),
-        partner: String(r.partner || 'SIN PARTNER'),
-        total,
-        correctos,
-        incorrectos,
-        sinToken,
-        precisionPct,
-      };
-    })
-    .sort((a: any, b: any) => b.incorrectos - a.incorrectos || b.total - a.total);
-
-  const tokenStats = {
-    totalEvaluables: tokEvaluables,
-    correctos: tokCorrectos,
-    incorrectos: tokIncorrectos,
-    sinToken: tokSinIngresar,
-    precisionPct:
-      tokEvaluables > 0 ? Number(((tokCorrectos / tokEvaluables) * 100).toFixed(1)) : 0,
-    tecnicosEvaluados: byTecnicoToken.length,
-    tecnicos100Pct,
-    tecnicosConError,
-    byTecnico: byTecnicoToken,
-  };
-
   const payload = {
     ok: true,
     tzOffset,
@@ -580,9 +565,178 @@ export async function getTelegramAnalytics(params: {
     },
     byAsesor,
     byHora,
-    tokenStats,
   };
 
-  queryCache.set(cacheKey, payload, 60);
+  queryCache.set(outCacheKey, payload, 60);
   return payload;
+}
+
+// === SEGMENTO: ENDPOINT DESACOPLADO DE VALIDACIÓN DE TOKEN CON OPENJSON (1 SOLO PARSEO POR FILA) ===
+function buildTokenValidationUnionSql(
+  activeTables: TelegramTableName[],
+  schema: CachedSchemaBundle,
+  filters: FilterOptions
+): string {
+  const branches: string[] = [];
+
+  for (const tbl of activeTables) {
+    const tblSchema = schema.schemasByTable.get(tbl)!;
+    const ctxCol = tblSchema.actualColByLower.get('contexto');
+    if (!ctxCol) continue;
+
+    const cBr = escBracket(ctxCol.actualName);
+    const baseWhere = buildTableWhereSql(tblSchema, filters);
+    const tokenPreFilter = `(CHARINDEX('Pin_token', ${cBr}) > 0 OR CHARINDEX('pin_token', ${cBr}) > 0) AND (CHARINDEX('token_cl', ${cBr}) > 0 OR CHARINDEX('TOKEN_CL', ${cBr}) > 0)`;
+    const whereSql = baseWhere
+      ? `${baseWhere} AND ${tokenPreFilter}`
+      : `WHERE ${tokenPreFilter}`;
+
+    branches.push(`
+      SELECT
+        NULLIF(LTRIM(RTRIM(COALESCE(j.Pin_token, j.pin_token_low))), '') AS pin_token,
+        NULLIF(LTRIM(RTRIM(COALESCE(j.token_cl, j.token_cl_up))), '') AS token_cl,
+        NULLIF(LTRIM(RTRIM(j.cuadrilla)), '') AS cuadrilla_clean,
+        NULLIF(LTRIM(RTRIM(j.partner)), '') AS partner_clean
+      FROM dbo.${escBracket(tbl)} WITH (NOLOCK)
+      CROSS APPLY OPENJSON(CASE WHEN ISJSON(${cBr}) = 1 THEN ${cBr} END) WITH (
+        Pin_token NVARCHAR(60) '$.Pin_token',
+        pin_token_low NVARCHAR(60) '$.pin_token',
+        token_cl NVARCHAR(60) '$.token_cl',
+        token_cl_up NVARCHAR(60) '$.TOKEN_CL',
+        cuadrilla NVARCHAR(200) '$.cuadrilla',
+        partner NVARCHAR(120) '$.partner'
+      ) AS j
+      ${whereSql}
+    `);
+  }
+
+  return branches.join('\nUNION ALL\n');
+}
+
+export async function getTelegramTokenStats(params: {
+  startDate: string;
+  endDate: string;
+  ignoreDates: boolean;
+  q: string;
+  estado: string;
+  tipoSolicitud: string;
+  asesor: string;
+  asesorRawList?: string[];
+  hora: number | null;
+  intervalMinutes?: number;
+  onlyAuto?: boolean;
+  tzOffset: number;
+  forceRefresh?: boolean;
+}) {
+  const qClean = cleanSearchToken(params.q);
+  const tzOffset = Number.isInteger(params.tzOffset) ? params.tzOffset : -5;
+  const intervalMinutes = normalizeIntervalMinutes(params.intervalMinutes);
+  const onlyAuto = Boolean(params.onlyAuto);
+  const forceRefresh = Boolean(params.forceRefresh);
+
+  const cacheKey = `tg_token_stats_v2_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${params.hora}_${intervalMinutes}_${onlyAuto}_${tzOffset}`;
+
+  return runSingleFlightCached(cacheKey, 120, forceRefresh, async () => {
+    const [pool, schema] = await Promise.all([
+      getTelegramSqlPool(),
+      getUnifiedTelegramSchema(false),
+    ]);
+
+    const activeTables = TELEGRAM_TABLES.filter(
+      (t) => (schema.schemasByTable.get(t)?.actualColByLower.size || 0) > 0
+    );
+
+    const fullFilters: FilterOptions = {
+      q: qClean,
+      estado: params.estado,
+      tipoSolicitud: params.tipoSolicitud,
+      asesor: params.asesor,
+      asesorRawList: params.asesorRawList,
+      hora: params.hora,
+      intervalMinutes,
+      onlyAuto,
+      tzOffset,
+      startDate: params.startDate,
+      endDate: params.endDate,
+      ignoreDates: params.ignoreDates,
+    };
+
+    const tokenUnion = buildTokenValidationUnionSql(activeTables, schema, fullFilters);
+    if (!tokenUnion) {
+      return {
+        ok: true,
+        tokenStats: {
+          totalEvaluables: 0,
+          correctos: 0,
+          incorrectos: 0,
+          precisionPct: 0,
+          tecnicosEvaluados: 0,
+          tecnicos100Pct: 0,
+          tecnicosConError: 0,
+          byTecnico: [],
+        },
+      };
+    }
+
+    const req = pool.request();
+    bindFilterInputs(req, fullFilters);
+
+    const res = await req.query(`
+      SELECT
+        COALESCE(cuadrilla_clean, 'SIN CUADRILLA') AS cuadrilla,
+        MAX(COALESCE(partner_clean, 'SIN PARTNER')) AS partner,
+        COUNT_BIG(*) AS total_evaluables,
+        SUM(CASE WHEN pin_token = token_cl THEN 1 ELSE 0 END) AS correctos,
+        SUM(CASE WHEN pin_token <> token_cl THEN 1 ELSE 0 END) AS incorrectos
+      FROM (${tokenUnion}) AS t
+      WHERE pin_token IS NOT NULL AND token_cl IS NOT NULL
+      GROUP BY COALESCE(cuadrilla_clean, 'SIN CUADRILLA')
+    `);
+
+    let tokEvaluables = 0;
+    let tokCorrectos = 0;
+    let tokIncorrectos = 0;
+    let tecnicos100Pct = 0;
+    let tecnicosConError = 0;
+
+    const byTecnico = (res.recordset || [])
+      .map((r: any) => {
+        const total = Number(r.total_evaluables || 0);
+        const correctos = Number(r.correctos || 0);
+        const incorrectos = Number(r.incorrectos || 0);
+        const precisionPct = total > 0 ? Number(((correctos / total) * 100).toFixed(1)) : 0;
+
+        tokEvaluables += total;
+        tokCorrectos += correctos;
+        tokIncorrectos += incorrectos;
+
+        if (total > 0 && correctos === total) tecnicos100Pct++;
+        if (incorrectos > 0) tecnicosConError++;
+
+        return {
+          cuadrilla: String(r.cuadrilla || 'SIN CUADRILLA'),
+          partner: String(r.partner || 'SIN PARTNER'),
+          total,
+          correctos,
+          incorrectos,
+          precisionPct,
+        };
+      })
+      .sort((a: any, b: any) => b.incorrectos - a.incorrectos || b.total - a.total);
+
+    return {
+      ok: true,
+      tokenStats: {
+        totalEvaluables: tokEvaluables,
+        correctos: tokCorrectos,
+        incorrectos: tokIncorrectos,
+        precisionPct:
+          tokEvaluables > 0 ? Number(((tokCorrectos / tokEvaluables) * 100).toFixed(1)) : 0,
+        tecnicosEvaluados: byTecnico.length,
+        tecnicos100Pct,
+        tecnicosConError,
+        byTecnico,
+      },
+    };
+  });
 }

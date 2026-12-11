@@ -148,7 +148,6 @@ export interface TelegramTecnicoTokenMetric {
   total: number;
   correctos: number;
   incorrectos: number;
-  sinToken: number;
   precisionPct: number;
 }
 
@@ -156,12 +155,16 @@ export interface TelegramTokenStats {
   totalEvaluables: number;
   correctos: number;
   incorrectos: number;
-  sinToken: number;
   precisionPct: number;
   tecnicosEvaluados: number;
   tecnicos100Pct: number;
   tecnicosConError: number;
   byTecnico: TelegramTecnicoTokenMetric[];
+}
+
+export interface TelegramTokenStatsResponse {
+  ok: boolean;
+  tokenStats: TelegramTokenStats;
 }
 
 export interface TelegramAnalyticsResponse {
@@ -171,5 +174,4 @@ export interface TelegramAnalyticsResponse {
   kpis: TelegramAnalyticsKpis;
   byAsesor: TelegramAsesorMetric[];
   byHora: TelegramHoraMetric[];
-  tokenStats?: TelegramTokenStats;
 }
