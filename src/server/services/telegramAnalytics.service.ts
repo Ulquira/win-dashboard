@@ -107,6 +107,22 @@ function buildAnalyticsUnionSql(
       END`;
     }
 
+    const pinTokenExpr = ctxCol
+      ? `NULLIF(LTRIM(RTRIM(CASE WHEN ISJSON(${escBracket(ctxCol.actualName)}) = 1 THEN COALESCE(JSON_VALUE(${escBracket(ctxCol.actualName)}, '$.Pin_token'), JSON_VALUE(${escBracket(ctxCol.actualName)}, '$.pin_token')) ELSE NULL END)), '')`
+      : `CAST(NULL AS NVARCHAR(60))`;
+
+    const tokenClExpr = ctxCol
+      ? `NULLIF(LTRIM(RTRIM(CASE WHEN ISJSON(${escBracket(ctxCol.actualName)}) = 1 THEN COALESCE(JSON_VALUE(${escBracket(ctxCol.actualName)}, '$.token_cl'), JSON_VALUE(${escBracket(ctxCol.actualName)}, '$.TOKEN_CL')) ELSE NULL END)), '')`
+      : `CAST(NULL AS NVARCHAR(60))`;
+
+    const cuadrillaExpr = ctxCol
+      ? `NULLIF(LTRIM(RTRIM(CASE WHEN ISJSON(${escBracket(ctxCol.actualName)}) = 1 THEN JSON_VALUE(${escBracket(ctxCol.actualName)}, '$.cuadrilla') ELSE NULL END)), '')`
+      : `CAST(NULL AS NVARCHAR(200))`;
+
+    const partnerExpr = ctxCol
+      ? `NULLIF(LTRIM(RTRIM(CASE WHEN ISJSON(${escBracket(ctxCol.actualName)}) = 1 THEN JSON_VALUE(${escBracket(ctxCol.actualName)}, '$.partner') ELSE NULL END)), '')`
+      : `CAST(NULL AS NVARCHAR(120))`;
+
     branches.push(`
       SELECT
         ${horaExpr} AS hora_slot,
@@ -114,7 +130,11 @@ function buildAnalyticsUnionSql(
         ${estadoExpr} AS estado_clean,
         ${autoExpr} AS auto_flag,
         ${alertaExpr} AS alerta15_flag,
-        ${respSecExpr} AS resp_sec
+        ${respSecExpr} AS resp_sec,
+        ${pinTokenExpr} AS pin_token,
+        ${tokenClExpr} AS token_cl,
+        ${cuadrillaExpr} AS cuadrilla_clean,
+        ${partnerExpr} AS partner_clean
       FROM dbo.${escBracket(tbl)}
       ${whereSql}
     `);
@@ -196,7 +216,10 @@ export async function getTelegramAnalytics(params: {
   const horasReq = pool.request();
   bindFilterInputs(horasReq, horasFilters);
 
-  const [kpiByRawRes, asesoresRes, horasByRawRes] = await Promise.all([
+  const tokenReq = pool.request();
+  bindFilterInputs(tokenReq, fullFilters);
+
+  const [kpiByRawRes, asesoresRes, horasByRawRes, tokenByTecRes] = await Promise.all([
     kpiReq.query(`
       SELECT
         asesor_clean AS asesor_raw,
@@ -238,6 +261,18 @@ export async function getTelegramAnalytics(params: {
       FROM (${horasUnion}) AS h
       WHERE hora_slot IS NOT NULL AND hora_slot BETWEEN 0 AND 1439
       GROUP BY hora_slot, asesor_clean
+    `),
+    tokenReq.query(`
+      SELECT
+        COALESCE(cuadrilla_clean, 'SIN CUADRILLA') AS cuadrilla,
+        MAX(COALESCE(partner_clean, 'SIN PARTNER')) AS partner,
+        COUNT_BIG(*) AS total_evaluables,
+        SUM(CASE WHEN token_cl IS NOT NULL AND pin_token = token_cl THEN 1 ELSE 0 END) AS correctos,
+        SUM(CASE WHEN token_cl IS NOT NULL AND pin_token <> token_cl THEN 1 ELSE 0 END) AS incorrectos,
+        SUM(CASE WHEN token_cl IS NULL THEN 1 ELSE 0 END) AS sin_token_cl
+      FROM (${kpiUnion}) AS t
+      WHERE pin_token IS NOT NULL
+      GROUP BY COALESCE(cuadrilla_clean, 'SIN CUADRILLA')
     `),
   ]);
 
@@ -454,6 +489,54 @@ export async function getTelegramAnalytics(params: {
       ? byHora.find((slot) => slot.hora === rankedHours[0][0]) || null
       : null;
 
+  let tokEvaluables = 0;
+  let tokCorrectos = 0;
+  let tokIncorrectos = 0;
+  let tokSinIngresar = 0;
+  let tecnicos100Pct = 0;
+  let tecnicosConError = 0;
+
+  const byTecnicoToken = (tokenByTecRes.recordset || [])
+    .map((r: any) => {
+      const total = Number(r.total_evaluables || 0);
+      const correctos = Number(r.correctos || 0);
+      const incorrectos = Number(r.incorrectos || 0);
+      const sinToken = Number(r.sin_token_cl || 0);
+      const precisionPct = total > 0 ? Number(((correctos / total) * 100).toFixed(1)) : 0;
+
+      tokEvaluables += total;
+      tokCorrectos += correctos;
+      tokIncorrectos += incorrectos;
+      tokSinIngresar += sinToken;
+
+      if (total > 0 && correctos === total) tecnicos100Pct++;
+      if (incorrectos > 0) tecnicosConError++;
+
+      return {
+        cuadrilla: String(r.cuadrilla || 'SIN CUADRILLA'),
+        partner: String(r.partner || 'SIN PARTNER'),
+        total,
+        correctos,
+        incorrectos,
+        sinToken,
+        precisionPct,
+      };
+    })
+    .sort((a: any, b: any) => b.incorrectos - a.incorrectos || b.total - a.total);
+
+  const tokenStats = {
+    totalEvaluables: tokEvaluables,
+    correctos: tokCorrectos,
+    incorrectos: tokIncorrectos,
+    sinToken: tokSinIngresar,
+    precisionPct:
+      tokEvaluables > 0 ? Number(((tokCorrectos / tokEvaluables) * 100).toFixed(1)) : 0,
+    tecnicosEvaluados: byTecnicoToken.length,
+    tecnicos100Pct,
+    tecnicosConError,
+    byTecnico: byTecnicoToken,
+  };
+
   const payload = {
     ok: true,
     tzOffset,
@@ -481,6 +564,7 @@ export async function getTelegramAnalytics(params: {
     },
     byAsesor,
     byHora,
+    tokenStats,
   };
 
   queryCache.set(cacheKey, payload, 60);

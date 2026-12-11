@@ -10,6 +10,7 @@ import { TelegramHourlyAutoApprovalChart } from './components/TelegramHourlyAuto
 import { TelegramTableViewer } from './components/TelegramTableViewer';
 import { TelegramOrderDetailDrawer } from './components/TelegramOrderDetailDrawer';
 import { TelegramHomologacionPanel } from './components/TelegramHomologacionPanel';
+import { TelegramTokenValidationPanel } from './components/TelegramTokenValidationPanel';
 
 // === SEGMENTO: PROPIEDADES DE LA VISTA ORQUESTADORA BOT TELEGRAM ===
 export interface TelegramSolicitudesViewProps {
@@ -153,6 +154,11 @@ export function TelegramSolicitudesView({
               />
             </div>
           </div>
+
+          <TelegramTokenValidationPanel
+            tokenStats={analyticsData?.tokenStats}
+            loading={loadingAnalytics}
+          />
         </div>
       )}
 
