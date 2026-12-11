@@ -61,6 +61,7 @@ export function TelegramSolicitudesView({
     summaryError,
     analyticsData,
     loadingAnalytics,
+    analyticsError,
     tokenStatsData,
     loadingTokenStats,
     tableData,
@@ -83,10 +84,10 @@ export function TelegramSolicitudesView({
         loadingRows || loadingAnalytics ? 'opacity-85' : 'opacity-100'
       }`}
     >
-      {summaryError && (
+      {(summaryError || (activeTab === 'graficos' && analyticsError)) && (
         <div className="flex items-center gap-2 bg-rose-50 border border-rose-200 text-rose-800 px-4 py-3 rounded-2xl text-xs font-semibold">
           <AlertCircle size={15} />
-          <span>Error de conexión SQL Server: {summaryError}</span>
+          <span>Error de consulta SQL Server: {summaryError || analyticsError}</span>
         </div>
       )}
 

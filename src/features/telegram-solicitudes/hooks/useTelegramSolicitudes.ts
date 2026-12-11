@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   fetchTelegramAnalytics,
   fetchTelegramSummary,
@@ -8,7 +8,7 @@ import {
 } from '../services/telegramService';
 import type { TelegramIntervalMinutes } from '../types/telegram.types';
 
-// === SEGMENTO: HOOK ORQUESTADOR DE BOT TELEGRAM (CARGA PARALELA Y CACHÉ REAL) ===
+// === SEGMENTO: HOOK ORQUESTADOR DE BOT TELEGRAM (ESCANEOS ESCALONADOS Y CACHÉ COMPARTIDA) ===
 export function useTelegramSolicitudes(params: {
   startDate: string;
   endDate: string;
@@ -18,6 +18,7 @@ export function useTelegramSolicitudes(params: {
   enableAnalytics: boolean;
   enableRows: boolean;
 }) {
+  const queryClient = useQueryClient();
   const [estadoFilter, setEstadoFilter] = useState<string>('TODOS');
   const [tipoFilter, setTipoFilter] = useState<string>('TODOS');
   const [asesorFilter, setAsesorFilter] = useState<string>('TODOS');
@@ -93,32 +94,16 @@ export function useTelegramSolicitudes(params: {
     setPage(1);
   };
 
-  // === SEGMENTO: CONSULTAS REACT QUERY (RESUMEN, GRÁFICOS, TOKENS Y TABLA) ===
-  const summaryQuery = useQuery({
-    queryKey: [
-      'telegramUnifiedSummary',
-      params.startDate,
-      params.endDate,
-      params.ignoreDates,
-      debouncedQ,
-      params.consultTrigger,
-    ],
-    queryFn: ({ signal }) => {
-      const shouldRefresh = params.consultTrigger > seenSumTriggerRef.current;
-      seenSumTriggerRef.current = params.consultTrigger;
-      return fetchTelegramSummary({
-        startDate: params.startDate,
-        endDate: params.endDate,
-        ignoreDates: params.ignoreDates,
-        q: debouncedQ,
-        refresh: shouldRefresh,
-        signal,
-      });
-    },
-    placeholderData: (prev) => prev,
-    staleTime: 1000 * 60,
-  });
+  const summaryQueryKey = [
+    'telegramUnifiedSummary',
+    params.startDate,
+    params.endDate,
+    params.ignoreDates,
+    debouncedQ,
+    params.consultTrigger,
+  ] as const;
 
+  // 1. Consulta principal de Gráficos + Resumen unificado (1 solo escaneo SQL en pestaña Gráficos)
   const analyticsQuery = useQuery({
     queryKey: [
       'telegramAnalytics',
@@ -135,10 +120,10 @@ export function useTelegramSolicitudes(params: {
       tzOffset,
       params.consultTrigger,
     ],
-    queryFn: ({ signal }) => {
+    queryFn: async ({ signal }) => {
       const shouldRefresh = params.consultTrigger > seenAnalyticsTriggerRef.current;
       seenAnalyticsTriggerRef.current = params.consultTrigger;
-      return fetchTelegramAnalytics({
+      const res = await fetchTelegramAnalytics({
         startDate: params.startDate,
         endDate: params.endDate,
         ignoreDates: params.ignoreDates,
@@ -153,11 +138,41 @@ export function useTelegramSolicitudes(params: {
         refresh: shouldRefresh,
         signal,
       });
+      if (res?.summary) {
+        queryClient.setQueryData(summaryQueryKey, res.summary);
+      }
+      return res;
     },
     enabled: params.enableAnalytics,
     placeholderData: (prev) => prev,
     staleTime: 1000 * 60,
+    retry: 1,
   });
+
+  // 2. Resumen independiente solo cuando el usuario está en otra pestaña (Datos / Homologación) o si falló analytics
+  const summaryQuery = useQuery({
+    queryKey: summaryQueryKey,
+    queryFn: ({ signal }) => {
+      const shouldRefresh = params.consultTrigger > seenSumTriggerRef.current;
+      seenSumTriggerRef.current = params.consultTrigger;
+      return fetchTelegramSummary({
+        startDate: params.startDate,
+        endDate: params.endDate,
+        ignoreDates: params.ignoreDates,
+        q: debouncedQ,
+        refresh: shouldRefresh,
+        signal,
+      });
+    },
+    enabled: !params.enableAnalytics || Boolean(analyticsQuery.isError),
+    placeholderData: (prev) => prev,
+    staleTime: 1000 * 60,
+    retry: 1,
+  });
+
+  // 3. Validación de Token escalonada detrás de analytics (evita saturar los 20 DTU al abrir la vista)
+  const effectiveTokenIntervalKey = horaFilter !== null ? intervalMinutes : 0;
+  const effectiveTokenTzKey = horaFilter !== null ? tzOffset : 0;
 
   const tokenStatsQuery = useQuery({
     queryKey: [
@@ -170,9 +185,9 @@ export function useTelegramSolicitudes(params: {
       tipoFilter,
       asesorFilter,
       horaFilter,
-      intervalMinutes,
+      effectiveTokenIntervalKey,
       onlyAuto,
-      tzOffset,
+      effectiveTokenTzKey,
       params.consultTrigger,
     ],
     queryFn: ({ signal }) => {
@@ -194,11 +209,15 @@ export function useTelegramSolicitudes(params: {
         signal,
       });
     },
-    enabled: params.enableAnalytics,
+    enabled:
+      params.enableAnalytics &&
+      (Boolean(analyticsQuery.data) || Boolean(analyticsQuery.isError)),
     placeholderData: (prev) => prev,
     staleTime: 1000 * 120,
+    retry: 1,
   });
 
+  // 4. Listado paginado de Base de Datos (TOP 51)
   const rowsQuery = useQuery({
     queryKey: [
       'telegramUnifiedRows',
@@ -238,6 +257,7 @@ export function useTelegramSolicitudes(params: {
     enabled: params.enableRows,
     placeholderData: (prev) => prev,
     staleTime: 1000 * 60,
+    retry: 1,
   });
 
   const hasLocalPills =
@@ -247,7 +267,11 @@ export function useTelegramSolicitudes(params: {
     horaFilter !== null ||
     onlyAuto;
 
-  // === SEGMENTO: RETORNO DEL HOOK ===
+  const resolvedSummary = analyticsQuery.data?.summary ?? summaryQuery.data;
+  const resolvedLoadingSummary = params.enableAnalytics
+    ? analyticsQuery.isFetching && !resolvedSummary
+    : summaryQuery.isFetching;
+
   return {
     estadoFilter,
     updateEstado,
@@ -268,21 +292,24 @@ export function useTelegramSolicitudes(params: {
     setPage,
     hasLocalPills,
     clearLocalPills,
-    summaryData: summaryQuery.data,
-    loadingSummary: summaryQuery.isFetching,
+    summaryData: resolvedSummary,
+    loadingSummary: resolvedLoadingSummary,
     summaryError: summaryQuery.error ? (summaryQuery.error as Error).message : null,
     analyticsData: analyticsQuery.data,
     loadingAnalytics: analyticsQuery.isFetching,
+    analyticsError: analyticsQuery.error ? (analyticsQuery.error as Error).message : null,
     tokenStatsData: tokenStatsQuery.data,
-    loadingTokenStats: tokenStatsQuery.isFetching,
+    loadingTokenStats:
+      tokenStatsQuery.isFetching || (params.enableAnalytics && analyticsQuery.isLoading),
     tableData: rowsQuery.data,
     loadingRows: rowsQuery.isFetching,
     rowsError: rowsQuery.error ? (rowsQuery.error as Error).message : null,
     refetchAll: () => {
-      summaryQuery.refetch();
       if (params.enableAnalytics) {
         analyticsQuery.refetch();
         tokenStatsQuery.refetch();
+      } else {
+        summaryQuery.refetch();
       }
       if (params.enableRows) rowsQuery.refetch();
     },

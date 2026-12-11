@@ -7,6 +7,8 @@ import {
   cleanSearchToken,
   escBracket,
   getUnifiedTelegramSchema,
+  resolveActiveTablesForFilters,
+  type ActualColumnInfo,
   type CachedSchemaBundle,
   type FilterOptions,
   type TelegramTableName,
@@ -19,13 +21,13 @@ import {
 // === SEGMENTO: FORMATO DINÁMICO DE TRAMOS (60M / 30M / 15M) ===
 export type TelegramIntervalMinutes = 60 | 30 | 15;
 
-interface BaseGroupedRow {
-  slot_15m: number | null;
+export interface BaseCubeRow {
+  slot_15m_utc: number | null;
   asesor_raw: string | null;
+  estado_clean: string;
+  tipo_clean: string;
   auto_flag: number;
   total_rows: number;
-  aprobados: number;
-  pendientes: number;
   con_respuesta: number;
   sum_resp_sec: number;
   min_resp_sec: number | null;
@@ -34,9 +36,34 @@ interface BaseGroupedRow {
   alertas_15m: number;
 }
 
+interface BaseCubeBundle {
+  rows: BaseCubeRow[];
+  summary: {
+    ok: true;
+    server: string;
+    database: string;
+    unifiedTotal: number;
+    unifiedColumns: { name: string; dataType: string }[];
+    tables: {
+      table: TelegramTableName;
+      exists: boolean;
+      total: number;
+      columnsCount: number;
+    }[];
+    byEstado: { label: string; total: number }[];
+    byTipoSolicitud: { label: string; total: number }[];
+  };
+}
+
 export function normalizeIntervalMinutes(raw?: number): TelegramIntervalMinutes {
   if (raw === 15 || raw === 30) return raw;
   return 60;
+}
+
+export function shiftUtcSlot15m(slot15Utc: number | null, tzOffsetHours: number): number | null {
+  if (slot15Utc === null || slot15Utc < 0 || slot15Utc > 1439) return null;
+  const shifted = (slot15Utc + tzOffsetHours * 60) % 1440;
+  return shifted < 0 ? shifted + 1440 : shifted;
 }
 
 function formatSlotRangeLabel(slotMin: number, intervalMinutes: TelegramIntervalMinutes): string {
@@ -86,8 +113,25 @@ async function runSingleFlightCached<T>(
   return promise;
 }
 
-// === SEGMENTO: ESCANEO SQL ÚNICO EN BLOQUES DE 15 MIN CON SHORT-CIRCUIT DE LOB ===
-function buildBaseAnalyticsUnionSql(
+function isNativeDateTimeType(col?: ActualColumnInfo | null): boolean {
+  if (!col) return false;
+  const dt = col.dataType.toLowerCase();
+  return dt.includes('date') || dt.includes('time');
+}
+
+function isNativeNumericFlagType(col?: ActualColumnInfo | null): boolean {
+  if (!col) return false;
+  const dt = col.dataType.toLowerCase();
+  return dt === 'bit' || dt === 'tinyint' || dt === 'smallint' || dt === 'int' || dt === 'bigint';
+}
+
+function isLobStringCol(col?: ActualColumnInfo | null): boolean {
+  if (!col) return false;
+  return col.maxLen === -1 || col.dataType === 'text' || col.dataType === 'ntext';
+}
+
+// === SEGMENTO: ESCANEO SQL ÚNICO CON PODA DE TABLAS Y VERDADERO GUARD DE LOB ===
+export function buildBaseCubeUnionSql(
   activeTables: TelegramTableName[],
   schema: CachedSchemaBundle,
   baseFilters: FilterOptions
@@ -98,76 +142,109 @@ function buildBaseAnalyticsUnionSql(
     const tblSchema = schema.schemasByTable.get(tbl)!;
     const whereSql = buildTableWhereSql(tblSchema, baseFilters);
 
-    const dateCol = tblSchema.dateColActual;
+    const dateColName = tblSchema.dateColActual;
+    const dateColMeta = dateColName
+      ? tblSchema.actualColByLower.get(dateColName.toLowerCase()) || null
+      : null;
     const respCol = tblSchema.actualColByLower.get('fecha_respuesta');
     const asesorCol = tblSchema.actualColByLower.get('asesor_nombre');
     const estCol = tblSchema.actualColByLower.get('estado');
+    const tipoCol = tblSchema.actualColByLower.get('tipo_solicitud');
     const autoCol = tblSchema.actualColByLower.get('autoaprobado');
     const ctxCol = tblSchema.actualColByLower.get('contexto');
     const alertaCol = tblSchema.actualColByLower.get('alerta_15min_enviada');
 
-    const shiftedDate = dateCol ? `DATEADD(HOUR, @tzOffset, ${escBracket(dateCol)})` : '';
-    const slot15Expr = dateCol
-      ? `(DATEPART(HOUR, ${shiftedDate}) * 60 + (DATEPART(MINUTE, ${shiftedDate}) / 15) * 15)`
-      : `CAST(NULL AS INT)`;
+    let slot15UtcExpr = `CAST(NULL AS INT)`;
+    if (dateColName) {
+      const dBr = escBracket(dateColName);
+      const dtExpr = isNativeDateTimeType(dateColMeta) ? dBr : `TRY_CAST(${dBr} AS DATETIME2)`;
+      slot15UtcExpr = `(DATEPART(HOUR, ${dtExpr}) * 60 + (DATEPART(MINUTE, ${dtExpr}) / 15) * 15)`;
+    }
 
     const asesorExpr = asesorCol
-      ? `CASE
-           WHEN ${escBracket(asesorCol.actualName)} IS NULL THEN NULL
-           WHEN LTRIM(RTRIM(CAST(${escBracket(asesorCol.actualName)} AS NVARCHAR(180)))) IN ('', '-') THEN NULL
-           ELSE LTRIM(RTRIM(CAST(${escBracket(asesorCol.actualName)} AS NVARCHAR(180))))
-         END`
+      ? isLobStringCol(asesorCol)
+        ? `CAST(${escBracket(asesorCol.actualName)} AS NVARCHAR(180))`
+        : `CAST(${escBracket(asesorCol.actualName)} AS NVARCHAR(180))`
       : `CAST(NULL AS NVARCHAR(180))`;
 
     const estadoExpr = estCol
-      ? `LOWER(LTRIM(RTRIM(COALESCE(CAST(${escBracket(estCol.actualName)} AS NVARCHAR(60)), ''))))`
+      ? `CAST(${escBracket(estCol.actualName)} AS NVARCHAR(60))`
       : `CAST('' AS NVARCHAR(60))`;
 
-    let autoExpr = '0';
-    if (autoCol && ctxCol) {
+    const tipoExpr = tipoCol
+      ? `CAST(${escBracket(tipoCol.actualName)} AS NVARCHAR(80))`
+      : `CAST('-' AS NVARCHAR(80))`;
+
+    // Guard estricto de LOB: solo toca [contexto] si la fila está aprobada/finalizada,
+    // no tiene columna [autoaprobado] = 1, y no fue respondida por un asesor con @handle humano.
+    const autoBranches: string[] = [];
+    if (autoCol) {
       const aBr = escBracket(autoCol.actualName);
-      const cBr = escBracket(ctxCol.actualName);
-      autoExpr = `CASE
-        WHEN TRY_CAST(${aBr} AS BIT) = 1 THEN 1
-        WHEN CHARINDEX('"aprobado_automaticamente": true', ${cBr}) > 0 THEN 1
-        WHEN CHARINDEX('"aprobado_automaticamente":true', ${cBr}) > 0 THEN 1
-        ELSE 0
-      END`;
-    } else if (autoCol) {
-      autoExpr = `CASE WHEN TRY_CAST(${escBracket(autoCol.actualName)} AS BIT) = 1 THEN 1 ELSE 0 END`;
-    } else if (ctxCol) {
-      const cBr = escBracket(ctxCol.actualName);
-      autoExpr = `CASE
-        WHEN CHARINDEX('"aprobado_automaticamente": true', ${cBr}) > 0 THEN 1
-        WHEN CHARINDEX('"aprobado_automaticamente":true', ${cBr}) > 0 THEN 1
-        ELSE 0
-      END`;
+      const bitCond = isNativeNumericFlagType(autoCol)
+        ? `${aBr} = 1`
+        : `TRY_CAST(${aBr} AS BIT) = 1`;
+      autoBranches.push(`WHEN ${bitCond} THEN 1`);
     }
 
-    const alertaExpr = alertaCol
-      ? `CASE WHEN TRY_CAST(${escBracket(alertaCol.actualName)} AS BIT) = 1 THEN 1 ELSE 0 END`
-      : `0`;
+    if (ctxCol) {
+      const cBr = escBracket(ctxCol.actualName);
+      if (estCol) {
+        const eBr = escBracket(estCol.actualName);
+        autoBranches.push(
+          `WHEN ${eBr} IS NULL OR NOT (${eBr} LIKE 'aprobad%' OR ${eBr} LIKE 'finaliz%') THEN 0`
+        );
+      }
+      if (asesorCol && !isLobStringCol(asesorCol)) {
+        const asBr = escBracket(asesorCol.actualName);
+        autoBranches.push(
+          `WHEN ${asBr} IS NOT NULL AND CHARINDEX('@', ${asBr}) > 0 THEN 0`
+        );
+      }
+      autoBranches.push(`WHEN CHARINDEX('aprobado_automaticamente', ${cBr}) = 0 THEN 0`);
+      autoBranches.push(
+        `WHEN CHARINDEX('"aprobado_automaticamente": true', ${cBr}) > 0 OR CHARINDEX('"aprobado_automaticamente":true', ${cBr}) > 0 THEN 1`
+      );
+    }
+
+    const autoExpr =
+      autoBranches.length > 0 ? `CASE ${autoBranches.join(' ')} ELSE 0 END` : `0`;
+
+    let alertaExpr = `0`;
+    if (alertaCol) {
+      const alBr = escBracket(alertaCol.actualName);
+      alertaExpr = isNativeNumericFlagType(alertaCol)
+        ? `CASE WHEN ${alBr} = 1 THEN 1 ELSE 0 END`
+        : `CASE WHEN TRY_CAST(${alBr} AS BIT) = 1 THEN 1 ELSE 0 END`;
+    }
 
     let respSecExpr = `CAST(NULL AS BIGINT)`;
-    if (dateCol && respCol) {
-      const cBr = escBracket(dateCol);
-      const rBr = escBracket(respCol.actualName);
+    if (dateColName && respCol) {
+      const cRaw = escBracket(dateColName);
+      const rRaw = escBracket(respCol.actualName);
+      const cDt = isNativeDateTimeType(dateColMeta) ? cRaw : `TRY_CAST(${cRaw} AS DATETIME2)`;
+      const rDt = isNativeDateTimeType(respCol) ? rRaw : `TRY_CAST(${rRaw} AS DATETIME2)`;
       respSecExpr = `CASE
-        WHEN ${rBr} IS NOT NULL
-         AND ${cBr} IS NOT NULL
-         AND TRY_CAST(${rBr} AS DATETIME2) >= TRY_CAST(${cBr} AS DATETIME2)
-         AND DATEDIFF_BIG(SECOND, TRY_CAST(${cBr} AS DATETIME2), TRY_CAST(${rBr} AS DATETIME2)) <= 43200
-        THEN CAST(DATEDIFF_BIG(SECOND, TRY_CAST(${cBr} AS DATETIME2), TRY_CAST(${rBr} AS DATETIME2)) AS BIGINT)
+        WHEN ${rRaw} IS NOT NULL
+         AND ${cRaw} IS NOT NULL
+         AND ${rDt} >= ${cDt}
+         AND DATEDIFF_BIG(SECOND, ${cDt}, ${rDt}) <= 43200
+        THEN CAST(DATEDIFF_BIG(SECOND, ${cDt}, ${rDt}) AS BIGINT)
         ELSE NULL
       END`;
     }
 
+    const hasAsesorExpr = asesorCol
+      ? `CASE WHEN ${escBracket(asesorCol.actualName)} IS NOT NULL AND ${escBracket(asesorCol.actualName)} NOT IN ('', '-') THEN 1 ELSE 0 END`
+      : `0`;
+
     branches.push(`
       SELECT
-        ${slot15Expr} AS slot_15m,
-        ${asesorExpr} AS asesor_clean,
-        ${estadoExpr} AS estado_clean,
+        ${slot15UtcExpr} AS slot_15m_utc,
+        ${asesorExpr} AS asesor_raw,
+        ${estadoExpr} AS estado_raw,
+        ${tipoExpr} AS tipo_raw,
         ${autoExpr} AS auto_flag,
+        ${hasAsesorExpr} AS has_asesor,
         ${alertaExpr} AS alerta15_flag,
         ${respSecExpr} AS resp_sec
       FROM dbo.${escBracket(tbl)} WITH (NOLOCK)
@@ -178,90 +255,152 @@ function buildBaseAnalyticsUnionSql(
   return branches.join('\nUNION ALL\n');
 }
 
-async function fetchBaseAnalyticsGroups(params: {
+async function fetchBaseTelegramCube(params: {
   startDate: string;
   endDate: string;
   ignoreDates: boolean;
   qClean: string;
-  estado: string;
-  tipoSolicitud: string;
-  tzOffset: number;
   forceRefresh: boolean;
-}): Promise<BaseGroupedRow[]> {
-  const baseKey = `tg_base_grp_v1_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${params.qClean}_${params.estado}_${params.tipoSolicitud}_${params.tzOffset}`;
+}): Promise<BaseCubeBundle> {
+  const scopeTag = params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`;
+  const cubeKey = `tg_base_cube_v2_${scopeTag}_${params.qClean}`;
 
-  return runSingleFlightCached(baseKey, 90, params.forceRefresh, async () => {
+  return runSingleFlightCached(cubeKey, 90, params.forceRefresh, async () => {
     const [pool, schema] = await Promise.all([
       getTelegramSqlPool(),
       getUnifiedTelegramSchema(false),
     ]);
 
-    const activeTables = TELEGRAM_TABLES.filter(
+    const allExistingTables = TELEGRAM_TABLES.filter(
       (t) => (schema.schemasByTable.get(t)?.actualColByLower.size || 0) > 0
     );
-    if (activeTables.length === 0) return [];
 
     const baseFilters: FilterOptions = {
       q: params.qClean,
-      estado: params.estado,
-      tipoSolicitud: params.tipoSolicitud,
+      estado: 'TODOS',
+      tipoSolicitud: 'TODOS',
       asesor: 'TODOS',
       asesorRawList: undefined,
       hora: null,
       intervalMinutes: 15,
       onlyAuto: false,
-      tzOffset: params.tzOffset,
+      tzOffset: 0,
       startDate: params.startDate,
       endDate: params.endDate,
       ignoreDates: params.ignoreDates,
     };
 
-    const baseUnion = buildBaseAnalyticsUnionSql(activeTables, schema, baseFilters);
-    const req = pool.request();
-    bindFilterInputs(req, baseFilters);
+    const activeTables = resolveActiveTablesForFilters(schema, baseFilters, 'ALL');
+    const rows: BaseCubeRow[] = [];
+    let unifiedTotal = 0;
+    const estadoMap = new Map<string, number>();
+    const tipoMap = new Map<string, number>();
 
-    const res = await req.query(`
-      SELECT
-        slot_15m,
-        asesor_clean AS asesor_raw,
-        auto_flag,
-        COUNT_BIG(*) AS total_rows,
-        SUM(CASE WHEN estado_clean LIKE '%aprobad%' OR estado_clean LIKE '%finaliz%' THEN 1 ELSE 0 END) AS aprobados,
-        SUM(CASE WHEN estado_clean LIKE '%pendient%' THEN 1 ELSE 0 END) AS pendientes,
-        COUNT_BIG(resp_sec) AS con_respuesta,
-        SUM(COALESCE(resp_sec, 0)) AS sum_resp_sec,
-        MIN(resp_sec) AS min_resp_sec,
-        MAX(resp_sec) AS max_resp_sec,
-        SUM(CASE WHEN resp_sec IS NOT NULL AND resp_sec <= 300 THEN 1 ELSE 0 END) AS dentro_5m,
-        SUM(CASE WHEN (asesor_clean IS NOT NULL AND resp_sec > 900) OR alerta15_flag = 1 THEN 1 ELSE 0 END) AS alertas_15m
-      FROM (${baseUnion}) AS b
-      GROUP BY slot_15m, asesor_clean, auto_flag
-    `);
+    if (activeTables.length > 0) {
+      const unionSql = buildBaseCubeUnionSql(activeTables, schema, baseFilters);
+      const req = pool.request();
+      bindFilterInputs(req, baseFilters);
+      const res = await req.query(`
+        SELECT
+          slot_15m_utc,
+          asesor_raw,
+          estado_raw,
+          tipo_raw,
+          auto_flag,
+          COUNT_BIG(*) AS total_rows,
+          COUNT_BIG(resp_sec) AS con_respuesta,
+          SUM(COALESCE(resp_sec, 0)) AS sum_resp_sec,
+          MIN(resp_sec) AS min_resp_sec,
+          MAX(resp_sec) AS max_resp_sec,
+          SUM(CASE WHEN resp_sec IS NOT NULL AND resp_sec <= 300 THEN 1 ELSE 0 END) AS dentro_5m,
+          SUM(CASE WHEN (has_asesor = 1 AND resp_sec > 900) OR alerta15_flag = 1 THEN 1 ELSE 0 END) AS alertas_15m
+        FROM (${unionSql}) AS b
+        GROUP BY
+          slot_15m_utc,
+          asesor_raw,
+          estado_raw,
+          tipo_raw,
+          auto_flag
+      `);
 
-    return (res.recordset || []).map((r: any) => ({
-      slot_15m:
-        r.slot_15m !== null && r.slot_15m !== undefined ? Number(r.slot_15m) : null,
-      asesor_raw:
-        r.asesor_raw !== null && r.asesor_raw !== undefined
-          ? String(r.asesor_raw).trim() || null
-          : null,
-      auto_flag: Number(r.auto_flag || 0),
-      total_rows: Number(r.total_rows || 0),
-      aprobados: Number(r.aprobados || 0),
-      pendientes: Number(r.pendientes || 0),
-      con_respuesta: Number(r.con_respuesta || 0),
-      sum_resp_sec: Number(r.sum_resp_sec || 0),
-      min_resp_sec:
-        r.min_resp_sec !== null && r.min_resp_sec !== undefined ? Number(r.min_resp_sec) : null,
-      max_resp_sec:
-        r.max_resp_sec !== null && r.max_resp_sec !== undefined ? Number(r.max_resp_sec) : null,
-      dentro_5m: Number(r.dentro_5m || 0),
-      alertas_15m: Number(r.alertas_15m || 0),
-    }));
+      for (const r of res.recordset || []) {
+        const totalRows = Number(r.total_rows || 0);
+        if (totalRows <= 0) continue;
+
+        const rawAsesor = r.asesor_raw !== null && r.asesor_raw !== undefined
+          ? String(r.asesor_raw).trim()
+          : '';
+        const cleanAsesor = rawAsesor && rawAsesor !== '-' ? rawAsesor : null;
+
+        const estadoClean = String(r.estado_raw ?? '').trim().toLowerCase();
+        const tipoClean = String(r.tipo_raw ?? '').trim().toLowerCase() || '-';
+
+        unifiedTotal += totalRows;
+        const estSummaryKey = estadoClean || 'sin_estado';
+        estadoMap.set(estSummaryKey, (estadoMap.get(estSummaryKey) || 0) + totalRows);
+        tipoMap.set(tipoClean, (tipoMap.get(tipoClean) || 0) + totalRows);
+
+        rows.push({
+          slot_15m_utc:
+            r.slot_15m_utc !== null && r.slot_15m_utc !== undefined
+              ? Number(r.slot_15m_utc)
+              : null,
+          asesor_raw: cleanAsesor,
+          estado_clean: estadoClean,
+          tipo_clean: tipoClean,
+          auto_flag: Number(r.auto_flag || 0),
+          total_rows: totalRows,
+          con_respuesta: Number(r.con_respuesta || 0),
+          sum_resp_sec: Number(r.sum_resp_sec || 0),
+          min_resp_sec:
+            r.min_resp_sec !== null && r.min_resp_sec !== undefined
+              ? Number(r.min_resp_sec)
+              : null,
+          max_resp_sec:
+            r.max_resp_sec !== null && r.max_resp_sec !== undefined
+              ? Number(r.max_resp_sec)
+              : null,
+          dentro_5m: Number(r.dentro_5m || 0),
+          alertas_15m: Number(r.alertas_15m || 0),
+        });
+      }
+    }
+
+    const summary = {
+      ok: true as const,
+      server: process.env.TELEGRAM_SQL_SERVER || 'telegram-server-insta.database.windows.net',
+      database: process.env.TELEGRAM_SQL_DATABASE || 'telegram-bot-db_Copiar',
+      unifiedTotal,
+      unifiedColumns: [
+        { name: 'ORIGEN_TABLA', dataType: 'nvarchar' },
+        ...schema.unifiedColumns.map((c) => ({ name: c.name, dataType: c.displayType })),
+      ],
+      tables: allExistingTables.map((tbl) => ({
+        table: tbl,
+        exists: true,
+        total: 0,
+        columnsCount: schema.schemasByTable.get(tbl)?.actualColByLower.size || 0,
+      })),
+      byEstado: Array.from(estadoMap.entries())
+        .map(([label, total]) => ({ label, total }))
+        .sort((a, b) => b.total - a.total)
+        .slice(0, 10),
+      byTipoSolicitud: Array.from(tipoMap.entries())
+        .map(([label, total]) => ({ label, total }))
+        .sort((a, b) => b.total - a.total)
+        .slice(0, 10),
+    };
+
+    // Hidrata automáticamente la caché de /summary para evitar un segundo escaneo SQL al cambiar de pestaña
+    const sumCacheKey = `tg_sum_v5_${scopeTag}_${params.qClean}`;
+    const hasScopeFilter = (!params.ignoreDates && Boolean(params.startDate && params.endDate)) || Boolean(params.qClean);
+    queryCache.set(sumCacheKey, summary, hasScopeFilter ? 90 : 180);
+
+    return { rows, summary };
   });
 }
 
-// === SEGMENTO: CÁLCULO DE KPIS, ASESORES Y HORAS PICO DESDE UN SOLO ESCANEO ===
+// === SEGMENTO: CÁLCULO REACTIVO EN MEMORIA (0MS EN FILTROS LOCALES) ===
 export async function getTelegramAnalytics(params: {
   startDate: string;
   endDate: string;
@@ -284,25 +423,29 @@ export async function getTelegramAnalytics(params: {
   const forceRefresh = Boolean(params.forceRefresh);
   const hVer = getHomologacionCacheVersion();
 
-  const outCacheKey = `tg_analytics_v7_h${hVer}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${params.hora}_${intervalMinutes}_${onlyAuto}_${tzOffset}`;
+  const outCacheKey = `tg_analytics_v8_h${hVer}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${params.hora}_${intervalMinutes}_${onlyAuto}_${tzOffset}`;
   if (!forceRefresh) {
     const cached = queryCache.get<any>(outCacheKey);
     if (cached) return cached;
   }
 
-  const [baseRows, resolver] = await Promise.all([
-    fetchBaseAnalyticsGroups({
+  const [cube, resolver] = await Promise.all([
+    fetchBaseTelegramCube({
       startDate: params.startDate,
       endDate: params.endDate,
       ignoreDates: params.ignoreDates,
       qClean,
-      estado: params.estado,
-      tipoSolicitud: params.tipoSolicitud,
-      tzOffset,
       forceRefresh,
     }),
     getHomologacionResolver(false),
   ]);
+
+  const estadoTarget =
+    params.estado && params.estado !== 'TODOS' ? params.estado.trim().toLowerCase() : null;
+  const tipoTarget =
+    params.tipoSolicitud && params.tipoSolicitud !== 'TODOS'
+      ? params.tipoSolicitud.trim().toLowerCase()
+      : null;
 
   const asesorTargetLower =
     params.asesor && params.asesor !== 'TODOS' && params.asesor !== 'SIN_ASESOR'
@@ -353,13 +496,20 @@ export async function getTelegramAnalytics(params: {
   const hourAccMap = new Map<number, HourAcc>();
   let totalHourlyTraffic = 0;
 
-  for (const r of baseRows) {
+  for (const r of cube.rows) {
+    if (estadoTarget && (r.estado_clean || 'sin_estado') !== estadoTarget) continue;
+    if (tipoTarget && r.tipo_clean !== tipoTarget) continue;
+
+    const shifted15m = shiftUtcSlot15m(r.slot_15m_utc, tzOffset);
     const slot =
-      r.slot_15m !== null && r.slot_15m >= 0 && r.slot_15m <= 1439
-        ? Math.floor(r.slot_15m / intervalMinutes) * intervalMinutes
+      shifted15m !== null
+        ? Math.floor(shifted15m / intervalMinutes) * intervalMinutes
         : null;
 
     const hom = r.asesor_raw ? resolver(r.asesor_raw) : null;
+    const isApprovedRow =
+      r.estado_clean.includes('aprobad') || r.estado_clean.includes('finaliz');
+    const isPendingRow = r.estado_clean.includes('pendient');
 
     let matchesAsesor = true;
     if (params.asesor === 'SIN_ASESOR') {
@@ -417,8 +567,8 @@ export async function getTelegramAnalytics(params: {
       acc.aliases.add(r.asesor_raw);
       acc.allHomologado = acc.allHomologado && hom.isHomologado;
       acc.totalCasos += r.total_rows;
-      acc.aprobados += r.aprobados;
-      acc.pendientes += r.pendientes;
+      if (isApprovedRow) acc.aprobados += r.total_rows;
+      if (isPendingRow) acc.pendientes += r.total_rows;
       acc.conRespuesta += r.con_respuesta;
       acc.sumRespSec += r.sum_resp_sec;
       acc.dentro5Min += r.dentro_5m;
@@ -453,7 +603,7 @@ export async function getTelegramAnalytics(params: {
       totalHourlyTraffic += r.total_rows;
       hAcc.total += r.total_rows;
       if (r.auto_flag === 1) hAcc.autoaprobadas += r.total_rows;
-      hAcc.pendientes += r.pendientes;
+      if (isPendingRow) hAcc.pendientes += r.total_rows;
 
       if (r.asesor_raw !== null && hom) {
         hAcc.atendidas += r.total_rows;
@@ -542,6 +692,7 @@ export async function getTelegramAnalytics(params: {
     ok: true,
     tzOffset,
     intervalMinutes,
+    summary: cube.summary,
     kpis: {
       totalSolicitudes: totalSol,
       atendidasAsesor: atendidasGlobal,
@@ -571,7 +722,7 @@ export async function getTelegramAnalytics(params: {
   return payload;
 }
 
-// === SEGMENTO: ENDPOINT DESACOPLADO DE VALIDACIÓN DE TOKEN CON OPENJSON (1 SOLO PARSEO POR FILA) ===
+// === SEGMENTO: ENDPOINT DESACOPLADO DE VALIDACIÓN DE TOKEN CON PODA Y 2 CHARINDEX ===
 function buildTokenValidationUnionSql(
   activeTables: TelegramTableName[],
   schema: CachedSchemaBundle,
@@ -586,7 +737,8 @@ function buildTokenValidationUnionSql(
 
     const cBr = escBracket(ctxCol.actualName);
     const baseWhere = buildTableWhereSql(tblSchema, filters);
-    const tokenPreFilter = `(CHARINDEX('Pin_token', ${cBr}) > 0 OR CHARINDEX('pin_token', ${cBr}) > 0) AND (CHARINDEX('token_cl', ${cBr}) > 0 OR CHARINDEX('TOKEN_CL', ${cBr}) > 0)`;
+    // En collation CI por defecto de SQL Server, un solo CHARINDEX por clave cubre mayúsculas/minúsculas
+    const tokenPreFilter = `CHARINDEX('pin_token', ${cBr}) > 0 AND CHARINDEX('token_cl', ${cBr}) > 0`;
     const whereSql = baseWhere
       ? `${baseWhere} AND ${tokenPreFilter}`
       : `WHERE ${tokenPreFilter}`;
@@ -634,17 +786,15 @@ export async function getTelegramTokenStats(params: {
   const onlyAuto = Boolean(params.onlyAuto);
   const forceRefresh = Boolean(params.forceRefresh);
 
-  const cacheKey = `tg_token_stats_v2_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${params.hora}_${intervalMinutes}_${onlyAuto}_${tzOffset}`;
+  const effectiveIntervalKey = params.hora !== null ? intervalMinutes : 0;
+  const effectiveTzKey = params.hora !== null ? tzOffset : 0;
+  const cacheKey = `tg_token_stats_v3_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${params.hora}_${effectiveIntervalKey}_${onlyAuto}_${effectiveTzKey}`;
 
   return runSingleFlightCached(cacheKey, 120, forceRefresh, async () => {
     const [pool, schema] = await Promise.all([
       getTelegramSqlPool(),
       getUnifiedTelegramSchema(false),
     ]);
-
-    const activeTables = TELEGRAM_TABLES.filter(
-      (t) => (schema.schemasByTable.get(t)?.actualColByLower.size || 0) > 0
-    );
 
     const fullFilters: FilterOptions = {
       q: qClean,
@@ -661,6 +811,7 @@ export async function getTelegramTokenStats(params: {
       ignoreDates: params.ignoreDates,
     };
 
+    const activeTables = resolveActiveTablesForFilters(schema, fullFilters, 'ALL');
     const tokenUnion = buildTokenValidationUnionSql(activeTables, schema, fullFilters);
     if (!tokenUnion) {
       return {

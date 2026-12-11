@@ -171,6 +171,7 @@ export interface TelegramAnalyticsResponse {
   ok: boolean;
   tzOffset: number;
   intervalMinutes?: TelegramIntervalMinutes;
+  summary?: TelegramSummaryResponse;
   kpis: TelegramAnalyticsKpis;
   byAsesor: TelegramAsesorMetric[];
   byHora: TelegramHoraMetric[];
