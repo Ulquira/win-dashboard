@@ -1,5 +1,7 @@
-import { useState, useRef, useCallback } from 'react';
+import { useState, useRef, useCallback, useMemo } from 'react';
 import {
+  downloadAssistantSearchCsv,
+  downloadAssistantSearchXlsx,
   fetchExactOrderForDrawer,
   sendChatAssistantPrompt,
 } from '../services/chatAssistantService';
@@ -9,7 +11,7 @@ import type {
 } from '../types/chatAssistant.types';
 import type { RealOrder } from '../../../types/dashboard';
 
-// === SEGMENTO: HOOK DE ESTADO, MEMORIA Y APERTURA DE ÓRDENES 360 ===
+// === SEGMENTO: HOOK DE ESTADO, EXPORTACIÓN Y APERTURA DE ÓRDENES 360 ===
 export function useChatAssistant(params: {
   startDate: string;
   endDate: string;
@@ -19,9 +21,20 @@ export function useChatAssistant(params: {
 }) {
   const [messages, setMessages] = useState<ChatAssistantMessage[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
+  const [exportingId, setExportingId] = useState<string | null>(null);
   const [openingOrderId, setOpeningOrderId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+
+  const allSessionCitations = useMemo(() => {
+    const map = new Map<number, ChatOrderCitation>();
+    for (const m of messages) {
+      for (const c of m.citations || []) {
+        map.set(c.orden_id, c);
+      }
+    }
+    return Array.from(map.values());
+  }, [messages]);
 
   const sendMessage = useCallback(
     async (rawText: string) => {
@@ -68,6 +81,7 @@ export function useChatAssistant(params: {
           id: `a_${Date.now()}`,
           role: 'assistant',
           content: res.answer,
+          promptRef: clean,
           timestamp: new Date().toLocaleTimeString('es-PE', {
             hour: '2-digit',
             minute: '2-digit',
@@ -79,7 +93,7 @@ export function useChatAssistant(params: {
         setMessages((prev) => [...prev, botMsg]);
       } catch (err: any) {
         if (err?.name === 'AbortError') return;
-        setError(err?.message || 'No se pudo consultar al asistente IA.');
+        setError(err?.message || 'No se pudo consultar a Asistente EnRuta.');
       } finally {
         setLoading(false);
       }
@@ -92,6 +106,21 @@ export function useChatAssistant(params: {
       params.ignoreDates,
       params.service,
     ]
+  );
+
+  const exportMessageExcel = useCallback(
+    async (targetId: string, title: string, answer: string, citations: ChatOrderCitation[]) => {
+      if (!citations.length || exportingId) return;
+      setExportingId(targetId);
+      try {
+        await downloadAssistantSearchXlsx({ title, answer, citations });
+      } catch {
+        downloadAssistantSearchCsv(citations);
+      } finally {
+        setExportingId(null);
+      }
+    },
+    [exportingId]
   );
 
   const clearConversation = useCallback(() => {
@@ -140,8 +169,11 @@ export function useChatAssistant(params: {
     messages,
     loading,
     error,
+    exportingId,
+    allSessionCitations,
     openingOrderId,
     sendMessage,
+    exportMessageExcel,
     clearConversation,
     handleOpenCitation,
   };

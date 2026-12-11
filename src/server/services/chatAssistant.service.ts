@@ -16,6 +16,8 @@ export interface AssistantHistoryItem {
 export interface AssistantOrderCitation {
   orden_id: number;
   ticket: string;
+  cod_segui?: string;
+  documento_dni?: string;
   cliente: string;
   telefono: string;
   fecha_fmt: string;
@@ -980,6 +982,8 @@ async function execSearchConversations(
     const citation: AssistantOrderCitation = {
       orden_id: Number(r.orden_id),
       ticket: String(r.ticket || r.ops_codi_segui_clien || '-'),
+      cod_segui: String(r.ops_codi_segui_clien || r.lc_codisegui || r.ticket || '-'),
+      documento_dni: String(r.ops_num_doc || '-'),
       cliente: String(r.cliente || 'Cliente WIN'),
       telefono: String(r.telefono || ''),
       fecha_fmt: String(r.fecha_fmt || '-'),
@@ -1235,6 +1239,8 @@ async function execGetOrderChatTranscript(
     const citation: AssistantOrderCitation = {
       orden_id: oid,
       ticket,
+      cod_segui: codSegui,
+      documento_dni: documento,
       cliente,
       telefono,
       fecha_fmt: fechaFmt,

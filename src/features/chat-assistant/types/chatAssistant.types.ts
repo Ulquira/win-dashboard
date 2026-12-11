@@ -1,7 +1,9 @@
-// === SEGMENTO: TIPOS DEL PANEL LATERAL DE INTELIGENCIA EN CHATS ===
+// === SEGMENTO: TIPOS DEL PANEL ASISTENTE ENRUTA ===
 export interface ChatOrderCitation {
   orden_id: number;
   ticket: string;
+  cod_segui?: string;
+  documento_dni?: string;
   cliente: string;
   telefono: string;
   fecha_fmt: string;
@@ -25,6 +27,7 @@ export interface ChatAssistantMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  promptRef?: string;
   timestamp: string;
   citations?: ChatOrderCitation[];
   toolsUsed?: string[];
