@@ -107,22 +107,6 @@ function buildAnalyticsUnionSql(
       END`;
     }
 
-    const pinTokenExpr = ctxCol
-      ? `NULLIF(LTRIM(RTRIM(CASE WHEN ISJSON(${escBracket(ctxCol.actualName)}) = 1 THEN COALESCE(JSON_VALUE(${escBracket(ctxCol.actualName)}, '$.Pin_token'), JSON_VALUE(${escBracket(ctxCol.actualName)}, '$.pin_token')) ELSE NULL END)), '')`
-      : `CAST(NULL AS NVARCHAR(60))`;
-
-    const tokenClExpr = ctxCol
-      ? `NULLIF(LTRIM(RTRIM(CASE WHEN ISJSON(${escBracket(ctxCol.actualName)}) = 1 THEN COALESCE(JSON_VALUE(${escBracket(ctxCol.actualName)}, '$.token_cl'), JSON_VALUE(${escBracket(ctxCol.actualName)}, '$.TOKEN_CL')) ELSE NULL END)), '')`
-      : `CAST(NULL AS NVARCHAR(60))`;
-
-    const cuadrillaExpr = ctxCol
-      ? `NULLIF(LTRIM(RTRIM(CASE WHEN ISJSON(${escBracket(ctxCol.actualName)}) = 1 THEN JSON_VALUE(${escBracket(ctxCol.actualName)}, '$.cuadrilla') ELSE NULL END)), '')`
-      : `CAST(NULL AS NVARCHAR(200))`;
-
-    const partnerExpr = ctxCol
-      ? `NULLIF(LTRIM(RTRIM(CASE WHEN ISJSON(${escBracket(ctxCol.actualName)}) = 1 THEN JSON_VALUE(${escBracket(ctxCol.actualName)}, '$.partner') ELSE NULL END)), '')`
-      : `CAST(NULL AS NVARCHAR(120))`;
-
     branches.push(`
       SELECT
         ${horaExpr} AS hora_slot,
@@ -130,12 +114,42 @@ function buildAnalyticsUnionSql(
         ${estadoExpr} AS estado_clean,
         ${autoExpr} AS auto_flag,
         ${alertaExpr} AS alerta15_flag,
-        ${respSecExpr} AS resp_sec,
-        ${pinTokenExpr} AS pin_token,
-        ${tokenClExpr} AS token_cl,
-        ${cuadrillaExpr} AS cuadrilla_clean,
-        ${partnerExpr} AS partner_clean
-      FROM dbo.${escBracket(tbl)}
+        ${respSecExpr} AS resp_sec
+      FROM dbo.${escBracket(tbl)} WITH (NOLOCK)
+      ${whereSql}
+    `);
+  }
+
+  return branches.join('\nUNION ALL\n');
+}
+
+// === SEGMENTO: CONSULTA DEDICADA Y PRE-FILTRADA PARA VALIDACIÓN DE TOKEN (CERO IMPACTO EN GRÁFICOS) ===
+function buildTokenValidationUnionSql(
+  activeTables: TelegramTableName[],
+  schema: CachedSchemaBundle,
+  filters: FilterOptions
+): string {
+  const branches: string[] = [];
+
+  for (const tbl of activeTables) {
+    const tblSchema = schema.schemasByTable.get(tbl)!;
+    const ctxCol = tblSchema.actualColByLower.get('contexto');
+    if (!ctxCol) continue;
+
+    const cBr = escBracket(ctxCol.actualName);
+    const baseWhere = buildTableWhereSql(tblSchema, filters);
+    const tokenPreFilter = `CHARINDEX('Pin_token', ${cBr}) > 0 AND CHARINDEX('token_cl', ${cBr}) > 0`;
+    const whereSql = baseWhere
+      ? `${baseWhere} AND ${tokenPreFilter}`
+      : `WHERE ${tokenPreFilter}`;
+
+    branches.push(`
+      SELECT
+        NULLIF(LTRIM(RTRIM(CASE WHEN ISJSON(${cBr}) = 1 THEN COALESCE(JSON_VALUE(${cBr}, '$.Pin_token'), JSON_VALUE(${cBr}, '$.pin_token')) ELSE NULL END)), '') AS pin_token,
+        NULLIF(LTRIM(RTRIM(CASE WHEN ISJSON(${cBr}) = 1 THEN COALESCE(JSON_VALUE(${cBr}, '$.token_cl'), JSON_VALUE(${cBr}, '$.TOKEN_CL')) ELSE NULL END)), '') AS token_cl,
+        NULLIF(LTRIM(RTRIM(CASE WHEN ISJSON(${cBr}) = 1 THEN JSON_VALUE(${cBr}, '$.cuadrilla') ELSE NULL END)), '') AS cuadrilla_clean,
+        NULLIF(LTRIM(RTRIM(CASE WHEN ISJSON(${cBr}) = 1 THEN JSON_VALUE(${cBr}, '$.partner') ELSE NULL END)), '') AS partner_clean
+      FROM dbo.${escBracket(tbl)} WITH (NOLOCK)
       ${whereSql}
     `);
   }
@@ -164,8 +178,7 @@ export async function getTelegramAnalytics(params: {
   const intervalMinutes = normalizeIntervalMinutes(params.intervalMinutes);
   const onlyAuto = Boolean(params.onlyAuto);
   const hVer = getHomologacionCacheVersion();
-  const cacheKey = `tg_analytics_v4_h${hVer}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${params.hora}_${intervalMinutes}_${onlyAuto}_${tzOffset}`;
-
+  const cacheKey = `tg_analytics_v6_h${hVer}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${params.hora}_${intervalMinutes}_${onlyAuto}_${tzOffset}`;
   if (!params.forceRefresh) {
     const cached = queryCache.get<any>(cacheKey);
     if (cached) return cached;
@@ -206,6 +219,7 @@ export async function getTelegramAnalytics(params: {
   const kpiUnion = buildAnalyticsUnionSql(activeTables, schema, fullFilters);
   const asesoresUnion = buildAnalyticsUnionSql(activeTables, schema, asesoresFilters);
   const horasUnion = buildAnalyticsUnionSql(activeTables, schema, horasFilters);
+  const tokenUnion = buildTokenValidationUnionSql(activeTables, schema, fullFilters);
 
   const kpiReq = pool.request();
   bindFilterInputs(kpiReq, fullFilters);
@@ -262,18 +276,20 @@ export async function getTelegramAnalytics(params: {
       WHERE hora_slot IS NOT NULL AND hora_slot BETWEEN 0 AND 1439
       GROUP BY hora_slot, asesor_clean
     `),
-    tokenReq.query(`
-      SELECT
-        COALESCE(cuadrilla_clean, 'SIN CUADRILLA') AS cuadrilla,
-        MAX(COALESCE(partner_clean, 'SIN PARTNER')) AS partner,
-        COUNT_BIG(*) AS total_evaluables,
-        SUM(CASE WHEN token_cl IS NOT NULL AND pin_token = token_cl THEN 1 ELSE 0 END) AS correctos,
-        SUM(CASE WHEN token_cl IS NOT NULL AND pin_token <> token_cl THEN 1 ELSE 0 END) AS incorrectos,
-        SUM(CASE WHEN token_cl IS NULL THEN 1 ELSE 0 END) AS sin_token_cl
-      FROM (${kpiUnion}) AS t
-      WHERE pin_token IS NOT NULL
-      GROUP BY COALESCE(cuadrilla_clean, 'SIN CUADRILLA')
-    `),
+    tokenUnion
+      ? tokenReq.query(`
+          SELECT
+            COALESCE(cuadrilla_clean, 'SIN CUADRILLA') AS cuadrilla,
+            MAX(COALESCE(partner_clean, 'SIN PARTNER')) AS partner,
+            COUNT_BIG(*) AS total_evaluables,
+            SUM(CASE WHEN pin_token = token_cl THEN 1 ELSE 0 END) AS correctos,
+            SUM(CASE WHEN pin_token <> token_cl THEN 1 ELSE 0 END) AS incorrectos,
+            0 AS sin_token_cl
+          FROM (${tokenUnion}) AS t
+          WHERE pin_token IS NOT NULL AND token_cl IS NOT NULL
+          GROUP BY COALESCE(cuadrilla_clean, 'SIN CUADRILLA')
+        `)
+      : Promise.resolve({ recordset: [] }),
   ]);
 
   // === SEGMENTO: AGREGACIÓN GLOBAL DE KPIS CON CONTEO ÚNICO DE ASESORES HOMOLOGADOS ===

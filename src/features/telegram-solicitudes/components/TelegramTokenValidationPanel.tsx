@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { KeyRound, CheckCircle2, XCircle, HelpCircle, Search, Users } from 'lucide-react';
+import { KeyRound, CheckCircle2, XCircle, Search, Users } from 'lucide-react';
 import type { TelegramTokenStats } from '../types/telegram.types';
 
 // === SEGMENTO: PANEL DE CUANTIFICACIÓN DE TOKEN (Pin_token vs token_cl) ===
@@ -22,12 +22,10 @@ export function TelegramTokenValidationPanel({
   const total = tokenStats?.totalEvaluables || 0;
   const correctos = tokenStats?.correctos || 0;
   const incorrectos = tokenStats?.incorrectos || 0;
-  const sinToken = tokenStats?.sinToken || 0;
   const precisionPct = tokenStats?.precisionPct || 0;
 
   const okBarPct = total > 0 ? (correctos / total) * 100 : 0;
   const errBarPct = total > 0 ? (incorrectos / total) * 100 : 0;
-  const missBarPct = total > 0 ? (sinToken / total) * 100 : 0;
 
   const visibleTecnicos = useMemo(() => {
     const list = tokenStats?.byTecnico || [];
@@ -46,7 +44,7 @@ export function TelegramTokenValidationPanel({
 
   return (
     <div className="bg-white border border-slate-100 rounded-2xl p-5 shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] space-y-4">
-      {/* CABECERA Y RESUMEN DE PRECISIÓN */}
+      {/* === SEGMENTO: CABECERA Y FILTROS RÁPIDOS === */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
         <div className="flex items-center gap-2.5">
           <div className="p-2 rounded-xl bg-amber-50 text-amber-600">
@@ -111,8 +109,8 @@ export function TelegramTokenValidationPanel({
         </div>
       </div>
 
-      {/* TARJETAS RESUMEN + BARRA APILADA */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs tabular-nums">
+      {/* === SEGMENTO: TARJETAS RESUMEN (3 COLUMNAS) === */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs tabular-nums">
         <div className="bg-slate-50 border border-slate-200/70 rounded-xl p-3">
           <div className="flex items-center justify-between text-[10.5px] font-bold text-slate-500">
             <span>Técnicos Evaluados</span>
@@ -147,20 +145,9 @@ export function TelegramTokenValidationPanel({
             {total > 0 ? ((incorrectos / total) * 100).toFixed(1) : '0.0'}% no coincide
           </div>
         </div>
-
-        <div className="bg-amber-50/70 border border-amber-200/70 rounded-xl p-3">
-          <div className="flex items-center justify-between text-[10.5px] font-bold text-amber-700">
-            <span>Sin token_cl</span>
-            <HelpCircle size={13} className="text-amber-600" />
-          </div>
-          <div className="mt-1 text-xl font-black text-amber-800">{fmt(sinToken)}</div>
-          <div className="text-[10px] text-amber-700">
-            {total > 0 ? ((sinToken / total) * 100).toFixed(1) : '0.0'}% sin ingresar
-          </div>
-        </div>
       </div>
 
-      {/* BARRA DE DISTRIBUCIÓN VISUAL */}
+      {/* === SEGMENTO: BARRA DE DISTRIBUCIÓN VISUAL === */}
       {total > 0 && (
         <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden flex">
           <div
@@ -173,15 +160,10 @@ export function TelegramTokenValidationPanel({
             style={{ width: `${errBarPct}%` }}
             title={`Incorrectos: ${fmt(incorrectos)}`}
           />
-          <div
-            className="h-full bg-amber-400 transition-all"
-            style={{ width: `${missBarPct}%` }}
-            title={`Sin token_cl: ${fmt(sinToken)}`}
-          />
         </div>
       )}
 
-      {/* TABLA DETALLADA POR TÉCNICO / CUADRILLA */}
+      {/* === SEGMENTO: TABLA DETALLADA POR TÉCNICO / CUADRILLA === */}
       <div className="overflow-x-auto max-h-[340px] border border-slate-100 rounded-xl">
         <table className="w-full text-xs">
           <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-[10px] font-bold uppercase text-slate-500">
@@ -191,7 +173,6 @@ export function TelegramTokenValidationPanel({
               <th className="py-2.5 px-2.5 text-right">Evaluadas</th>
               <th className="py-2.5 px-2.5 text-right text-emerald-700">Correctos</th>
               <th className="py-2.5 px-2.5 text-right text-rose-700">Incorrectos</th>
-              <th className="py-2.5 px-2.5 text-right text-amber-700">Sin token_cl</th>
               <th className="py-2.5 px-3 text-right">% Acierto</th>
             </tr>
           </thead>
@@ -207,7 +188,10 @@ export function TelegramTokenValidationPanel({
 
               return (
                 <tr key={t.cuadrilla} className="hover:bg-slate-50/90">
-                  <td className="py-2 px-3 font-bold text-slate-900 max-w-[260px] truncate" title={t.cuadrilla}>
+                  <td
+                    className="py-2 px-3 font-bold text-slate-900 max-w-[260px] truncate"
+                    title={t.cuadrilla}
+                  >
                     {t.cuadrilla}
                   </td>
                   <td className="py-2 px-3 text-slate-600 font-semibold whitespace-nowrap">
@@ -228,11 +212,10 @@ export function TelegramTokenValidationPanel({
                       <span className="text-slate-300">0</span>
                     )}
                   </td>
-                  <td className="py-2 px-2.5 text-right text-amber-700 font-semibold">
-                    {fmt(t.sinToken)}
-                  </td>
                   <td className="py-2 px-3 text-right">
-                    <span className={`inline-block px-2 py-0.5 rounded-full text-[10.5px] font-extrabold border ${badgeCls}`}>
+                    <span
+                      className={`inline-block px-2 py-0.5 rounded-full text-[10.5px] font-extrabold border ${badgeCls}`}
+                    >
                       {t.precisionPct}%
                     </span>
                   </td>
@@ -244,7 +227,7 @@ export function TelegramTokenValidationPanel({
 
         {visibleTecnicos.length === 0 && (
           <div className="py-8 text-center text-xs text-slate-400">
-            No se encontraron registros con Pin_token en este filtro.
+            No se encontraron registros con Pin_token y token_cl en este filtro.
           </div>
         )}
       </div>
