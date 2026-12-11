@@ -73,6 +73,42 @@ function getLimaReferenceDates(): { today: string; yesterday: string; last7Days:
   };
 }
 
+// === SEGMENTO: EXTRACTOR DETERMINISTA DE DNI, CÓD.SEGUI, ORDEN, TICKET O CELULAR ===
+function extractIdentifierCandidates(
+  message: string,
+  history: AssistantHistoryItem[]
+): string[] {
+  const regex = /\b[A-Za-z0-9_-]{6,20}\b/g;
+  const extractFromText = (txt: string): string[] =>
+    (txt.match(regex) || [])
+      .map((t) => t.replace(/^#/, '').trim())
+      .filter((t) => /\d{6,}/.test(t) && !/^\d{4}-\d{2}-\d{2}$/.test(t));
+
+  const direct = extractFromText(message);
+  if (direct.length > 0) {
+    return Array.from(new Set(direct)).slice(0, 4);
+  }
+
+  // Si el usuario aclara "es un DNI" o "es código de seguimiento", rescatar el número del turno previo
+  if (
+    message.trim().length <= 60 &&
+    /\b(dni|documento|cod|c[oó]digo|orden|ticket|celular|tel[eé]fono)\b/i.test(message)
+  ) {
+    const recentUserMsgs = [...history]
+      .reverse()
+      .filter((h) => h.role === 'user')
+      .slice(0, 2);
+    for (const m of recentUserMsgs) {
+      const prev = extractFromText(m.content);
+      if (prev.length > 0) {
+        return Array.from(new Set(prev)).slice(0, 4);
+      }
+    }
+  }
+
+  return [];
+}
+
 // === SEGMENTO: MAPA DE SINÓNIMOS SEMÁNTICOS PARA CHATS NO AUDITADOS ===
 const MOTIVO_SYNONYMS: Record<string, string[]> = {
   TECNICO_NO_LLEGO: [
@@ -105,7 +141,7 @@ const RELATED_MOTIVOS: Record<string, string[]> = {
   DEMORA_TECNICO: ['DEMORA_TECNICO', 'TECNICO_NO_LLEGO', 'HORARIO_LLEGADA'],
 };
 
-// === SEGMENTO: RESOLUTOR UNIVERSAL DE IDENTIFICADORES (ORDEN, CÓD.SEGUI, TICKET, DNI, TELÉFONO) ===
+// === SEGMENTO: RESOLUTOR UNIVERSAL PARALELO (MAT_FUNNEL + VW_WINORDETRABA + MANTRA + LOGS_CHAT) ===
 async function resolveUniversalOrderIds(rawTokens: (string | number)[]): Promise<number[]> {
   const cleanTokens = Array.from(
     new Set(
@@ -113,7 +149,7 @@ async function resolveUniversalOrderIds(rawTokens: (string | number)[]): Promise
         .map((t) => String(t ?? '').trim().replace(/^#/, '').trim())
         .filter((t) => t.length >= 4 && t.length <= 30)
     )
-  ).slice(0, 6);
+  ).slice(0, 5);
 
   if (cleanTokens.length === 0) return [];
 
@@ -125,12 +161,12 @@ async function resolveUniversalOrderIds(rawTokens: (string | number)[]): Promise
     const phone9 = digitsOnly.length >= 9 ? digitsOnly.slice(-9) : '';
     const phone51 = phone9 ? `51${phone9}` : '';
 
-    // 1. Buscar en mat_funnel_casos_360 por orden_id, ticket, ops_num_doc, ops_codi_segui_clien, ops_codi_clien y telefono
+    // 1. Condiciones en mat_funnel_casos_360
     const mfConds: string[] = [
       `v.ticket = ?`,
-      `v.ops_num_doc = ?`,
-      `v.ops_codi_segui_clien = ?`,
-      `v.ops_codi_clien = ?`,
+      `TRIM(v.ops_num_doc) = ?`,
+      `TRIM(v.ops_codi_segui_clien) = ?`,
+      `TRIM(v.ops_codi_clien) = ?`,
     ];
     const mfParams: any[] = [tok, tok, tok, tok];
 
@@ -139,19 +175,50 @@ async function resolveUniversalOrderIds(rawTokens: (string | number)[]): Promise
       mfParams.unshift(Number(tok));
     }
     if (digitsOnly.length >= 7 && digitsOnly !== tok) {
-      mfConds.push(`v.ops_num_doc = ?`, `v.ops_codi_segui_clien = ?`);
-      mfParams.push(digitsOnly, digitsOnly);
+      mfConds.push(
+        `TRIM(v.ops_num_doc) = ?`,
+        `TRIM(v.ops_codi_segui_clien) = ?`,
+        `TRIM(v.ops_codi_clien) = ?`
+      );
+      mfParams.push(digitsOnly, digitsOnly, digitsOnly);
     }
     if (phone9) {
       mfConds.push(`v.telefono = ?`, `v.telefono = ?`, `v.telefono LIKE ?`);
       mfParams.push(phone9, phone51, `%${phone9}`);
     }
 
-    const [mfHits, mantraHits, logHits]: any = await Promise.all([
+    // 2. Subconsultas UNION indexadas en vw_winordetraba (donde viven Número Documento y CodiSegui en vivo)
+    const winUnions: string[] = [
+      `SELECT w.OrdenId AS orden_id FROM vw_winordetraba w WHERE w.\`Número Documento\` = ?`,
+      `SELECT w.OrdenId AS orden_id FROM vw_winordetraba w WHERE w.CodiSegui = ?`,
+      `SELECT w.OrdenId AS orden_id FROM vw_winordetraba w WHERE w.CodiSeguiClien = ?`,
+      `SELECT w.OrdenId AS orden_id FROM vw_winordetraba w WHERE w.CodiClien = ?`,
+    ];
+    const winParams: any[] = [tok, tok, tok, tok];
+
+    if (isNumeric && tok.length <= 12) {
+      winUnions.unshift(`SELECT w.OrdenId AS orden_id FROM vw_winordetraba w WHERE w.OrdenId = ?`);
+      winParams.unshift(Number(tok));
+    }
+    if (phone9) {
+      winUnions.push(
+        `SELECT w.OrdenId AS orden_id FROM vw_winordetraba w WHERE w.TeleMovilNume LIKE ?`
+      );
+      winParams.push(`%${phone9}`);
+    }
+
+    // Ejecutar las 4 fuentes en paralelo siempre
+    const [mfHits, winHits, mantraHits, logHits]: any = await Promise.all([
       pool
         .query(
-          `SELECT v.orden_id FROM mat_funnel_casos_360 v WHERE ${mfConds.join(' OR ')} ORDER BY v.orden_id DESC LIMIT 8`,
+          `SELECT v.orden_id FROM mat_funnel_casos_360 v WHERE ${mfConds.join(' OR ')} ORDER BY v.orden_id DESC LIMIT 6`,
           mfParams
+        )
+        .catch(() => [[]]),
+      pool
+        .query(
+          `SELECT orden_id FROM (${winUnions.join(' UNION ')}) AS u_win ORDER BY orden_id DESC LIMIT 6`,
+          winParams
         )
         .catch(() => [[]]),
       pool
@@ -199,110 +266,54 @@ async function resolveUniversalOrderIds(rawTokens: (string | number)[]): Promise
     for (const r of mfHits?.[0] || []) {
       if (r?.orden_id) foundIds.add(Number(r.orden_id));
     }
+    for (const r of winHits?.[0] || []) {
+      if (r?.orden_id) foundIds.add(Number(r.orden_id));
+    }
     for (const r of mantraHits?.[0] || []) {
       if (r?.orden_id) foundIds.add(Number(r.orden_id));
     }
     for (const r of logHits?.[0] || []) {
       if (r?.orden_id) foundIds.add(Number(r.orden_id));
     }
-
-    // 2. Fallback directo a vw_winordetraba (donde viven CodiSegui, CodiSeguiClien y Número Documento en vivo)
-    if (foundIds.size === 0) {
-      try {
-        const wConds: string[] = [
-          `w.CodiSegui = ?`,
-          `w.CodiSeguiClien = ?`,
-          `w.CodiClien = ?`,
-          `w.\`Número Documento\` = ?`,
-        ];
-        const wParams: any[] = [tok, tok, tok, tok];
-
-        if (isNumeric && tok.length <= 12) {
-          wConds.unshift(`w.OrdenId = ?`);
-          wParams.unshift(Number(tok));
-        }
-        if (phone9) {
-          wConds.push(`w.TeleMovilNume LIKE ?`);
-          wParams.push(`%${phone9}`);
-        }
-
-        const [wHits]: any = await pool.query(
-          `SELECT w.OrdenId AS orden_id FROM vw_winordetraba w WHERE ${wConds.join(' OR ')} ORDER BY w.OrdenId DESC LIMIT 6`,
-          wParams
-        );
-        for (const r of wHits || []) {
-          if (r?.orden_id) foundIds.add(Number(r.orden_id));
-        }
-      } catch {
-        // Ignorar si vw_winordetraba no responde
-      }
-    }
   }
 
-  return Array.from(foundIds).slice(0, 8);
+  return Array.from(foundIds).slice(0, 6);
 }
 
-// === SEGMENTO: DECLARACIÓN FLEXIBLE DE HERRAMIENTAS (TOOLS) PARA GEMINI ===
+// === SEGMENTO: DECLARACIÓN DE HERRAMIENTAS (TOOLS) PARA GEMINI ===
 const ASSISTANT_TOOLS = [
   {
     functionDeclarations: [
       {
         name: 'get_chat_audit_stats',
         description:
-          'Obtiene panorama general, conteos, rankings por partner, motivos, responsables, gravedades y alertas SOS/SLA en vivo (incluye chats auditados por IA y chats vivos aún sin auditar).',
+          'Obtiene panorama general, conteos, rankings por partner, motivos, responsables, gravedades y alertas SOS/SLA en vivo.',
         parameters: {
           type: 'OBJECT',
           properties: {
-            partner: {
-              type: 'STRING',
-              description: 'Filtrar opcionalmente por nombre de partner/contrata.',
-            },
-            customStartDate: {
-              type: 'STRING',
-              description:
-                'Fecha inicio YYYY-MM-DD si el usuario menciona explícitamente "hoy", "ayer", "esta semana" o una fecha puntual.',
-            },
-            customEndDate: {
-              type: 'STRING',
-              description:
-                'Fecha fin YYYY-MM-DD si el usuario menciona explícitamente "hoy", "ayer", "esta semana" o una fecha puntual.',
-            },
-            soloSos: {
-              type: 'BOOLEAN',
-              description: 'Si es true, filtra únicamente casos SOS / Soporte.',
-            },
-            useAllDates: {
-              type: 'BOOLEAN',
-              description: 'Si es true, busca en todo el historial sin límite de fecha.',
-            },
+            partner: { type: 'STRING' },
+            customStartDate: { type: 'STRING' },
+            customEndDate: { type: 'STRING' },
+            soloSos: { type: 'BOOLEAN' },
+            useAllDates: { type: 'BOOLEAN' },
           },
         },
       },
       {
         name: 'search_conversations',
         description:
-          'Busca conversaciones en WhatsApp Mantra, Chat Web SOS (logs_chat) y Auditorías IA por palabras clave, nombre de cliente, códigos/documentos, partner, gravedades o motivos.',
+          'Busca conversaciones en WhatsApp Mantra, Chat Web SOS (logs_chat) y Auditorías IA por palabras clave, nombre de cliente, DNI, Cód.Segui, partner, gravedades o motivos.',
         parameters: {
           type: 'OBJECT',
           properties: {
             keywords: {
               type: 'ARRAY',
               items: { type: 'STRING' },
-              description:
-                'Lista de palabras clave, códigos, DNI, teléfono, nombre de cliente o sinónimos cortos a buscar con lógica OR.',
             },
-            partner: {
-              type: 'STRING',
-              description: 'Filtrar por partner o contrata específica.',
-            },
+            partner: { type: 'STRING' },
             gravedades: {
               type: 'ARRAY',
-              items: {
-                type: 'STRING',
-                enum: ['CRITICA', 'ALTA', 'MEDIA', 'BAJA'],
-              },
-              description:
-                'Niveles de gravedad aceptados. Para "críticos", "graves" o "quejas", envía ["CRITICA", "ALTA"].',
+              items: { type: 'STRING', enum: ['CRITICA', 'ALTA', 'MEDIA', 'BAJA'] },
             },
             motivos: {
               type: 'ARRAY',
@@ -337,37 +348,19 @@ const ASSISTANT_TOOLS = [
                 'NO_ACCIONAR',
               ],
             },
-            includeLiveUnaudited: {
-              type: 'BOOLEAN',
-              description: 'Por defecto true. Incluye chats reales aún no auditados por IA.',
-            },
-            customStartDate: {
-              type: 'STRING',
-              description: 'Fecha inicio YYYY-MM-DD si el usuario pide "hoy", "ayer" o fecha puntual.',
-            },
-            customEndDate: {
-              type: 'STRING',
-              description: 'Fecha fin YYYY-MM-DD si el usuario pide "hoy", "ayer" o fecha puntual.',
-            },
-            soloSos: {
-              type: 'BOOLEAN',
-              description: 'Filtrar únicamente chats con alerta SOS / Soporte Web.',
-            },
-            useAllDates: {
-              type: 'BOOLEAN',
-              description: 'Si es true, ignora las fechas y busca en todo el histórico.',
-            },
-            limit: {
-              type: 'INTEGER',
-              description: 'Cantidad máxima de casos a devolver (entre 1 y 15, por defecto 10).',
-            },
+            includeLiveUnaudited: { type: 'BOOLEAN' },
+            customStartDate: { type: 'STRING' },
+            customEndDate: { type: 'STRING' },
+            soloSos: { type: 'BOOLEAN' },
+            useAllDates: { type: 'BOOLEAN' },
+            limit: { type: 'INTEGER' },
           },
         },
       },
       {
         name: 'get_order_chat_transcript',
         description:
-          'Busca e inspecciona la ficha completa y la transcripción cronológica real (WhatsApp Mantra + Chat Web SOS) a partir de CUALQUIER identificador del caso: N° de Orden (orden_id), Código de Seguimiento (Cód.Segui / CodiSegui / codisegui), Ticket, DNI / Documento del cliente o Celular/Teléfono. Úsala siempre que el usuario pase un número de código, documento, DNI, teléfono u orden.',
+          'Busca la ficha completa y lee toda la conversación real (WhatsApp Mantra + Chat Web SOS) usando CUALQUIER dato del cliente: DNI / Número de Documento, Cód.Segui (CodiSegui), N° de Orden (orden_id), Ticket o Celular/Teléfono.',
         parameters: {
           type: 'OBJECT',
           properties: {
@@ -375,14 +368,10 @@ const ASSISTANT_TOOLS = [
               type: 'ARRAY',
               items: { type: 'STRING' },
               description:
-                'Lista de códigos, DNI/documentos, Cód.Segui, tickets, teléfonos o números de orden (ej. ["23008304"], ["48343396"], ["914065210"]).',
-            },
-            ordenIds: {
-              type: 'ARRAY',
-              items: { type: 'INTEGER' },
-              description: 'Alias numérico opcional de identificadores.',
+                'Lista de DNI, documentos, Cód.Segui, números de orden, tickets o teléfonos (ej. ["48343396"], ["23008304"]).',
             },
           },
+          required: ['identifiers'],
         },
       },
     ],
@@ -609,7 +598,7 @@ async function execGetChatAuditStats(
   };
 }
 
-// === SEGMENTO: CONSULTA FLEXIBLE CON AUTO-RELAJACIÓN Y CÓDIGOS DE SEGUIMIENTO (TOOL 2) ===
+// === SEGMENTO: CONSULTA FLEXIBLE CON AUTO-RELAJACIÓN (TOOL 2) ===
 async function runConversationSqlPass(
   opts: {
     keywords: string[];
@@ -817,10 +806,9 @@ async function execSearchConversations(
       ? [String(args.keyword).trim()].filter(Boolean)
       : [];
 
-  // Si algún keyword parece un identificador exacto (código, DNI, Cód.Segui, ticket o celular), redirigir directo al inspector universal
   const codeCandidates = rawKeywords
     .map((k) => k.replace(/^#/, '').trim())
-    .filter((k) => /^[A-Za-z0-9_-]{6,20}$/.test(k) && /\d{5,}/.test(k));
+    .filter((k) => /^[A-Za-z0-9_-]{6,20}$/.test(k) && /\d{6,}/.test(k));
 
   if (codeCandidates.length > 0 && !args.motivos && !args.gravedades) {
     const exactResolved = await resolveUniversalOrderIds(codeCandidates);
@@ -1047,7 +1035,7 @@ async function execSearchConversations(
   };
 }
 
-// === SEGMENTO: EJECUTOR SQL TOOL 3 - TRANSCRIPCIÓN COMPLETA CON RESOLUCIÓN UNIVERSAL E HIDRATACIÓN EN VIVO ===
+// === SEGMENTO: EJECUTOR SQL TOOL 3 - HIDRATACIÓN 360 + FALLBACK DE CHAT MANTRA POR TELÉFONO ===
 async function execGetOrderChatTranscript(
   args: Record<string, any>,
   ctx: AssistantQueryInput,
@@ -1063,8 +1051,9 @@ async function execGetOrderChatTranscript(
   if (resolvedIds.length === 0) {
     return {
       encontrados: 0,
+      identificadores_buscados: inputTokens,
       mensaje:
-        'No se encontró ninguna orden con ese OrdenId, Cód.Segui, Ticket, DNI/Documento ni Teléfono en BD_Phoenix.',
+        'No se encontró ninguna orden con ese OrdenId, DNI/Documento, Cód.Segui, Ticket ni Teléfono en BD_Phoenix.',
     };
   }
 
@@ -1182,16 +1171,33 @@ async function execGetOrderChatTranscript(
   for (const oid of resolvedIds) {
     const mf = mfMap.get(oid) || null;
     const w = winMap.get(oid) || null;
-    const h = mantraMap.get(oid) || null;
+    let h = mantraMap.get(oid) || null;
     const lc = logMap.get(oid) || null;
 
     if (!mf && !w && !h && !lc) continue;
 
-    // Si el usuario tiene restricción de servicios por rol y la orden no estaba en mf filtrado, validar contra w
     if (!mf && srvFilter.params.length > 0 && w) {
       const virtualSrv = classifyOrderServiceType(w.producto, '', srvMap, w.tipo_trabajo);
       const allowedUpper = srvFilter.params.map((p: any) => String(p).toUpperCase());
       if (!allowedUpper.includes(virtualSrv.toUpperCase())) continue;
+    }
+
+    const telefono = String(mf?.telefono || w?.telefono || h?.phone || lc?.phone || '');
+    const phone9 = telefono.replace(/\D/g, '').slice(-9);
+
+    // Fallback idéntico a TrackingView: si Mantra no cruzó por orden_id, buscar por los últimos 9 dígitos del celular
+    if ((!h || !h.ultimos_mensajes_json) && phone9.length === 9) {
+      try {
+        const [byPhoneRows]: any = await pool.query(
+          `SELECT orden_id, phone, estado_chat, semaforo_sla, quien_tiene_la_palabra, ultimos_mensajes_json FROM historial_chats_mantra WHERE phone LIKE ? ORDER BY orden_id DESC LIMIT 1`,
+          [`%${phone9}`]
+        );
+        if (Array.isArray(byPhoneRows) && byPhoneRows[0]) {
+          h = byPhoneRows[0];
+        }
+      } catch {
+        // Continuar sin fallback telefónico
+      }
     }
 
     const { messages } = parseChronologicalMessages(
@@ -1207,7 +1213,6 @@ async function execGetOrderChatTranscript(
       w?.codi_segui_ot || mf?.ops_codi_segui_clien || w?.codi_segui_clien || lc?.codisegui || ticket
     );
     const documento = String(w?.numero_documento || mf?.ops_num_doc || '-');
-    const telefono = String(mf?.telefono || h?.phone || lc?.phone || w?.telefono || '');
     const tipoOp = mf?.tipo_operacion
       ? String(mf.tipo_operacion)
       : classifyOrderServiceType(w?.producto, '', srvMap, w?.tipo_trabajo);
@@ -1301,7 +1306,7 @@ async function execGetOrderChatTranscript(
   return { encontrados: detalles.length, ordenes: detalles };
 }
 
-// === SEGMENTO: BUCLE ORQUESTADOR CON GEMINI FUNCTION CALLING ===
+// === SEGMENTO: ORQUESTADOR CON PRE-HIDRATACIÓN DETERMINISTA + GEMINI FUNCTION CALLING ===
 export async function runChatAssistantQuery(
   input: AssistantQueryInput
 ): Promise<AssistantQueryOutput> {
@@ -1315,37 +1320,49 @@ export async function runChatAssistantQuery(
   const toolsUsed: string[] = [];
   const limaDates = getLimaReferenceDates();
 
+  // Pre-detección determinista en Node.js: si hay un DNI, Cód.Segui, Orden, Ticket o Celular, lo buscamos antes de invocar a Gemini
+  let preloadedBlock = '';
+  const detectedCodes = extractIdentifierCandidates(input.message, input.history || []);
+  if (detectedCodes.length > 0) {
+    toolsUsed.push('auto_identifier_lookup');
+    const preloaded = await execGetOrderChatTranscript(
+      { identifiers: detectedCodes },
+      input,
+      citationsMap
+    );
+    preloadedBlock = `\n\n[RESULTADO REAL PRE-CONSULTADO EN BD_PHOENIX PARA IDENTIFICADORES ${JSON.stringify(
+      detectedCodes
+    )} (DNI / Cód.Segui / Orden / Ticket / Celular)]:\n${JSON.stringify(preloaded)}`;
+  }
+
   const systemInstruction = `Eres el Copiloto Analítico e Investigador de Conversaciones de WIN en Ruta (Perú).
-Tienes conexión directa en tiempo real a BD_Phoenix:
-1) historial_chats_mantra (conversaciones de WhatsApp entre clientes y asesores Mantra)
-2) logs_chat (conversaciones en vivo del portal Web de Tracking y botón SOS)
-3) mat_funnel_casos_360 + vw_winordetraba + chat_ai_audits (ficha completa de la orden, Cód.Segui, DNI, cuadrilla, partner y auditoría IA)
+Tienes búsqueda directa y total por: DNI / Número de Documento, Código de Seguimiento (Cód.Segui / CodiSegui), N° de Orden (orden_id), Ticket, Celular/Teléfono, Nombre de Cliente y contenido de chats (WhatsApp Mantra + Chat Web SOS + Auditorías IA).
 
 Referencias temporales reales (Hora Perú UTC-5):
 - HOY es: ${limaDates.today}
 - AYER fue: ${limaDates.yesterday}
-- Últimos 7 días desde: ${limaDates.last7Days} hasta ${limaDates.today}
-- Filtro actual en pantalla del usuario: ${input.ignoreDates ? 'Todo el historial' : `${input.startDate} al ${input.endDate}`}
-- Alcance de servicios del usuario: ${input.serviceScope}
+- Últimos 7 días: ${limaDates.last7Days} al ${limaDates.today}
+- Filtro actual en pantalla: ${input.ignoreDates ? 'Todo el historial' : `${input.startDate} al ${input.endDate}`}
+- Alcance de servicios: ${input.serviceScope}
 
-Reglas críticas de búsqueda:
-1. En WIN existen varios códigos para un mismo cliente: N° de Orden (orden_id, ej. 3672055), Código de Seguimiento (Cód.Segui / CodiSegui, ej. 23008304), Ticket, DNI/CE (ej. 48343396) y Celular (ej. 914065210). SIEMPRE que el usuario escriba un número o código (diga "código", "documento", "DNI", "orden", "ticket" o "celular"), invoca get_order_chat_transcript pasando ese valor en identifiers=["valor"]. Esa herramienta resuelve automáticamente cualquiera de esos campos sin límite de fechas.
-2. Si el usuario habla de "chats críticos", "graves", "quejas" o "reclamos", usa search_conversations con gravedades=["CRITICA", "ALTA"] e includeLiveUnaudited=true.
-3. Si menciona "hoy" o "el día de hoy", pasa customStartDate="${limaDates.today}" y customEndDate="${limaDates.today}". Si hoy aún hay 0 casos, haz una segunda búsqueda en el rango activo del dashboard explicándolo con claridad.
-4. Responde de forma ejecutiva y clara: resume qué pasó realmente en la conversación según los mensajes de cliente y asesor, menciona Orden (#orden_id), Cód.Segui, Cliente, Partner, Cuadrilla y Estado OT.`;
+Reglas estrictas:
+1. JAMÁS digas que no tienes capacidad de buscar por DNI, documento o código de seguimiento: SÍ tienes acceso total mediante get_order_chat_transcript(identifiers=[...]) y además el sistema pre-carga automáticamente los códigos detectados en el mensaje.
+2. Si recibes un bloque [RESULTADO REAL PRE-CONSULTADO EN BD_PHOENIX...], úsalo de inmediato para analizar qué pasó en la conversación real del cliente (qué reclama el cliente, qué le respondió el asesor o bot, estado de la OT, partner, cuadrilla, DNI y Cód.Segui) sin volver a pedir confirmación.
+3. Si el usuario habla de "chats críticos", "graves", "quejas" o "reclamos", usa search_conversations con gravedades=["CRITICA", "ALTA"] e includeLiveUnaudited=true.
+4. Responde en español ejecutivo, claro y accionable citando siempre #orden_id, Cliente, DNI, Cód.Segui, Partner y el resumen real de los mensajes.`;
 
   const contents: any[] = [];
-  const trimmedHistory = (input.history || []).slice(-8);
+  const trimmedHistory = (input.history || []).slice(-6);
   for (const h of trimmedHistory) {
     if (!h.content || !String(h.content).trim()) continue;
     contents.push({
       role: h.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: String(h.content).slice(0, 2500) }],
+      parts: [{ text: String(h.content).slice(0, 2200) }],
     });
   }
   contents.push({
     role: 'user',
-    parts: [{ text: input.message.slice(0, 2000) }],
+    parts: [{ text: `${input.message.slice(0, 2000)}${preloadedBlock}` }],
   });
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
@@ -1431,7 +1448,7 @@ Reglas críticas de búsqueda:
     ok: true,
     answer:
       finalAnswer ||
-      'No pude completar la síntesis en este intento. Prueba indicándome un tema, partner, DNI, Cód.Segui o número de orden.',
+      'No pude completar la síntesis en este intento. Prueba indicándome un DNI, Cód.Segui, teléfono, partner o número de orden.',
     citations: Array.from(citationsMap.values()).slice(0, 12),
     toolsUsed: Array.from(new Set(toolsUsed)),
   };
