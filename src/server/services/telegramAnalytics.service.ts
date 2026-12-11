@@ -433,7 +433,7 @@ export async function getTelegramAnalytics(params: {
         : null;
   const cargoCacheTag = cargoTarget || 'TODOS';
 
-  const outCacheKey = `tg_analytics_v9_h${hVer}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${cargoCacheTag}_${params.hora}_${intervalMinutes}_${onlyAuto}_${tzOffset}`;
+  const outCacheKey = `tg_analytics_v10_h${hVer}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${cargoCacheTag}_${params.hora}_${intervalMinutes}_${onlyAuto}_${tzOffset}`;
   if (!forceRefresh) {
     const cached = queryCache.get<any>(outCacheKey);
     if (cached) return cached;
@@ -511,6 +511,18 @@ export async function getTelegramAnalytics(params: {
 
   const hourAccMap = new Map<number, HourAcc>();
   let totalHourlyTraffic = 0;
+
+  // === SEGMENTO: ACUMULADOR DE LÍNEA DE CALOR HORIZONTAL POR ASESOR ===
+  interface HeatmapAcc {
+    nombreCorto: string;
+    cargo: HomologacionCargo;
+    isHomologado: boolean;
+    totalDia: number;
+    peakSlotCount: number;
+    slots: Record<number, number>;
+  }
+
+  const heatmapMap = new Map<string, HeatmapAcc>();
 
   for (const r of cube.rows) {
     if (estadoTarget && (r.estado_clean || 'sin_estado') !== estadoTarget) continue;
@@ -644,6 +656,31 @@ export async function getTelegramAnalytics(params: {
         hAcc.homologatedAdvisors.add(hom.nombreCorto);
       }
     }
+
+    // 4. Acumulación de Línea de Calor por Asesor y Tramo (1h / 30m / 15m)
+    if (matchesCargo && matchesAuto && r.asesor_raw !== null && hom && slot !== null) {
+      const hKey = hom.nombreCorto.toLowerCase();
+      let hmAcc = heatmapMap.get(hKey);
+      if (!hmAcc) {
+        hmAcc = {
+          nombreCorto: hom.nombreCorto,
+          cargo: hom.cargo,
+          isHomologado: hom.isHomologado,
+          totalDia: 0,
+          peakSlotCount: 0,
+          slots: {},
+        };
+        heatmapMap.set(hKey, hmAcc);
+      }
+      if (hom.cargo === 'Supervisor') hmAcc.cargo = 'Supervisor';
+      hmAcc.isHomologado = hmAcc.isHomologado && hom.isHomologado;
+      hmAcc.totalDia += r.total_rows;
+      const nextSlotVal = (hmAcc.slots[slot] || 0) + r.total_rows;
+      hmAcc.slots[slot] = nextSlotVal;
+      if (nextSlotVal > hmAcc.peakSlotCount) {
+        hmAcc.peakSlotCount = nextSlotVal;
+      }
+    }
   }
 
   const byAsesor = Array.from(groupedAsesores.values())
@@ -721,6 +758,18 @@ export async function getTelegramAnalytics(params: {
       ? byHora.find((slot) => slot.hora === rankedHours[0][0]) || null
       : null;
 
+  const heatmapByAsesor = Array.from(heatmapMap.values())
+    .sort((a, b) => b.totalDia - a.totalDia)
+    .map((item) => ({
+      asesorRaw: item.nombreCorto,
+      asesorNombre: item.nombreCorto,
+      cargo: item.cargo,
+      isHomologado: item.isHomologado,
+      totalDia: item.totalDia,
+      peakSlotCount: item.peakSlotCount,
+      slots: item.slots,
+    }));
+
   const payload = {
     ok: true,
     tzOffset,
@@ -759,6 +808,7 @@ export async function getTelegramAnalytics(params: {
     },
     byAsesor,
     byHora,
+    heatmapByAsesor,
   };
 
   queryCache.set(outCacheKey, payload, 60);

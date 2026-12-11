@@ -11,6 +11,7 @@ import { TelegramTableViewer } from './components/TelegramTableViewer';
 import { TelegramOrderDetailDrawer } from './components/TelegramOrderDetailDrawer';
 import { TelegramHomologacionPanel } from './components/TelegramHomologacionPanel';
 import { TelegramTokenValidationPanel } from './components/TelegramTokenValidationPanel';
+import { TelegramAsesoresHeatmap } from './components/TelegramAsesoresHeatmap';
 
 // === SEGMENTO: PROPIEDADES DE LA VISTA ORQUESTADORA BOT TELEGRAM ===
 export interface TelegramSolicitudesViewProps {
@@ -166,6 +167,17 @@ export function TelegramSolicitudesView({
               />
             </div>
           </div>
+
+          <TelegramAsesoresHeatmap
+            rows={analyticsData?.heatmapByAsesor || []}
+            byHora={analyticsData?.byHora || []}
+            intervalMinutes={intervalMinutes}
+            onChangeIntervalMinutes={updateIntervalMinutes}
+            selectedAsesor={asesorFilter}
+            onSelectAsesor={updateAsesor}
+            selectedHora={horaFilter}
+            onSelectHora={updateHora}
+          />
 
           <TelegramTokenValidationPanel
             tokenStats={tokenStatsData?.tokenStats}
