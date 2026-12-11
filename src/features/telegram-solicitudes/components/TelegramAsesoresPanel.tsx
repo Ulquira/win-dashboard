@@ -1,14 +1,19 @@
 import { useState, useMemo } from 'react';
 import { Users, Search, ArrowUpDown, UserX } from 'lucide-react';
-import type { TelegramAsesorMetric } from '../types/telegram.types';
+import type {
+  TelegramAsesorMetric,
+  TelegramCargoFilter,
+} from '../types/telegram.types';
 import { formatDurationSeconds, getSlaDurationBadgeCls } from '../utils/contextParser';
 
-// === SEGMENTO: PANEL DE CONTROL DE ATENCIÓN POR ASESOR HOMOLOGADO ===
+// === SEGMENTO: PANEL DE CONTROL DE ATENCIÓN CON BADGE Y FILTRO POR CARGO ===
 interface TelegramAsesoresPanelProps {
   asesores: TelegramAsesorMetric[];
   sinAsesorCount: number;
   selectedAsesor: string;
   onSelectAsesor: (asesorRaw: string) => void;
+  cargoFilter: TelegramCargoFilter;
+  onChangeCargo: (cargo: TelegramCargoFilter) => void;
 }
 
 type SortKey = 'casos' | 'tiempo' | 'sla';
@@ -18,6 +23,8 @@ export function TelegramAsesoresPanel({
   sinAsesorCount,
   selectedAsesor,
   onSelectAsesor,
+  cargoFilter,
+  onChangeCargo,
 }: TelegramAsesoresPanelProps) {
   const [search, setSearch] = useState<string>('');
   const [sortBy, setSortBy] = useState<SortKey>('casos');
@@ -40,6 +47,7 @@ export function TelegramAsesoresPanel({
       ? asesores.filter(
           (a) =>
             a.asesorNombre.toLowerCase().includes(q) ||
+            (a.cargo || 'Asesor').toLowerCase().includes(q) ||
             (a.aliases || []).some((al) => al.toLowerCase().includes(q))
         )
       : asesores;
@@ -63,30 +71,68 @@ export function TelegramAsesoresPanel({
     [asesores]
   );
 
+  const roleTitle =
+    cargoFilter === 'Supervisor'
+      ? 'Control de Atención — Supervisores'
+      : cargoFilter === 'Asesor'
+        ? 'Control de Atención — Asesores'
+        : 'Control de Atención por Personal';
+
   return (
     <div className="bg-white border border-slate-100 rounded-2xl p-5 shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] flex flex-col justify-between space-y-3.5 h-full">
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div className="flex items-center gap-2">
-            <div className="p-2 rounded-xl bg-sky-50 text-sky-600">
+            <div
+              className={`p-2 rounded-xl ${
+                cargoFilter === 'Supervisor'
+                  ? 'bg-violet-50 text-violet-600'
+                  : 'bg-sky-50 text-sky-600'
+              }`}
+            >
               <Users size={15} />
             </div>
             <div>
               <h3 className="text-xs font-extrabold text-slate-900 uppercase tracking-wide">
-                Control de Atención por Asesor ({asesores.length})
+                {roleTitle} ({asesores.length})
               </h3>
               <p className="text-[10.5px] text-slate-400">
-                Nombres homologados • Clic para filtrar
+                Nombres y cargos homologados • Clic para filtrar
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            {sinAsesorCount > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {/* SELECTOR COMPACTO DE CARGO DENTRO DEL PANEL */}
+            <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-xl border border-slate-200/80 text-[10px]">
+              {(['TODOS', 'Asesor', 'Supervisor'] as const).map((opt) => {
+                const active = cargoFilter === opt;
+                return (
+                  <button
+                    key={opt}
+                    type="button"
+                    onClick={() => onChangeCargo(opt)}
+                    className={`px-2 py-1 rounded-lg font-extrabold cursor-pointer transition ${
+                      active
+                        ? opt === 'Supervisor'
+                          ? 'bg-violet-600 text-white'
+                          : opt === 'Asesor'
+                            ? 'bg-sky-600 text-white'
+                            : 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt === 'TODOS' ? 'Todos' : opt === 'Asesor' ? 'Asesor' : 'Sup.'}
+                  </button>
+                );
+              })}
+            </div>
+
+            {sinAsesorCount > 0 && cargoFilter === 'TODOS' && (
               <button
                 type="button"
                 onClick={() => onSelectAsesor('SIN_ASESOR')}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[10.5px] font-bold border transition cursor-pointer ${
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-xl text-[10px] font-bold border transition cursor-pointer ${
                   selectedAsesor === 'SIN_ASESOR'
                     ? 'bg-rose-600 text-white border-rose-600'
                     : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
@@ -96,11 +142,11 @@ export function TelegramAsesoresPanel({
               </button>
             )}
 
-            <div className="flex items-center bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1 w-40 focus-within:border-[#FF5500]">
+            <div className="flex items-center bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1 w-36 focus-within:border-[#FF5500]">
               <Search size={12} className="text-slate-400 mr-1.5 shrink-0" />
               <input
                 type="text"
-                placeholder="Buscar asesor..."
+                placeholder="Buscar..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 className="bg-transparent text-[11px] text-slate-800 focus:outline-none w-full"
@@ -113,7 +159,7 @@ export function TelegramAsesoresPanel({
           <table className="w-full text-xs">
             <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-[10px] font-bold uppercase text-slate-500">
               <tr>
-                <th className="py-2.5 px-3 text-left">Asesor Homologado</th>
+                <th className="py-2.5 px-3 text-left">Homologado / Cargo</th>
                 <th className="py-2.5 px-2.5 text-right">
                   <button
                     type="button"
@@ -152,9 +198,10 @@ export function TelegramAsesoresPanel({
               {visibleAsesores.map((a) => {
                 const isSelected = selectedAsesor === a.asesorRaw;
                 const barWidth = Math.max(4, Math.round((a.totalCasos / maxCasos) * 100));
+                const isSup = a.cargo === 'Supervisor';
                 const aliasTooltip =
                   a.aliases && a.aliases.length > 0
-                    ? `Alias en Telegram: ${a.aliases.join(' | ')}`
+                    ? `[${a.cargo || 'Asesor'}] Alias en Telegram: ${a.aliases.join(' | ')}`
                     : a.asesorNombre;
 
                 return (
@@ -166,22 +213,33 @@ export function TelegramAsesoresPanel({
                       isSelected ? 'bg-[#FFF0E5]/75' : 'hover:bg-slate-50/90'
                     }`}
                   >
-                    <td className="py-2 px-3 max-w-[205px]">
+                    <td className="py-2 px-3 max-w-[225px]">
                       <div className="flex items-center gap-1.5">
                         <span className="font-bold text-slate-900 truncate">
                           {a.asesorNombre}
                         </span>
+                        <span
+                          className={`px-1.5 py-0.2 rounded-md text-[9px] font-extrabold uppercase border shrink-0 ${
+                            isSup
+                              ? 'bg-violet-50 text-violet-700 border-violet-200'
+                              : 'bg-sky-50 text-sky-700 border-sky-200'
+                          }`}
+                        >
+                          {isSup ? 'Sup' : 'Asesor'}
+                        </span>
                         {a.isHomologado === false && (
                           <span
                             className="w-2 h-2 rounded-full bg-amber-500 shrink-0"
-                            title="Sin regla en TB_Nombres"
+                            title="Sin regla en Homologación"
                           />
                         )}
                       </div>
                       <div className="flex items-center gap-1.5 mt-0.5">
                         <div className="w-16 h-1.5 bg-slate-100 rounded-full overflow-hidden shrink-0">
                           <div
-                            className="h-full bg-[#FF5500] rounded-full"
+                            className={`h-full rounded-full ${
+                              isSup ? 'bg-violet-500' : 'bg-[#FF5500]'
+                            }`}
                             style={{ width: `${barWidth}%` }}
                           />
                         </div>
@@ -229,7 +287,7 @@ export function TelegramAsesoresPanel({
 
           {visibleAsesores.length === 0 && (
             <div className="py-8 text-center text-xs text-slate-400">
-              No hay asesores con atenciones registradas en este filtro.
+              No hay registros para el cargo o filtro seleccionado.
             </div>
           )}
         </div>

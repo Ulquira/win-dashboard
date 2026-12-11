@@ -1,21 +1,40 @@
 import { ClipboardList, CheckCircle2, Clock, Users } from 'lucide-react';
-import type { TelegramAnalyticsKpis, TelegramHoraMetric } from '../types/telegram.types';
+import type {
+  TelegramAnalyticsKpis,
+  TelegramCargoFilter,
+  TelegramHoraMetric,
+} from '../types/telegram.types';
 import { formatDurationSeconds } from '../utils/contextParser';
 
-// === SEGMENTO: TARJETAS KPI CON CANTIDAD DE ASESORES EN LA 4TA TARJETA ===
+// === SEGMENTO: TARJETAS KPI ADAPTATIVAS SEGÚN FILTRO DE CARGO ===
 interface TelegramKpiCardsProps {
   kpis?: TelegramAnalyticsKpis;
   byHora: TelegramHoraMetric[];
+  cargoFilter?: TelegramCargoFilter;
   loading: boolean;
 }
 
-export function TelegramKpiCards({ kpis, byHora, loading }: TelegramKpiCardsProps) {
+export function TelegramKpiCards({
+  kpis,
+  byHora,
+  cargoFilter = 'TODOS',
+  loading,
+}: TelegramKpiCardsProps) {
   const fmt = (n?: number) => Number(n || 0).toLocaleString('es-PE');
   const total = kpis?.totalSolicitudes || 0;
   const atendidas = kpis?.atendidasAsesor || 0;
   const asesoresActivos = kpis?.asesoresActivos || 0;
   const atendidasPct = total > 0 ? ((atendidas / total) * 100).toFixed(1) : '0.0';
   const promPorAsesor = asesoresActivos > 0 ? (atendidas / asesoresActivos).toFixed(1) : '0.0';
+
+  const rolePlural =
+    cargoFilter === 'Supervisor'
+      ? 'Supervisores'
+      : cargoFilter === 'Asesor'
+        ? 'Asesores'
+        : 'Personal';
+  const roleSingular =
+    cargoFilter === 'Supervisor' ? 'supervisor' : 'asesor';
 
   const maxConcurrentHour = byHora.reduce<TelegramHoraMetric | null>((best, cur) => {
     if (cur.asesoresActivos <= 0) return best;
@@ -40,10 +59,10 @@ export function TelegramKpiCards({ kpis, byHora, loading }: TelegramKpiCardsProp
         </div>
       </div>
 
-      {/* KPI 2: CASOS ATENDIDOS POR ASESORES */}
+      {/* KPI 2: CASOS ATENDIDOS */}
       <div className="bg-white border border-slate-100 rounded-2xl p-4 shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)]">
         <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
-          <span>Casos Atendidos (Asesores)</span>
+          <span>Casos Atendidos ({rolePlural})</span>
           <CheckCircle2 size={16} className="text-sky-600" />
         </div>
         <div className="mt-2 flex items-baseline justify-between">
@@ -80,10 +99,12 @@ export function TelegramKpiCards({ kpis, byHora, loading }: TelegramKpiCardsProp
         </div>
       </div>
 
-      {/* KPI 4: CANTIDAD DE ASESORES */}
+      {/* KPI 4: CANTIDAD DE ASESORES / SUPERVISORES */}
       <div className="bg-white border border-slate-100 rounded-2xl p-4 shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)]">
         <div className="flex items-center justify-between text-[11px] font-semibold text-indigo-700">
-          <span>Cantidad de Asesores</span>
+          <span>
+            Cantidad de {cargoFilter === 'TODOS' ? 'Asesores / Sup.' : rolePlural}
+          </span>
           <Users size={16} className="text-indigo-600" />
         </div>
         <div className="mt-2 flex items-baseline justify-between">
@@ -91,13 +112,13 @@ export function TelegramKpiCards({ kpis, byHora, loading }: TelegramKpiCardsProp
             {loading && !kpis ? '...' : fmt(asesoresActivos)}
           </span>
           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 tabular-nums">
-            {promPorAsesor} casos / asesor
+            {promPorAsesor} casos / {roleSingular}
           </span>
         </div>
         <div className="text-[10.5px] text-slate-500 mt-1">
           {maxConcurrentHour
             ? `Máx. simultáneos: ${maxConcurrentHour.asesoresActivos} en ${maxConcurrentHour.shortLabel || maxConcurrentHour.label}`
-            : 'Sin asesores activos en este filtro'}
+            : 'Sin personal activo en este filtro'}
         </div>
       </div>
     </div>

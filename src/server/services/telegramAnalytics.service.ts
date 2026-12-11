@@ -10,12 +10,14 @@ import {
   resolveActiveTablesForFilters,
   type ActualColumnInfo,
   type CachedSchemaBundle,
+  type CargoFilterSqlSpec,
   type FilterOptions,
   type TelegramTableName,
 } from './telegramUnified.service';
 import {
   getHomologacionCacheVersion,
   getHomologacionResolver,
+  type HomologacionCargo,
 } from './telegramHomologacion.service';
 
 // === SEGMENTO: FORMATO DINÁMICO DE TRAMOS (60M / 30M / 15M) ===
@@ -162,9 +164,7 @@ export function buildBaseCubeUnionSql(
     }
 
     const asesorExpr = asesorCol
-      ? isLobStringCol(asesorCol)
-        ? `CAST(${escBracket(asesorCol.actualName)} AS NVARCHAR(180))`
-        : `CAST(${escBracket(asesorCol.actualName)} AS NVARCHAR(180))`
+      ? `CAST(${escBracket(asesorCol.actualName)} AS NVARCHAR(180))`
       : `CAST(NULL AS NVARCHAR(180))`;
 
     const estadoExpr = estCol
@@ -175,8 +175,6 @@ export function buildBaseCubeUnionSql(
       ? `CAST(${escBracket(tipoCol.actualName)} AS NVARCHAR(80))`
       : `CAST('-' AS NVARCHAR(80))`;
 
-    // Guard estricto de LOB: solo toca [contexto] si la fila está aprobada/finalizada,
-    // no tiene columna [autoaprobado] = 1, y no fue respondida por un asesor con @handle humano.
     const autoBranches: string[] = [];
     if (autoCol) {
       const aBr = escBracket(autoCol.actualName);
@@ -327,9 +325,10 @@ async function fetchBaseTelegramCube(params: {
         const totalRows = Number(r.total_rows || 0);
         if (totalRows <= 0) continue;
 
-        const rawAsesor = r.asesor_raw !== null && r.asesor_raw !== undefined
-          ? String(r.asesor_raw).trim()
-          : '';
+        const rawAsesor =
+          r.asesor_raw !== null && r.asesor_raw !== undefined
+            ? String(r.asesor_raw).trim()
+            : '';
         const cleanAsesor = rawAsesor && rawAsesor !== '-' ? rawAsesor : null;
 
         const estadoClean = String(r.estado_raw ?? '').trim().toLowerCase();
@@ -391,16 +390,17 @@ async function fetchBaseTelegramCube(params: {
         .slice(0, 10),
     };
 
-    // Hidrata automáticamente la caché de /summary para evitar un segundo escaneo SQL al cambiar de pestaña
     const sumCacheKey = `tg_sum_v5_${scopeTag}_${params.qClean}`;
-    const hasScopeFilter = (!params.ignoreDates && Boolean(params.startDate && params.endDate)) || Boolean(params.qClean);
+    const hasScopeFilter =
+      (!params.ignoreDates && Boolean(params.startDate && params.endDate)) ||
+      Boolean(params.qClean);
     queryCache.set(sumCacheKey, summary, hasScopeFilter ? 90 : 180);
 
     return { rows, summary };
   });
 }
 
-// === SEGMENTO: CÁLCULO REACTIVO EN MEMORIA (0MS EN FILTROS LOCALES) ===
+// === SEGMENTO: CÁLCULO REACTIVO EN MEMORIA CON FILTRO DE CARGO (0MS SQL) ===
 export async function getTelegramAnalytics(params: {
   startDate: string;
   endDate: string;
@@ -410,6 +410,7 @@ export async function getTelegramAnalytics(params: {
   tipoSolicitud: string;
   asesor: string;
   asesorRawList?: string[];
+  cargo?: string;
   hora: number | null;
   intervalMinutes?: number;
   onlyAuto?: boolean;
@@ -423,7 +424,16 @@ export async function getTelegramAnalytics(params: {
   const forceRefresh = Boolean(params.forceRefresh);
   const hVer = getHomologacionCacheVersion();
 
-  const outCacheKey = `tg_analytics_v8_h${hVer}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${params.hora}_${intervalMinutes}_${onlyAuto}_${tzOffset}`;
+  const rawCargoLow = String(params.cargo || 'TODOS').trim().toLowerCase();
+  const cargoTarget: HomologacionCargo | null =
+    rawCargoLow === 'supervisor'
+      ? 'Supervisor'
+      : rawCargoLow === 'asesor'
+        ? 'Asesor'
+        : null;
+  const cargoCacheTag = cargoTarget || 'TODOS';
+
+  const outCacheKey = `tg_analytics_v9_h${hVer}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${cargoCacheTag}_${params.hora}_${intervalMinutes}_${onlyAuto}_${tzOffset}`;
   if (!forceRefresh) {
     const cached = queryCache.get<any>(outCacheKey);
     if (cached) return cached;
@@ -465,8 +475,14 @@ export async function getTelegramAnalytics(params: {
   let alertas15mGlobal = 0;
   const activeHomologatedSet = new Set<string>();
 
+  let asesoresCasosCount = 0;
+  let supervisoresCasosCount = 0;
+  const asesoresPersonasSet = new Set<string>();
+  const supervisoresPersonasSet = new Set<string>();
+
   interface AsesorAcc {
     nombreCorto: string;
+    cargo: HomologacionCargo;
     aliases: Set<string>;
     allHomologado: boolean;
     totalCasos: number;
@@ -511,6 +527,23 @@ export async function getTelegramAnalytics(params: {
       r.estado_clean.includes('aprobad') || r.estado_clean.includes('finaliz');
     const isPendingRow = r.estado_clean.includes('pendient');
 
+    const matchesHora = params.hora === null || (slot !== null && slot === params.hora);
+    const matchesAuto = !onlyAuto || r.auto_flag === 1;
+
+    // Conteo resumen por Cargo en la ventana activa (independiente de cargoFilter y asesorFilter)
+    if (matchesHora && matchesAuto && r.asesor_raw !== null && hom) {
+      if (hom.cargo === 'Supervisor') {
+        supervisoresCasosCount += r.total_rows;
+        supervisoresPersonasSet.add(hom.nombreCorto);
+      } else {
+        asesoresCasosCount += r.total_rows;
+        asesoresPersonasSet.add(hom.nombreCorto);
+      }
+    }
+
+    const matchesCargo =
+      !cargoTarget || (r.asesor_raw !== null && hom !== null && hom.cargo === cargoTarget);
+
     let matchesAsesor = true;
     if (params.asesor === 'SIN_ASESOR') {
       matchesAsesor = r.asesor_raw === null;
@@ -521,11 +554,8 @@ export async function getTelegramAnalytics(params: {
           asesorRawLowerSet.has(r.asesor_raw.toLowerCase()));
     }
 
-    const matchesHora = params.hora === null || (slot !== null && slot === params.hora);
-    const matchesAuto = !onlyAuto || r.auto_flag === 1;
-
-    // 1. Acumulación de KPIs globales (aplica todos los filtros activos)
-    if (matchesAsesor && matchesHora && matchesAuto) {
+    // 1. Acumulación de KPIs globales (aplica todos los filtros activos, incluido Cargo)
+    if (matchesCargo && matchesAsesor && matchesHora && matchesAuto) {
       totalSol += r.total_rows;
       if (r.auto_flag === 1) totalAuto += r.total_rows;
       if (r.asesor_raw === null && r.auto_flag === 0) sinAsesorGlobal += r.total_rows;
@@ -540,8 +570,8 @@ export async function getTelegramAnalytics(params: {
       }
     }
 
-    // 2. Acumulación de Ranking de Asesores (ignora asesorFilter para mantener visible la lista)
-    if (matchesHora && matchesAuto && r.asesor_raw !== null && hom) {
+    // 2. Acumulación de Ranking por Persona (respeta cargoFilter e ignora asesorFilter)
+    if (matchesCargo && matchesHora && matchesAuto && r.asesor_raw !== null && hom) {
       const groupKey = hom.nombreCorto.toLowerCase();
       totalAtendidasAllAsesores += r.total_rows;
 
@@ -549,6 +579,7 @@ export async function getTelegramAnalytics(params: {
       if (!acc) {
         acc = {
           nombreCorto: hom.nombreCorto,
+          cargo: hom.cargo,
           aliases: new Set<string>(),
           allHomologado: hom.isHomologado,
           totalCasos: 0,
@@ -564,6 +595,7 @@ export async function getTelegramAnalytics(params: {
         groupedAsesores.set(groupKey, acc);
       }
 
+      if (hom.cargo === 'Supervisor') acc.cargo = 'Supervisor';
       acc.aliases.add(r.asesor_raw);
       acc.allHomologado = acc.allHomologado && hom.isHomologado;
       acc.totalCasos += r.total_rows;
@@ -584,8 +616,8 @@ export async function getTelegramAnalytics(params: {
       }
     }
 
-    // 3. Acumulación de Matriz Horaria (ignora horaFilter y onlyAuto para mostrar toda la curva)
-    if (matchesAsesor && slot !== null) {
+    // 3. Acumulación de Matriz Horaria (respeta cargoFilter y asesorFilter)
+    if (matchesCargo && matchesAsesor && slot !== null) {
       let hAcc = hourAccMap.get(slot);
       if (!hAcc) {
         hAcc = {
@@ -621,6 +653,7 @@ export async function getTelegramAnalytics(params: {
       return {
         asesorRaw: acc.nombreCorto,
         asesorNombre: acc.nombreCorto,
+        cargo: acc.cargo,
         asesorHandle: aliasesList.length > 1 ? `${aliasesList.length} alias` : null,
         aliases: aliasesList,
         isHomologado: acc.allHomologado,
@@ -693,6 +726,16 @@ export async function getTelegramAnalytics(params: {
     tzOffset,
     intervalMinutes,
     summary: cube.summary,
+    byCargo: {
+      Asesor: {
+        personas: asesoresPersonasSet.size,
+        casos: asesoresCasosCount,
+      },
+      Supervisor: {
+        personas: supervisoresPersonasSet.size,
+        casos: supervisoresCasosCount,
+      },
+    },
     kpis: {
       totalSolicitudes: totalSol,
       atendidasAsesor: atendidasGlobal,
@@ -722,7 +765,7 @@ export async function getTelegramAnalytics(params: {
   return payload;
 }
 
-// === SEGMENTO: ENDPOINT DESACOPLADO DE VALIDACIÓN DE TOKEN CON PODA Y 2 CHARINDEX ===
+// === SEGMENTO: ENDPOINT DESACOPLADO DE VALIDACIÓN DE TOKEN CON PODA Y SOPORTE DE CARGO ===
 function buildTokenValidationUnionSql(
   activeTables: TelegramTableName[],
   schema: CachedSchemaBundle,
@@ -737,7 +780,6 @@ function buildTokenValidationUnionSql(
 
     const cBr = escBracket(ctxCol.actualName);
     const baseWhere = buildTableWhereSql(tblSchema, filters);
-    // En collation CI por defecto de SQL Server, un solo CHARINDEX por clave cubre mayúsculas/minúsculas
     const tokenPreFilter = `CHARINDEX('pin_token', ${cBr}) > 0 AND CHARINDEX('token_cl', ${cBr}) > 0`;
     const whereSql = baseWhere
       ? `${baseWhere} AND ${tokenPreFilter}`
@@ -774,6 +816,8 @@ export async function getTelegramTokenStats(params: {
   tipoSolicitud: string;
   asesor: string;
   asesorRawList?: string[];
+  cargo?: string;
+  cargoFilterSpec?: CargoFilterSqlSpec;
   hora: number | null;
   intervalMinutes?: number;
   onlyAuto?: boolean;
@@ -785,10 +829,12 @@ export async function getTelegramTokenStats(params: {
   const intervalMinutes = normalizeIntervalMinutes(params.intervalMinutes);
   const onlyAuto = Boolean(params.onlyAuto);
   const forceRefresh = Boolean(params.forceRefresh);
+  const hVer = getHomologacionCacheVersion();
+  const cargoTag = params.cargo || 'TODOS';
 
   const effectiveIntervalKey = params.hora !== null ? intervalMinutes : 0;
   const effectiveTzKey = params.hora !== null ? tzOffset : 0;
-  const cacheKey = `tg_token_stats_v3_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${params.hora}_${effectiveIntervalKey}_${onlyAuto}_${effectiveTzKey}`;
+  const cacheKey = `tg_token_stats_v4_h${hVer}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${cargoTag}_${params.hora}_${effectiveIntervalKey}_${onlyAuto}_${effectiveTzKey}`;
 
   return runSingleFlightCached(cacheKey, 120, forceRefresh, async () => {
     const [pool, schema] = await Promise.all([
@@ -802,6 +848,7 @@ export async function getTelegramTokenStats(params: {
       tipoSolicitud: params.tipoSolicitud,
       asesor: params.asesor,
       asesorRawList: params.asesorRawList,
+      cargoFilterSpec: params.cargoFilterSpec,
       hora: params.hora,
       intervalMinutes,
       onlyAuto,

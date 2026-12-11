@@ -1,6 +1,8 @@
-// === SEGMENTO: TIPOS DEL MÓDULO UNIFICADO Y PANEL DE CONTROL (ASESORES + HORAS PICO) ===
+// === SEGMENTO: TIPOS DEL MÓDULO UNIFICADO, HOMOLOGACIÓN CON CARGO Y PANEL DE CONTROL ===
 export type TelegramTableName = 'solicitudes3' | 'solicitudes2' | 'solicitudes';
 export type TelegramOriginFilter = 'ALL' | TelegramTableName;
+export type TelegramCargo = 'Asesor' | 'Supervisor';
+export type TelegramCargoFilter = 'TODOS' | TelegramCargo;
 
 export interface TelegramColumnMeta {
   name: string;
@@ -50,6 +52,7 @@ export interface TelegramByOrderResponse {
 export interface TelegramAsesorMetric {
   asesorRaw: string;
   asesorNombre: string;
+  cargo?: TelegramCargo;
   asesorHandle: string | null;
   aliases?: string[];
   isHomologado?: boolean;
@@ -71,6 +74,7 @@ export interface TelegramHomologacionRule {
   nombreRespondedor: string;
   nombreClave: string;
   nombreCorto: string;
+  cargo: TelegramCargo;
   updatedAt: string;
   totalCasosBd: number;
 }
@@ -91,6 +95,8 @@ export interface TelegramHomologacionResponse {
   statsReady?: boolean;
   totalRules: number;
   totalNombresCortos: number;
+  totalAsesores?: number;
+  totalSupervisores?: number;
   nombresCortosCatalog: string[];
   unmapped: TelegramUnmappedAsesor[];
   rules: TelegramHomologacionRule[];
@@ -142,6 +148,11 @@ export interface TelegramAnalyticsKpis {
   } | null;
 }
 
+export interface TelegramCargoBreakdown {
+  Asesor: { personas: number; casos: number };
+  Supervisor: { personas: number; casos: number };
+}
+
 export interface TelegramTecnicoTokenMetric {
   cuadrilla: string;
   partner: string;
@@ -172,6 +183,7 @@ export interface TelegramAnalyticsResponse {
   tzOffset: number;
   intervalMinutes?: TelegramIntervalMinutes;
   summary?: TelegramSummaryResponse;
+  byCargo?: TelegramCargoBreakdown;
   kpis: TelegramAnalyticsKpis;
   byAsesor: TelegramAsesorMetric[];
   byHora: TelegramHoraMetric[];

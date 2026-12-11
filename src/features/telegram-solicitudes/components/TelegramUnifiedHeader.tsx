@@ -9,13 +9,16 @@ import {
   Search,
   UserCheck,
   Clock,
+  ShieldCheck,
 } from 'lucide-react';
 import type {
+  TelegramCargoBreakdown,
+  TelegramCargoFilter,
   TelegramIntervalMinutes,
   TelegramSummaryResponse,
 } from '../types/telegram.types';
 
-// === SEGMENTO: TIPOS Y PROPIEDADES DE CABECERA CON NAVEGACIÓN POR PESTAÑAS ===
+// === SEGMENTO: TIPOS Y PROPIEDADES DE CABECERA CON FILTRO POR CARGO ===
 export type BotTelegramTab = 'graficos' | 'datos' | 'homologacion';
 
 function formatActiveSlotChip(slotMin: number, intervalMinutes: TelegramIntervalMinutes): string {
@@ -32,11 +35,14 @@ interface TelegramUnifiedHeaderProps {
   onChangeTab: (tab: BotTelegramTab) => void;
   filteredTotal?: number;
   summary?: TelegramSummaryResponse;
+  byCargo?: TelegramCargoBreakdown;
   loadingSummary: boolean;
   startDate: string;
   endDate: string;
   ignoreDates: boolean;
   activeSearch: string;
+  cargoFilter: TelegramCargoFilter;
+  onChangeCargo: (cargo: TelegramCargoFilter) => void;
   estadoFilter: string;
   onToggleEstado: (e: string) => void;
   tipoFilter: string;
@@ -57,11 +63,14 @@ export function TelegramUnifiedHeader({
   onChangeTab,
   filteredTotal,
   summary,
+  byCargo,
   loadingSummary,
   startDate,
   endDate,
   ignoreDates,
   activeSearch,
+  cargoFilter,
+  onChangeCargo,
   estadoFilter,
   onToggleEstado,
   tipoFilter,
@@ -106,7 +115,7 @@ export function TelegramUnifiedHeader({
             </div>
           </div>
 
-          {/* SELECTOR DE PESTAÑAS: GRÁFICOS VS BASE DE DATOS */}
+          {/* SELECTOR DE PESTAÑAS */}
           <div className="inline-flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200/80">
             <button
               type="button"
@@ -171,6 +180,19 @@ export function TelegramUnifiedHeader({
             </button>
           )}
 
+          {cargoFilter !== 'TODOS' && (
+            <button
+              type="button"
+              onClick={() => onChangeCargo('TODOS')}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-white font-bold text-[11px] cursor-pointer ${
+                cargoFilter === 'Supervisor' ? 'bg-violet-600' : 'bg-sky-600'
+              }`}
+            >
+              <ShieldCheck size={11} />
+              <span>Cargo: {cargoFilter} ✕</span>
+            </button>
+          )}
+
           {asesorFilter !== 'TODOS' && (
             <button
               type="button"
@@ -178,7 +200,7 @@ export function TelegramUnifiedHeader({
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-sky-600 text-white font-bold text-[11px] cursor-pointer"
             >
               <UserCheck size={11} />
-              <span>Asesor: {asesorFilter === 'SIN_ASESOR' ? 'Sin asesor' : asesorFilter} ✕</span>
+              <span>Persona: {asesorFilter === 'SIN_ASESOR' ? 'Sin asesor' : asesorFilter} ✕</span>
             </button>
           )}
 
@@ -219,11 +241,51 @@ export function TelegramUnifiedHeader({
         </div>
       </div>
 
-      {/* === SEGMENTO: PÍLDORAS DE FILTRO POR ESTADO Y TIPO === */}
-      {((summary?.byEstado?.length || 0) > 0 || (summary?.byTipoSolicitud?.length || 0) > 0) && (
+      {/* === SEGMENTO: PÍLDORAS DE FILTRO POR CARGO, ESTADO Y TIPO === */}
+      {activeTab !== 'homologacion' && (
         <div className="bg-white border border-slate-100 rounded-2xl p-3.5 shadow-2xs flex flex-wrap items-center gap-4 text-xs">
+          {/* FILTRO DE CARGO (ASESOR / SUPERVISOR) */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[10.5px] font-bold uppercase text-slate-400 mr-1">
+              Cargo:
+            </span>
+            <button
+              type="button"
+              onClick={() => onChangeCargo('TODOS')}
+              className={`px-2.5 py-1 rounded-xl text-[11px] font-bold border transition cursor-pointer ${
+                cargoFilter === 'TODOS'
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              Todos
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeCargo('Asesor')}
+              className={`px-2.5 py-1 rounded-xl text-[11px] font-bold border transition cursor-pointer tabular-nums ${
+                cargoFilter === 'Asesor'
+                  ? 'bg-sky-600 text-white border-sky-600'
+                  : 'bg-sky-50/70 text-sky-700 border-sky-200 hover:bg-sky-100'
+              }`}
+            >
+              Asesor {byCargo ? `(${fmt(byCargo.Asesor.casos)})` : ''}
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeCargo('Supervisor')}
+              className={`px-2.5 py-1 rounded-xl text-[11px] font-bold border transition cursor-pointer tabular-nums ${
+                cargoFilter === 'Supervisor'
+                  ? 'bg-violet-600 text-white border-violet-600'
+                  : 'bg-violet-50/70 text-violet-700 border-violet-200 hover:bg-violet-100'
+              }`}
+            >
+              Supervisor {byCargo ? `(${fmt(byCargo.Supervisor.casos)})` : ''}
+            </button>
+          </div>
+
           {(summary?.byEstado?.length || 0) > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5 border-l border-slate-200 pl-4">
               <span className="text-[10.5px] font-bold uppercase text-slate-400 mr-1">
                 Estado:
               </span>

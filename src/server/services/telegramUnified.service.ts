@@ -38,12 +38,19 @@ export interface CachedSchemaBundle {
   primaryIdCol: string;
 }
 
+export interface CargoFilterSqlSpec {
+  mode: 'ALL' | 'IN' | 'NOT_IN' | 'EMPTY';
+  exactNames: string[];
+  handlePatterns: string[];
+}
+
 export interface FilterOptions {
   q: string;
   estado: string;
   tipoSolicitud: string;
   asesor?: string;
   asesorRawList?: string[];
+  cargoFilterSpec?: CargoFilterSqlSpec;
   hora?: number | null;
   intervalMinutes?: number;
   onlyAuto?: boolean;
@@ -331,6 +338,17 @@ export function bindFilterInputs(req: sql.Request, filters: FilterOptions): void
       req.input(`asesor_${idx}`, sql.NVarChar(180), val.trim());
     });
   }
+  if (
+    filters.cargoFilterSpec &&
+    (filters.cargoFilterSpec.mode === 'IN' || filters.cargoFilterSpec.mode === 'NOT_IN')
+  ) {
+    filters.cargoFilterSpec.exactNames.slice(0, 80).forEach((val, idx) => {
+      req.input(`cargoExact_${idx}`, sql.NVarChar(180), val);
+    });
+    filters.cargoFilterSpec.handlePatterns.slice(0, 80).forEach((pat, idx) => {
+      req.input(`cargoLike_${idx}`, sql.NVarChar(200), pat);
+    });
+  }
   const intervalMin =
     filters.intervalMinutes === 15 || filters.intervalMinutes === 30
       ? filters.intervalMinutes
@@ -404,6 +422,39 @@ export function buildTableWhereSql(tblSchema: TableSchemaMap, filters: FilterOpt
       );
     } else {
       whereParts.push('1 = 0');
+    }
+  }
+
+  if (filters.cargoFilterSpec && filters.cargoFilterSpec.mode !== 'ALL') {
+    const asesorCol = tblSchema.actualColByLower.get('asesor_nombre');
+    if (filters.cargoFilterSpec.mode === 'EMPTY' || !asesorCol) {
+      whereParts.push('1 = 0');
+    } else {
+      const aBr = escBracket(asesorCol.actualName);
+      const aCast = `LTRIM(RTRIM(CAST(${aBr} AS NVARCHAR(180))))`;
+      const supConds: string[] = [];
+      const exactList = filters.cargoFilterSpec.exactNames.slice(0, 80);
+      const likeList = filters.cargoFilterSpec.handlePatterns.slice(0, 80);
+
+      if (exactList.length > 0) {
+        const ph = exactList.map((_, idx) => `@cargoExact_${idx}`).join(', ');
+        supConds.push(`${aCast} IN (${ph})`);
+      }
+      likeList.forEach((_, idx) => {
+        supConds.push(`${aCast} LIKE @cargoLike_${idx}`);
+      });
+
+      if (filters.cargoFilterSpec.mode === 'IN') {
+        whereParts.push(
+          supConds.length > 0 ? `(${aBr} IS NOT NULL AND (${supConds.join(' OR ')}))` : '1 = 0'
+        );
+      } else if (filters.cargoFilterSpec.mode === 'NOT_IN') {
+        whereParts.push(
+          supConds.length > 0
+            ? `(${aBr} IS NOT NULL AND ${aCast} NOT IN ('', '-') AND NOT (${supConds.join(' OR ')}))`
+            : `(${aBr} IS NOT NULL AND ${aCast} NOT IN ('', '-'))`
+        );
+      }
     }
   }
 
@@ -640,7 +691,10 @@ export async function queryTelegramUnifiedRows(params: {
   tipoSolicitud: string;
   asesor?: string;
   asesorRawList?: string[];
+  cargo?: string;
+  cargoFilterSpec?: CargoFilterSqlSpec;
   homologateAsesor?: (raw: string) => string;
+  homologateCargo?: (raw: string) => string;
   cacheVersion?: number;
   hora?: number | null;
   intervalMinutes?: number;
@@ -663,6 +717,7 @@ export async function queryTelegramUnifiedRows(params: {
     tipoSolicitud: params.tipoSolicitud,
     asesor: params.asesor || 'TODOS',
     asesorRawList: params.asesorRawList,
+    cargoFilterSpec: params.cargoFilterSpec,
     hora: params.hora ?? null,
     intervalMinutes: params.intervalMinutes ?? 60,
     onlyAuto: Boolean(params.onlyAuto),
@@ -712,7 +767,7 @@ export async function queryTelegramUnifiedRows(params: {
   if (!hasMorePages && (page === 1 || pageRows.length > 0)) {
     total = offset + pageRows.length;
   } else {
-    const cntKey = `tg_cnt_v6_${params.origen}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${cleanSearchToken(params.q)}_${params.estado}_${params.tipoSolicitud}_${filterOpts.asesor}_${filterOpts.hora}_${filterOpts.intervalMinutes}_${filterOpts.onlyAuto}_${filterOpts.tzOffset}`;
+    const cntKey = `tg_cnt_v7_h${params.cacheVersion || 1}_${params.origen}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${cleanSearchToken(params.q)}_${params.estado}_${params.tipoSolicitud}_${filterOpts.asesor}_${params.cargo || 'TODOS'}_${filterOpts.hora}_${filterOpts.intervalMinutes}_${filterOpts.onlyAuto}_${filterOpts.tzOffset}`;
     const cachedTotal = queryCache.get<number>(cntKey);
 
     if (typeof cachedTotal === 'number') {
@@ -741,16 +796,23 @@ export async function queryTelegramUnifiedRows(params: {
   for (const c of schema.unifiedColumns) {
     if (asesorColName && c.name === asesorColName && params.homologateAsesor) {
       outColumns.push({ name: 'ASESOR_HOMOLOGADO', dataType: 'nvarchar' });
+      if (params.homologateCargo) {
+        outColumns.push({ name: 'CARGO_HOMOLOGADO', dataType: 'nvarchar' });
+      }
     }
     outColumns.push({ name: c.name, dataType: c.displayType });
   }
 
   const enrichedRows =
     asesorColName && params.homologateAsesor
-      ? pageRows.map((r) => ({
-          ...r,
-          ASESOR_HOMOLOGADO: params.homologateAsesor!(String(r[asesorColName] ?? '')),
-        }))
+      ? pageRows.map((r) => {
+          const rawVal = String(r[asesorColName] ?? '');
+          return {
+            ...r,
+            ASESOR_HOMOLOGADO: params.homologateAsesor!(rawVal),
+            ...(params.homologateCargo ? { CARGO_HOMOLOGADO: params.homologateCargo(rawVal) } : {}),
+          };
+        })
       : pageRows;
 
   return {

@@ -6,9 +6,12 @@ import {
   fetchTelegramTokenStats,
   fetchTelegramUnifiedRows,
 } from '../services/telegramService';
-import type { TelegramIntervalMinutes } from '../types/telegram.types';
+import type {
+  TelegramCargoFilter,
+  TelegramIntervalMinutes,
+} from '../types/telegram.types';
 
-// === SEGMENTO: HOOK ORQUESTADOR DE BOT TELEGRAM (ESCANEOS ESCALONADOS Y CACHÉ COMPARTIDA) ===
+// === SEGMENTO: HOOK ORQUESTADOR DE BOT TELEGRAM (ESCANEOS ESCALONADOS, CARGO Y CACHÉ COMPARTIDA) ===
 export function useTelegramSolicitudes(params: {
   startDate: string;
   endDate: string;
@@ -22,6 +25,7 @@ export function useTelegramSolicitudes(params: {
   const [estadoFilter, setEstadoFilter] = useState<string>('TODOS');
   const [tipoFilter, setTipoFilter] = useState<string>('TODOS');
   const [asesorFilter, setAsesorFilter] = useState<string>('TODOS');
+  const [cargoFilter, setCargoFilter] = useState<TelegramCargoFilter>('TODOS');
   const [horaFilter, setHoraFilter] = useState<number | null>(null);
   const [intervalMinutes, setIntervalMinutes] = useState<TelegramIntervalMinutes>(30);
   const [onlyAuto, setOnlyAuto] = useState<boolean>(false);
@@ -59,7 +63,24 @@ export function useTelegramSolicitudes(params: {
   };
 
   const updateAsesor = (next: string) => {
+    if (next === 'SIN_ASESOR') {
+      setCargoFilter('TODOS');
+    }
     setAsesorFilter((prev) => (prev === next ? 'TODOS' : next));
+    setPage(1);
+  };
+
+  const updateCargo = (next: TelegramCargoFilter) => {
+    setCargoFilter((prev) => {
+      const resolved = next === 'TODOS' ? 'TODOS' : prev === next ? 'TODOS' : next;
+      if (resolved !== 'TODOS' && asesorFilter === 'SIN_ASESOR') {
+        setAsesorFilter('TODOS');
+      }
+      return resolved;
+    });
+    if (asesorFilter !== 'TODOS') {
+      setAsesorFilter('TODOS');
+    }
     setPage(1);
   };
 
@@ -89,6 +110,7 @@ export function useTelegramSolicitudes(params: {
     setEstadoFilter('TODOS');
     setTipoFilter('TODOS');
     setAsesorFilter('TODOS');
+    setCargoFilter('TODOS');
     setHoraFilter(null);
     setOnlyAuto(false);
     setPage(1);
@@ -114,6 +136,7 @@ export function useTelegramSolicitudes(params: {
       estadoFilter,
       tipoFilter,
       asesorFilter,
+      cargoFilter,
       horaFilter,
       intervalMinutes,
       onlyAuto,
@@ -131,6 +154,7 @@ export function useTelegramSolicitudes(params: {
         estado: estadoFilter,
         tipoSolicitud: tipoFilter,
         asesor: asesorFilter,
+        cargo: cargoFilter,
         hora: horaFilter,
         intervalMinutes,
         onlyAuto,
@@ -149,7 +173,7 @@ export function useTelegramSolicitudes(params: {
     retry: 1,
   });
 
-  // 2. Resumen independiente solo cuando el usuario está en otra pestaña (Datos / Homologación) o si falló analytics
+  // 2. Resumen independiente solo cuando el usuario está en otra pestaña o si falló analytics
   const summaryQuery = useQuery({
     queryKey: summaryQueryKey,
     queryFn: ({ signal }) => {
@@ -170,7 +194,7 @@ export function useTelegramSolicitudes(params: {
     retry: 1,
   });
 
-  // 3. Validación de Token escalonada detrás de analytics (evita saturar los 20 DTU al abrir la vista)
+  // 3. Validación de Token escalonada detrás de analytics
   const effectiveTokenIntervalKey = horaFilter !== null ? intervalMinutes : 0;
   const effectiveTokenTzKey = horaFilter !== null ? tzOffset : 0;
 
@@ -184,6 +208,7 @@ export function useTelegramSolicitudes(params: {
       estadoFilter,
       tipoFilter,
       asesorFilter,
+      cargoFilter,
       horaFilter,
       effectiveTokenIntervalKey,
       onlyAuto,
@@ -201,6 +226,7 @@ export function useTelegramSolicitudes(params: {
         estado: estadoFilter,
         tipoSolicitud: tipoFilter,
         asesor: asesorFilter,
+        cargo: cargoFilter,
         hora: horaFilter,
         intervalMinutes,
         onlyAuto,
@@ -224,6 +250,7 @@ export function useTelegramSolicitudes(params: {
       estadoFilter,
       tipoFilter,
       asesorFilter,
+      cargoFilter,
       horaFilter,
       intervalMinutes,
       onlyAuto,
@@ -245,6 +272,7 @@ export function useTelegramSolicitudes(params: {
         estado: estadoFilter,
         tipoSolicitud: tipoFilter,
         asesor: asesorFilter,
+        cargo: cargoFilter,
         hora: horaFilter,
         intervalMinutes,
         onlyAuto,
@@ -264,6 +292,7 @@ export function useTelegramSolicitudes(params: {
     estadoFilter !== 'TODOS' ||
     tipoFilter !== 'TODOS' ||
     asesorFilter !== 'TODOS' ||
+    cargoFilter !== 'TODOS' ||
     horaFilter !== null ||
     onlyAuto;
 
@@ -279,6 +308,8 @@ export function useTelegramSolicitudes(params: {
     updateTipo,
     asesorFilter,
     updateAsesor,
+    cargoFilter,
+    updateCargo,
     horaFilter,
     updateHora,
     intervalMinutes,

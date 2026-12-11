@@ -18,6 +18,7 @@ import {
   getHomologacionControlData,
   getHomologacionResolver,
   getHomologacionStats,
+  resolveCargoFilterSpec,
   resolveRawNamesForFilter,
   upsertTelegramHomologacion,
 } from '../services/telegramHomologacion.service';
@@ -32,7 +33,7 @@ function parseOptionalSlotMinute(raw: unknown): number | null {
   return Number.isInteger(num) && num >= 0 && num <= 1439 ? num : null;
 }
 
-// === SEGMENTO: ENDPOINTS CRUD Y ESTADÍSTICAS DE HOMOLOGACIÓN DE ASESORES ===
+// === SEGMENTO: ENDPOINTS CRUD Y ESTADÍSTICAS DE HOMOLOGACIÓN DE ASESORES CON CARGO ===
 router.get('/telegram-solicitudes/homologacion', async (req: Request, res: Response) => {
   const user = requireAuth(req, res);
   if (!user) return;
@@ -70,7 +71,13 @@ router.post('/telegram-solicitudes/homologacion', async (req: Request, res: Resp
     const id = rawId && Number.isInteger(rawId) && rawId > 0 ? rawId : undefined;
     const nombreRespondedor = String(req.body?.nombreRespondedor || '').trim();
     const nombreCorto = String(req.body?.nombreCorto || '').trim();
-    const payload = await upsertTelegramHomologacion({ id, nombreRespondedor, nombreCorto });
+    const cargo = String(req.body?.cargo || 'Asesor').trim();
+    const payload = await upsertTelegramHomologacion({
+      id,
+      nombreRespondedor,
+      nombreCorto,
+      cargo,
+    });
     return res.json(payload);
   } catch (err: any) {
     console.error('❌ Error en POST /telegram-solicitudes/homologacion:', err.message);
@@ -124,7 +131,7 @@ router.get('/telegram-solicitudes/summary', async (req: Request, res: Response) 
   }
 });
 
-// === SEGMENTO: ENDPOINT PANEL DE CONTROL Y GRÁFICOS RÁPIDOS (SIN ESCANEO JSON) ===
+// === SEGMENTO: ENDPOINT PANEL DE CONTROL Y GRÁFICOS CON FILTRO DE CARGO ===
 router.get('/telegram-solicitudes/analytics', async (req: Request, res: Response) => {
   const user = requireAuth(req, res);
   if (!user) return;
@@ -139,6 +146,7 @@ router.get('/telegram-solicitudes/analytics', async (req: Request, res: Response
     const estado = String(req.query.estado || 'TODOS').trim();
     const tipoSolicitud = String(req.query.tipoSolicitud || 'TODOS').trim();
     const asesor = String(req.query.asesor || 'TODOS').trim();
+    const cargo = String(req.query.cargo || 'TODOS').trim();
     const hora = parseOptionalSlotMinute(req.query.hora);
     const intervalMinutes = normalizeIntervalMinutes(Number(req.query.intervalMinutes));
     const onlyAuto = req.query.onlyAuto === 'true';
@@ -159,6 +167,7 @@ router.get('/telegram-solicitudes/analytics', async (req: Request, res: Response
       tipoSolicitud,
       asesor,
       asesorRawList,
+      cargo,
       hora,
       intervalMinutes,
       onlyAuto,
@@ -173,7 +182,7 @@ router.get('/telegram-solicitudes/analytics', async (req: Request, res: Response
   }
 });
 
-// === SEGMENTO: ENDPOINT DESACOPLADO DE VALIDACIÓN DE TOKEN (Pin_token vs token_cl) ===
+// === SEGMENTO: ENDPOINT DESACOPLADO DE VALIDACIÓN DE TOKEN CON FILTRO DE CARGO ===
 router.get('/telegram-solicitudes/token-stats', async (req: Request, res: Response) => {
   const user = requireAuth(req, res);
   if (!user) return;
@@ -188,16 +197,19 @@ router.get('/telegram-solicitudes/token-stats', async (req: Request, res: Respon
     const estado = String(req.query.estado || 'TODOS').trim();
     const tipoSolicitud = String(req.query.tipoSolicitud || 'TODOS').trim();
     const asesor = String(req.query.asesor || 'TODOS').trim();
+    const cargo = String(req.query.cargo || 'TODOS').trim();
     const hora = parseOptionalSlotMinute(req.query.hora);
     const intervalMinutes = normalizeIntervalMinutes(Number(req.query.intervalMinutes));
     const onlyAuto = req.query.onlyAuto === 'true';
     const tzOffset = req.query.tzOffset !== undefined ? Number(req.query.tzOffset) : -5;
     const forceRefresh = req.query.refresh === 'true';
 
-    const asesorRawList =
+    const [asesorRawList, cargoFilterSpec] = await Promise.all([
       asesor !== 'TODOS' && asesor !== 'SIN_ASESOR'
-        ? await resolveRawNamesForFilter(asesor)
-        : undefined;
+        ? resolveRawNamesForFilter(asesor)
+        : Promise.resolve(undefined),
+      cargo !== 'TODOS' ? resolveCargoFilterSpec(cargo) : Promise.resolve(undefined),
+    ]);
 
     const payload = await getTelegramTokenStats({
       startDate,
@@ -208,6 +220,8 @@ router.get('/telegram-solicitudes/token-stats', async (req: Request, res: Respon
       tipoSolicitud,
       asesor,
       asesorRawList,
+      cargo,
+      cargoFilterSpec,
       hora,
       intervalMinutes,
       onlyAuto,
@@ -241,7 +255,7 @@ router.get('/telegram-solicitudes/by-order/:ordenId', async (req: Request, res: 
   }
 });
 
-// === SEGMENTO: ENDPOINT DE TABLA PRINCIPAL CON HOMOLOGACIÓN EN VIVO ===
+// === SEGMENTO: ENDPOINT DE TABLA PRINCIPAL CON HOMOLOGACIÓN Y CARGO EN VIVO ===
 router.get('/telegram-solicitudes/unified', async (req: Request, res: Response) => {
   const user = requireAuth(req, res);
   if (!user) return;
@@ -261,6 +275,7 @@ router.get('/telegram-solicitudes/unified', async (req: Request, res: Response) 
     const estado = String(req.query.estado || 'TODOS').trim();
     const tipoSolicitud = String(req.query.tipoSolicitud || 'TODOS').trim();
     const asesor = String(req.query.asesor || 'TODOS').trim();
+    const cargo = String(req.query.cargo || 'TODOS').trim();
     const hora = parseOptionalSlotMinute(req.query.hora);
     const intervalMinutes = normalizeIntervalMinutes(Number(req.query.intervalMinutes));
     const onlyAuto = req.query.onlyAuto === 'true';
@@ -272,11 +287,12 @@ router.get('/telegram-solicitudes/unified', async (req: Request, res: Response) 
     const endDate = /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) ? rawEnd : '';
     const ignoreDates = req.query.ignoreDates === 'true' || (!startDate && !endDate);
 
-    const [resolver, asesorRawList] = await Promise.all([
+    const [resolver, asesorRawList, cargoFilterSpec] = await Promise.all([
       getHomologacionResolver(false),
       asesor !== 'TODOS' && asesor !== 'SIN_ASESOR'
         ? resolveRawNamesForFilter(asesor)
         : Promise.resolve(undefined),
+      cargo !== 'TODOS' ? resolveCargoFilterSpec(cargo) : Promise.resolve(undefined),
     ]);
 
     const payload = await queryTelegramUnifiedRows({
@@ -288,7 +304,14 @@ router.get('/telegram-solicitudes/unified', async (req: Request, res: Response) 
       tipoSolicitud,
       asesor,
       asesorRawList,
+      cargo,
+      cargoFilterSpec,
       homologateAsesor: (raw) => resolver(raw).nombreCorto,
+      homologateCargo: (raw) => {
+        const trimmed = String(raw || '').trim();
+        if (!trimmed || trimmed === '-') return '-';
+        return resolver(trimmed).cargo;
+      },
       cacheVersion: getHomologacionCacheVersion(),
       hora,
       intervalMinutes,

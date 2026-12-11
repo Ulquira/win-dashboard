@@ -5,14 +5,27 @@ import {
   TELEGRAM_TABLES,
   escBracket,
   getUnifiedTelegramSchema,
+  type CargoFilterSqlSpec,
 } from './telegramUnified.service';
 
-// === SEGMENTO: TIPOS Y CACHÉ EN MEMORIA DE HOMOLOGACIÓN ===
+// === SEGMENTO: TIPOS Y CACHÉ EN MEMORIA DE HOMOLOGACIÓN CON CARGO ===
+export type HomologacionCargo = 'Asesor' | 'Supervisor';
+
 export interface HomologacionRuleRecord {
   id: number;
   nombreRespondedor: string;
   nombreClave: string;
   nombreCorto: string;
+  cargo: HomologacionCargo;
+  updatedAt: string;
+}
+
+export interface HomologacionRuleInput {
+  id: number;
+  nombreRespondedor: string;
+  nombreClave: string;
+  nombreCorto: string;
+  cargo?: HomologacionCargo;
   updatedAt: string;
 }
 
@@ -22,6 +35,7 @@ export interface HomologacionEnrichedRule extends HomologacionRuleRecord {
 
 export interface HomologacionResolution {
   nombreCorto: string;
+  cargo: HomologacionCargo;
   isHomologado: boolean;
   matchedBy: 'exact' | 'handle_base' | 'unmapped';
 }
@@ -60,8 +74,16 @@ export function normalizeHomologacionKey(raw: string): string {
   return String(raw || '').trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
+export function normalizeHomologacionCargo(raw?: unknown): HomologacionCargo {
+  return String(raw || '').trim().toLowerCase() === 'supervisor' ? 'Supervisor' : 'Asesor';
+}
+
 function collapseQuestionMarks(key: string): string {
   return key.replace(/\?+/g, '?').replace(/\s+/g, ' ').trim();
+}
+
+function escapeSqlServerLikeLiteral(str: string): string {
+  return str.replace(/\[/g, '[[]').replace(/%/g, '[%]').replace(/_/g, '[_]');
 }
 
 function invalidateHomologacionMemory(): void {
@@ -70,26 +92,35 @@ function invalidateHomologacionMemory(): void {
 }
 
 export function buildResolverFromRules(
-  rules: HomologacionRuleRecord[]
+  rules: HomologacionRuleInput[]
 ): (rawAsesor: string) => HomologacionResolution {
-  const exactMap = new Map<string, string>();
-  const qCollapseMap = new Map<string, string>();
+  const exactMap = new Map<string, { nombreCorto: string; cargo: HomologacionCargo }>();
+  const qCollapseMap = new Map<string, { nombreCorto: string; cargo: HomologacionCargo }>();
 
   for (const r of rules) {
-    exactMap.set(r.nombreClave, r.nombreCorto);
-    qCollapseMap.set(collapseQuestionMarks(r.nombreClave), r.nombreCorto);
+    const entry = {
+      nombreCorto: r.nombreCorto,
+      cargo: normalizeHomologacionCargo(r.cargo),
+    };
+    exactMap.set(r.nombreClave, entry);
+    qCollapseMap.set(collapseQuestionMarks(r.nombreClave), entry);
   }
 
   return (rawAsesor: string): HomologacionResolution => {
     const trimmed = String(rawAsesor || '').trim();
     if (!trimmed || trimmed === '-') {
-      return { nombreCorto: '-', isHomologado: false, matchedBy: 'unmapped' };
+      return { nombreCorto: '-', cargo: 'Asesor', isHomologado: false, matchedBy: 'unmapped' };
     }
 
     const key = normalizeHomologacionKey(trimmed);
     const exactHit = exactMap.get(key) || qCollapseMap.get(collapseQuestionMarks(key));
     if (exactHit) {
-      return { nombreCorto: exactHit, isHomologado: true, matchedBy: 'exact' };
+      return {
+        nombreCorto: exactHit.nombreCorto,
+        cargo: exactHit.cargo,
+        isHomologado: true,
+        matchedBy: 'exact',
+      };
     }
 
     const handleMatch = trimmed.match(/^(.+?)\s*\(@[^)]+\)$/);
@@ -97,20 +128,26 @@ export function buildResolverFromRules(
       const baseKey = normalizeHomologacionKey(handleMatch[1]);
       const baseHit = exactMap.get(baseKey) || qCollapseMap.get(collapseQuestionMarks(baseKey));
       if (baseHit) {
-        return { nombreCorto: baseHit, isHomologado: true, matchedBy: 'handle_base' };
+        return {
+          nombreCorto: baseHit.nombreCorto,
+          cargo: baseHit.cargo,
+          isHomologado: true,
+          matchedBy: 'handle_base',
+        };
       }
     }
 
-    return { nombreCorto: trimmed, isHomologado: false, matchedBy: 'unmapped' };
+    return { nombreCorto: trimmed, cargo: 'Asesor', isHomologado: false, matchedBy: 'unmapped' };
   };
 }
 
-// === SEGMENTO: INICIALIZACIÓN AUTOMÁTICA SINGLE-FLIGHT DE TABLA MAESTRA ===
+// === SEGMENTO: INICIALIZACIÓN Y AUTO-MIGRACIÓN DE COLUMNA CARGO EN SQL SERVER ===
 async function ensureHomologacionTableAndSeed(): Promise<void> {
   if (!tableInitPromise) {
     tableInitPromise = (async () => {
       const pool = await getTelegramSqlPool();
 
+      // Batch 1 aislado: garantiza que la tabla y la columna [cargo] existan antes de compilar SELECT/MERGE
       await pool.request().query(`
         IF OBJECT_ID('dbo.telegram_homologacion_asesores', 'U') IS NULL
         BEGIN
@@ -119,9 +156,15 @@ async function ensureHomologacionTableAndSeed(): Promise<void> {
             nombre_respondedor NVARCHAR(200) NOT NULL,
             nombre_clave NVARCHAR(200) COLLATE Latin1_General_100_BIN2 NOT NULL,
             nombre_corto NVARCHAR(160) NOT NULL,
+            cargo NVARCHAR(30) NOT NULL CONSTRAINT DF_tg_homolog_cargo DEFAULT 'Asesor',
             updated_at DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
             CONSTRAINT UQ_tg_homolog_clave UNIQUE (nombre_clave)
           );
+        END
+        ELSE IF COL_LENGTH('dbo.telegram_homologacion_asesores', 'cargo') IS NULL
+        BEGIN
+          ALTER TABLE dbo.telegram_homologacion_asesores
+          ADD cargo NVARCHAR(30) NOT NULL CONSTRAINT DF_tg_homolog_cargo DEFAULT 'Asesor';
         END
       `);
 
@@ -131,13 +174,16 @@ async function ensureHomologacionTableAndSeed(): Promise<void> {
       const currentCount = Number(countRes.recordset?.[0]?.cnt || 0);
 
       if (currentCount === 0) {
-        const deduped = new Map<string, { resp: string; corto: string }>();
+        const deduped = new Map<string, { resp: string; corto: string; cargo: HomologacionCargo }>();
         for (const [rawResp, rawCorto] of INITIAL_TELEGRAM_HOMOLOGACIONES) {
           const resp = String(rawResp || '').trim();
           const corto = String(rawCorto || '').trim();
           const clave = normalizeHomologacionKey(resp);
+          const inferredCargo: HomologacionCargo = /\bsup\.?\b/i.test(resp)
+            ? 'Supervisor'
+            : 'Asesor';
           if (clave && corto) {
-            deduped.set(clave, { resp, corto });
+            deduped.set(clave, { resp, corto, cargo: inferredCargo });
           }
         }
 
@@ -149,21 +195,22 @@ async function ensureHomologacionTableAndSeed(): Promise<void> {
           const req = pool.request();
           const valuesSql: string[] = [];
 
-          chunk.forEach((item: { resp: string; corto: string }, idx: number) => {
+          chunk.forEach((item, idx) => {
             const clave = normalizeHomologacionKey(item.resp);
             req.input(`r_${idx}`, sql.NVarChar(200), item.resp);
             req.input(`k_${idx}`, sql.NVarChar(200), clave);
             req.input(`c_${idx}`, sql.NVarChar(160), item.corto);
-            valuesSql.push(`(@r_${idx}, @k_${idx}, @c_${idx})`);
+            req.input(`g_${idx}`, sql.NVarChar(30), item.cargo);
+            valuesSql.push(`(@r_${idx}, @k_${idx}, @c_${idx}, @g_${idx})`);
           });
 
           await req.query(`
             MERGE dbo.telegram_homologacion_asesores AS target
-            USING (VALUES ${valuesSql.join(', ')}) AS src (nombre_respondedor, nombre_clave, nombre_corto)
+            USING (VALUES ${valuesSql.join(', ')}) AS src (nombre_respondedor, nombre_clave, nombre_corto, cargo)
               ON target.nombre_clave = src.nombre_clave
             WHEN NOT MATCHED BY TARGET THEN
-              INSERT (nombre_respondedor, nombre_clave, nombre_corto)
-              VALUES (src.nombre_respondedor, src.nombre_clave, src.nombre_corto);
+              INSERT (nombre_respondedor, nombre_clave, nombre_corto, cargo)
+              VALUES (src.nombre_respondedor, src.nombre_clave, src.nombre_corto, src.cargo);
           `);
         }
       }
@@ -193,6 +240,7 @@ export async function listHomologacionRules(
       nombre_respondedor AS nombreRespondedor,
       nombre_clave AS nombreClave,
       nombre_corto AS nombreCorto,
+      cargo,
       updated_at AS updatedAt
     FROM dbo.telegram_homologacion_asesores WITH (NOLOCK)
     ORDER BY nombre_corto ASC, nombre_respondedor ASC
@@ -204,6 +252,7 @@ export async function listHomologacionRules(
     nombreRespondedor: String(r.nombreRespondedor || ''),
     nombreClave: String(r.nombreClave || ''),
     nombreCorto: String(r.nombreCorto || ''),
+    cargo: normalizeHomologacionCargo(r.cargo),
     updatedAt: r.updatedAt instanceof Date ? r.updatedAt.toISOString() : String(r.updatedAt || ''),
   }));
 
@@ -222,7 +271,7 @@ export async function getHomologacionResolver(
   return buildResolverFromRules(rules);
 }
 
-// === SEGMENTO: AGREGACIÓN NO BLOQUEANTE DE CASOS EN TABLAS TELEGRAM (NOLOCK + VENTANA INDEXADA) ===
+// === SEGMENTO: AGREGACIÓN NO BLOQUEANTE DE CASOS EN TABLAS TELEGRAM ===
 async function getRawDbAsesorCounts(
   forceRefresh: boolean = false
 ): Promise<RawDbCountsCacheEntry> {
@@ -359,7 +408,43 @@ export async function resolveRawNamesForFilter(selectedAsesor: string): Promise<
   return Array.from(rawSet);
 }
 
-// === SEGMENTO: CATÁLOGO MAESTRO CRUD INSTANTÁNEO (DESACOPLADO DE STATS) ===
+// === SEGMENTO: ESPECIFICACIÓN SQL DE FILTRO POR CARGO (PARIDAD 100% CON ANALYTICS) ===
+export async function resolveCargoFilterSpec(rawCargo?: string): Promise<CargoFilterSqlSpec> {
+  const clean = String(rawCargo || '').trim().toLowerCase();
+  if (clean !== 'asesor' && clean !== 'supervisor') {
+    return { mode: 'ALL', exactNames: [], handlePatterns: [] };
+  }
+
+  const rules = await listHomologacionRules(false);
+  const supExactSet = new Set<string>();
+  const supHandleSet = new Set<string>();
+
+  for (const r of rules) {
+    if (r.cargo === 'Supervisor') {
+      const trimmedResp = r.nombreRespondedor.trim();
+      if (!trimmedResp) continue;
+      supExactSet.add(trimmedResp);
+      if (!trimmedResp.includes('(@')) {
+        supHandleSet.add(`${escapeSqlServerLikeLiteral(trimmedResp)} (@%)`);
+      }
+    }
+  }
+
+  const exactNames = Array.from(supExactSet);
+  const handlePatterns = Array.from(supHandleSet);
+
+  if (clean === 'supervisor') {
+    if (exactNames.length === 0 && handlePatterns.length === 0) {
+      return { mode: 'EMPTY', exactNames: [], handlePatterns: [] };
+    }
+    return { mode: 'IN', exactNames, handlePatterns };
+  }
+
+  // Para 'Asesor': incluye asesores homologados como Asesor + no homologados con asesor_nombre válido, excluyendo Supervisores
+  return { mode: 'NOT_IN', exactNames, handlePatterns };
+}
+
+// === SEGMENTO: CATÁLOGO MAESTRO CRUD INSTANTÁNEO CON CONTEO POR CARGO ===
 export async function getHomologacionControlData(forceRefresh: boolean = false) {
   const rules = await listHomologacionRules(forceRefresh);
   const resolver = buildResolverFromRules(rules);
@@ -378,20 +463,39 @@ export async function getHomologacionControlData(forceRefresh: boolean = false) 
     }
   }
 
-  const enrichedRules: HomologacionEnrichedRule[] = rules.map((r: HomologacionRuleRecord) => ({
+  const enrichedRules: HomologacionEnrichedRule[] = rules.map((r) => ({
     ...r,
     totalCasosBd: warmStats ? warmStats.countsByKey[r.nombreClave] || 0 : 0,
   }));
 
-  const distinctNombresCortos = Array.from(
-    new Set(rules.map((r: HomologacionRuleRecord) => r.nombreCorto.trim()).filter(Boolean))
-  ).sort((a: string, b: string) => a.localeCompare(b, 'es'));
+  const cargoByPerson = new Map<string, HomologacionCargo>();
+  for (const r of rules) {
+    const shortName = r.nombreCorto.trim();
+    if (!shortName) continue;
+    const prev = cargoByPerson.get(shortName);
+    if (!prev || r.cargo === 'Supervisor') {
+      cargoByPerson.set(shortName, r.cargo);
+    }
+  }
+
+  const distinctNombresCortos = Array.from(cargoByPerson.keys()).sort((a, b) =>
+    a.localeCompare(b, 'es')
+  );
+
+  let totalSupervisores = 0;
+  let totalAsesores = 0;
+  for (const cargo of cargoByPerson.values()) {
+    if (cargo === 'Supervisor') totalSupervisores += 1;
+    else totalAsesores += 1;
+  }
 
   return {
     ok: true,
     statsReady: Boolean(warmStats),
     totalRules: enrichedRules.length,
     totalNombresCortos: distinctNombresCortos.length,
+    totalAsesores,
+    totalSupervisores,
     nombresCortosCatalog: distinctNombresCortos,
     unmapped,
     rules: enrichedRules,
@@ -429,12 +533,14 @@ export async function upsertTelegramHomologacion(params: {
   id?: number;
   nombreRespondedor: string;
   nombreCorto: string;
+  cargo?: string;
 }) {
   await ensureHomologacionTableAndSeed();
 
   const resp = String(params.nombreRespondedor || '').trim();
   const corto = String(params.nombreCorto || '').trim();
   const clave = normalizeHomologacionKey(resp);
+  const cargo = normalizeHomologacionCargo(params.cargo);
 
   if (!clave || !corto) {
     throw new Error('Debes indicar el Nombre Respondedor y el Nombre Corto');
@@ -445,6 +551,7 @@ export async function upsertTelegramHomologacion(params: {
   req.input('resp', sql.NVarChar(200), resp);
   req.input('clave', sql.NVarChar(200), clave);
   req.input('corto', sql.NVarChar(160), corto);
+  req.input('cargo', sql.NVarChar(30), cargo);
 
   if (params.id && Number.isInteger(params.id) && params.id > 0) {
     req.input('id', sql.Int, params.id);
@@ -454,8 +561,15 @@ export async function upsertTelegramHomologacion(params: {
         nombre_respondedor = @resp,
         nombre_clave = @clave,
         nombre_corto = @corto,
+        cargo = @cargo,
         updated_at = SYSUTCDATETIME()
-      WHERE id = @id
+      WHERE id = @id;
+
+      UPDATE dbo.telegram_homologacion_asesores
+      SET
+        cargo = @cargo,
+        updated_at = SYSUTCDATETIME()
+      WHERE LOWER(LTRIM(RTRIM(nombre_corto))) = LOWER(LTRIM(RTRIM(@corto)));
     `);
   } else {
     await req.query(`
@@ -466,10 +580,17 @@ export async function upsertTelegramHomologacion(params: {
         UPDATE SET
           nombre_respondedor = @resp,
           nombre_corto = @corto,
+          cargo = @cargo,
           updated_at = SYSUTCDATETIME()
       WHEN NOT MATCHED THEN
-        INSERT (nombre_respondedor, nombre_clave, nombre_corto)
-        VALUES (@resp, @clave, @corto);
+        INSERT (nombre_respondedor, nombre_clave, nombre_corto, cargo)
+        VALUES (@resp, @clave, @corto, @cargo);
+
+      UPDATE dbo.telegram_homologacion_asesores
+      SET
+        cargo = @cargo,
+        updated_at = SYSUTCDATETIME()
+      WHERE LOWER(LTRIM(RTRIM(nombre_corto))) = LOWER(LTRIM(RTRIM(@corto)));
     `);
   }
 

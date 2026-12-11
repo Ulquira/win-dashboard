@@ -3,6 +3,8 @@ import type { RealOrder } from '../../../types/dashboard';
 import type {
   TelegramAnalyticsResponse,
   TelegramByOrderResponse,
+  TelegramCargo,
+  TelegramCargoFilter,
   TelegramHomologacionResponse,
   TelegramHomologacionStatsResponse,
   TelegramOriginFilter,
@@ -40,6 +42,7 @@ export function fetchTelegramAnalytics(params: {
   estado: string;
   tipoSolicitud: string;
   asesor: string;
+  cargo: TelegramCargoFilter;
   hora: number | null;
   intervalMinutes: number;
   onlyAuto: boolean;
@@ -55,6 +58,7 @@ export function fetchTelegramAnalytics(params: {
     estado: params.estado,
     tipoSolicitud: params.tipoSolicitud,
     asesor: params.asesor,
+    cargo: params.cargo,
     hora: params.hora !== null ? String(params.hora) : 'TODAS',
     intervalMinutes: String(params.intervalMinutes),
     onlyAuto: params.onlyAuto ? 'true' : 'false',
@@ -74,6 +78,7 @@ export function fetchTelegramTokenStats(params: {
   estado: string;
   tipoSolicitud: string;
   asesor: string;
+  cargo: TelegramCargoFilter;
   hora: number | null;
   intervalMinutes: number;
   onlyAuto: boolean;
@@ -89,6 +94,7 @@ export function fetchTelegramTokenStats(params: {
     estado: params.estado,
     tipoSolicitud: params.tipoSolicitud,
     asesor: params.asesor,
+    cargo: params.cargo,
     hora: params.hora !== null ? String(params.hora) : 'TODAS',
     intervalMinutes: String(params.intervalMinutes),
     onlyAuto: params.onlyAuto ? 'true' : 'false',
@@ -108,6 +114,7 @@ export function fetchTelegramUnifiedRows(params: {
   estado: string;
   tipoSolicitud: string;
   asesor: string;
+  cargo: TelegramCargoFilter;
   hora: number | null;
   intervalMinutes: number;
   onlyAuto: boolean;
@@ -125,6 +132,7 @@ export function fetchTelegramUnifiedRows(params: {
     estado: params.estado,
     tipoSolicitud: params.tipoSolicitud,
     asesor: params.asesor,
+    cargo: params.cargo,
     hora: params.hora !== null ? String(params.hora) : 'TODAS',
     intervalMinutes: String(params.intervalMinutes),
     onlyAuto: params.onlyAuto ? 'true' : 'false',
@@ -162,7 +170,7 @@ export function fetchTelegramHistoryByOrder(
   return apiFetch(`/api/telegram-solicitudes/by-order/${ordenId}`, { signal });
 }
 
-// === SEGMENTO: CLIENTE HTTP PARA TABLA DE CONTROL DE HOMOLOGACIÓN DE ASESORES ===
+// === SEGMENTO: CLIENTE HTTP PARA TABLA DE CONTROL DE HOMOLOGACIÓN Y CARGO ===
 export function fetchTelegramHomologaciones(
   refresh = false,
   signal?: AbortSignal
@@ -183,6 +191,7 @@ export function saveTelegramHomologacion(payload: {
   id?: number;
   nombreRespondedor: string;
   nombreCorto: string;
+  cargo?: TelegramCargo;
 }): Promise<TelegramHomologacionResponse> {
   return apiFetch('/api/telegram-solicitudes/homologacion', {
     method: 'POST',

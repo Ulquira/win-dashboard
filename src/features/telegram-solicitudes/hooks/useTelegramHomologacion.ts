@@ -65,6 +65,7 @@ export function useTelegramHomologacion(enabled = true) {
 
   const invalidateRelated = () => {
     queryClient.invalidateQueries({ queryKey: ['telegramAnalytics'] });
+    queryClient.invalidateQueries({ queryKey: ['telegramTokenStats'] });
     queryClient.invalidateQueries({ queryKey: ['telegramUnifiedRows'] });
   };
 

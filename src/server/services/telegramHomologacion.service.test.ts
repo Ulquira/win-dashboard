@@ -16,32 +16,52 @@ beforeAll(async () => {
   normalizeHomologacionKey = mod.normalizeHomologacionKey;
 });
 
+// === SEGMENTO: PRUEBAS UNITARIAS DE RESOLUCIÓN DE NOMBRE CORTO Y CARGO ===
 describe('telegramHomologacion resolver', () => {
-  it('resolves exact matches and handle-based variants', () => {
+  it('resolves exact matches, handle-based variants and cargo', () => {
     const resolver = buildResolverFromRules([
       {
         id: 1,
         nombreRespondedor: 'Paola',
         nombreClave: normalizeHomologacionKey('Paola'),
         nombreCorto: 'Paola Olortegui',
+        cargo: 'Asesor',
+        updatedAt: '2026-12-10T00:00:00.000Z',
+      },
+      {
+        id: 2,
+        nombreRespondedor: 'Leydy Sup SGA',
+        nombreClave: normalizeHomologacionKey('Leydy Sup SGA'),
+        nombreCorto: 'Leydy Berpillot',
+        cargo: 'Supervisor',
         updatedAt: '2026-12-10T00:00:00.000Z',
       },
     ]);
 
     expect(resolver('  paola  ')).toEqual({
       nombreCorto: 'Paola Olortegui',
+      cargo: 'Asesor',
       isHomologado: true,
       matchedBy: 'exact',
     });
 
     expect(resolver('Paola (@PaolaOlorteguiCarlos)')).toEqual({
       nombreCorto: 'Paola Olortegui',
+      cargo: 'Asesor',
+      isHomologado: true,
+      matchedBy: 'handle_base',
+    });
+
+    expect(resolver('Leydy Sup SGA (@leydy_sup)')).toEqual({
+      nombreCorto: 'Leydy Berpillot',
+      cargo: 'Supervisor',
       isHomologado: true,
       matchedBy: 'handle_base',
     });
 
     expect(resolver('Nuevo Asesor (@nuevo)')).toEqual({
       nombreCorto: 'Nuevo Asesor (@nuevo)',
+      cargo: 'Asesor',
       isHomologado: false,
       matchedBy: 'unmapped',
     });

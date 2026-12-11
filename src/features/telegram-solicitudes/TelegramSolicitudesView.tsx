@@ -23,7 +23,7 @@ export interface TelegramSolicitudesViewProps {
   onSelectOrder?: (order: RealOrder) => void;
 }
 
-// === SEGMENTO: COMPONENTE PRINCIPAL CON PESTAÑAS (GRÁFICOS / DATOS / HOMOLOGACIÓN) ===
+// === SEGMENTO: COMPONENTE PRINCIPAL CON PESTAÑAS Y FILTRO GLOBAL POR CARGO ===
 export function TelegramSolicitudesView({
   startDate = '',
   endDate = '',
@@ -43,6 +43,8 @@ export function TelegramSolicitudesView({
     updateTipo,
     asesorFilter,
     updateAsesor,
+    cargoFilter,
+    updateCargo,
     horaFilter,
     updateHora,
     intervalMinutes,
@@ -96,11 +98,14 @@ export function TelegramSolicitudesView({
         onChangeTab={setActiveTab}
         filteredTotal={analyticsData?.kpis?.totalSolicitudes}
         summary={summaryData}
+        byCargo={analyticsData?.byCargo}
         loadingSummary={loadingSummary}
         startDate={startDate}
         endDate={endDate}
         ignoreDates={ignoreDates}
         activeSearch={debouncedQ}
+        cargoFilter={cargoFilter}
+        onChangeCargo={updateCargo}
         estadoFilter={estadoFilter}
         onToggleEstado={updateEstado}
         tipoFilter={tipoFilter}
@@ -122,6 +127,7 @@ export function TelegramSolicitudesView({
           <TelegramKpiCards
             kpis={analyticsData?.kpis}
             byHora={analyticsData?.byHora || []}
+            cargoFilter={cargoFilter}
             loading={loadingAnalytics}
           />
 
@@ -155,6 +161,8 @@ export function TelegramSolicitudesView({
                 sinAsesorCount={analyticsData?.kpis?.sinAsesor || 0}
                 selectedAsesor={asesorFilter}
                 onSelectAsesor={updateAsesor}
+                cargoFilter={cargoFilter}
+                onChangeCargo={updateCargo}
               />
             </div>
           </div>
