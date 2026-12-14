@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import {
   Home, BarChart2, Layers, MessageSquare, Sparkles, Star,
   ChevronDown, Activity, ClipboardList, X, Wrench, Shield,
-  LogOut, Menu, TrendingUp, PhoneCall, Users, Database
+  LogOut, Menu, TrendingUp, PhoneCall, Users, Bot
 } from 'lucide-react';
 import { AuthUser, NavSection, ViewMode } from '../types/dashboard';
 
@@ -48,7 +48,8 @@ export function Sidebar({
   const canSeeSubview = (sv: ViewMode) =>
     allowedSubviews.includes('*') ||
     allowedSubviews.includes(sv) ||
-    (sv === 'tecnicos' && allowedSubviews.includes('operaciones'));
+    (sv === 'tecnicos' && allowedSubviews.includes('operaciones')) ||
+    (sv === 'bot_telegram' && allowedViews.includes('Solicitudes Telegram'));
 
   const handleSelectNav = (nav: NavSection) => {
     setActiveNav(nav);
@@ -235,6 +236,21 @@ export function Sidebar({
                       <span>Impacto</span>
                     </button>
                   )}
+                  {/* === SEGMENTO: SUBVISTA BOT TELEGRAM EN DASHBOARD === */}
+                  {canSeeSubview('bot_telegram') && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectSubView('bot_telegram')}
+                      className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left transition ${
+                        activeNav === 'Dashboard' && viewMode === 'bot_telegram'
+                          ? 'bg-[#FF5500] text-white font-semibold shadow-xs'
+                          : 'text-slate-500 hover:text-slate-900 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Bot size={13} />
+                      <span>Bot Telegram</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -283,16 +299,6 @@ export function Sidebar({
               collapsed={collapsed}
               active={activeNav === 'ATC Llamadas'}
               onClick={() => handleSelectNav('ATC Llamadas')}
-            />
-          )}
-          {/* === SEGMENTO: NAVEGACIÓN HACIA SOLICITUDES TELEGRAM (SQL SERVER) === */}
-          {canSeeView('Solicitudes Telegram') && (
-            <NavItem
-              icon={<Database size={16} />}
-              label="Solicitudes Telegram"
-              collapsed={collapsed}
-              active={activeNav === 'Solicitudes Telegram'}
-              onClick={() => handleSelectNav('Solicitudes Telegram')}
             />
           )}
           {canSeeView('Accesos') && (

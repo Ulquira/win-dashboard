@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, lazy, Suspense } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, ClipboardList, Wrench, GitCompare, LogOut, Shield } from 'lucide-react';
+import { Activity, ClipboardList, Wrench, GitCompare, Bot, LogOut, Shield } from 'lucide-react';
 import {
   ViewMode, NavSection, KpiData, EvolutionPoint,
   RealOrder, PartnerRankItem, CalculatedMetrics, AuthUser
@@ -43,8 +43,15 @@ const VALID_NAVS: NavSection[] = [
   'ATC Llamadas',
   'Accesos',
 ];
-// === SEGMENTO: REGISTRO DE SUBVISTAS INCLUYENDO OPERACIÓN TÉCNICOS ===
-const VALID_VIEWS: ViewMode[] = ['ejecutiva', 'operativa', 'operaciones', 'tecnicos', 'impacto'];
+// === SEGMENTO: REGISTRO DE SUBVISTAS DE DASHBOARD INCLUYENDO BOT TELEGRAM ===
+const VALID_VIEWS: ViewMode[] = [
+  'ejecutiva',
+  'operativa',
+  'operaciones',
+  'tecnicos',
+  'impacto',
+  'bot_telegram',
+];
 
 const DEFAULT_SERVICES = [
   'INSTA - LIMA',
@@ -89,7 +96,9 @@ export default function App() {
 
   const [activeNav, setActiveNav] = useState<NavSection>(() => {
     const params = new URLSearchParams(window.location.search);
-    const fromUrl = params.get('nav') as NavSection;
+    const rawNav = params.get('nav');
+    if (rawNav === 'Solicitudes Telegram' || rawNav === 'Bot Telegram') return 'Dashboard';
+    const fromUrl = rawNav as NavSection;
     if (fromUrl && VALID_NAVS.includes(fromUrl)) return fromUrl;
     const saved = localStorage.getItem('win_active_nav') as NavSection;
     return saved && VALID_NAVS.includes(saved) ? saved : 'Dashboard';
@@ -97,8 +106,11 @@ export default function App() {
 
   const [viewMode, setViewMode] = useState<ViewMode>(() => {
     const params = new URLSearchParams(window.location.search);
+    const rawNav = params.get('nav');
+    if (rawNav === 'Solicitudes Telegram' || rawNav === 'Bot Telegram') return 'bot_telegram';
     const fromUrl = params.get('view') as ViewMode;
     if (fromUrl && VALID_VIEWS.includes(fromUrl)) return fromUrl;
+    if (localStorage.getItem('win_active_nav') === 'Solicitudes Telegram') return 'bot_telegram';
     const saved = localStorage.getItem('win_view_mode') as ViewMode;
     return saved && VALID_VIEWS.includes(saved) ? saved : 'ejecutiva';
   });
@@ -227,7 +239,11 @@ export default function App() {
 
   const allowedSubviews = authUser?.permisos?.subvistas || ['*'];
   const canSeeSubview = (sv: ViewMode) =>
-    sv === 'impacto' || allowedSubviews.includes('*') || allowedSubviews.includes(sv);
+    sv === 'impacto' ||
+    allowedSubviews.includes('*') ||
+    allowedSubviews.includes(sv) ||
+    (sv === 'tecnicos' && allowedSubviews.includes('operaciones')) ||
+    (sv === 'bot_telegram' && allowedViews.includes('Solicitudes Telegram'));
 
   // Sincronizar permisos y renovar token JWT desde la BD al montar
   useEffect(() => {
@@ -290,13 +306,14 @@ export default function App() {
   const sectorOptions: string[] = filtersData?.sectores || filtersData?.zonas || EMPTY_ARRAY;
   const partnerOptions: string[] = filtersData?.partners || EMPTY_ARRAY;
 
-  // === SEGMENTO: EVITAR CONSULTA DE DASHBOARD WSP EN OPERACIÓN TÉCNICOS ===
+  // === SEGMENTO: EVITAR CONSULTA DE DASHBOARD WSP EN VISTAS AUTÓNOMAS ===
   const needsMainDashboard =
     activeNav === 'Inicio' ||
     (activeNav === 'Dashboard' &&
       viewMode !== 'operaciones' &&
       viewMode !== 'tecnicos' &&
-      viewMode !== 'impacto');
+      viewMode !== 'impacto' &&
+      viewMode !== 'bot_telegram');
 
   const {
     data: dashData,
@@ -971,10 +988,42 @@ export default function App() {
                       <span>Impacto WIN en Ruta (A/B)</span>
                     </button>
                   )}
+
+                  {canSeeSubview('bot_telegram') && (
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('bot_telegram')}
+                      className={`flex items-center gap-2 px-4 py-2 font-bold text-xs rounded-xl transition ${
+                        viewMode === 'bot_telegram'
+                          ? 'bg-white text-[#FF5500] shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <Bot
+                        size={14}
+                        className={
+                          viewMode === 'bot_telegram' ? 'text-[#FF5500]' : 'text-slate-400'
+                        }
+                      />
+                      <span>Bot Telegram</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
               {/* === SEGMENTO: RUTEO EXCLUSIVO POR SUBVISTA SIN MEZCLA === */}
+              {viewMode === 'bot_telegram' && (
+                <TelegramSolicitudesView
+                  startDate={startDate}
+                  endDate={endDate}
+                  globalSearch={globalSearch}
+                  ignoreDates={ignoreDates}
+                  consultTrigger={consultTrigger}
+                  onEnableHistory={() => setIgnoreDates(true)}
+                  onSelectOrder={setSelectedOrder}
+                />
+              )}
+
               {viewMode === 'tecnicos' && (
                 <OperacionTecnicosView
                   startDate={startDate}
@@ -1102,18 +1151,6 @@ export default function App() {
               ignoreDates={ignoreDates}
               consultTrigger={consultTrigger}
               isAdmin={authUser.permisos?.rolCodigo === 'ADMIN' || allowedViews.includes('*')}
-              onEnableHistory={() => setIgnoreDates(true)}
-              onSelectOrder={setSelectedOrder}
-            />
-          )}
-
-          {activeNav === 'Solicitudes Telegram' && canSeeView('Solicitudes Telegram') && (
-            <TelegramSolicitudesView
-              startDate={startDate}
-              endDate={endDate}
-              globalSearch={globalSearch}
-              ignoreDates={ignoreDates}
-              consultTrigger={consultTrigger}
               onEnableHistory={() => setIgnoreDates(true)}
               onSelectOrder={setSelectedOrder}
             />

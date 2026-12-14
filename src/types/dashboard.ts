@@ -1,5 +1,12 @@
-export type ViewMode = 'ejecutiva' | 'operativa' | 'operaciones' | 'tecnicos' | 'impacto';
-// === SEGMENTO: RUTAS PRINCIPALES Y VISTAS CONFIGURABLES (INCLUYE SOLICITUDES TELEGRAM) ===
+// === SEGMENTO: SUBVISTAS DE DASHBOARD (INCLUYE BOT TELEGRAM) Y RUTAS PRINCIPALES ===
+export type ViewMode =
+  | 'ejecutiva'
+  | 'operativa'
+  | 'operaciones'
+  | 'tecnicos'
+  | 'impacto'
+  | 'bot_telegram';
+
 export type NavSection =
   | 'Inicio'
   | 'Dashboard'
@@ -8,7 +15,6 @@ export type NavSection =
   | 'Eficiencia'
   | 'Experiencia (CSAT)'
   | 'ATC Llamadas'
-  | 'Solicitudes Telegram'
   | 'Accesos';
 
 export const CONFIGURABLE_VISTAS: NavSection[] = [
@@ -18,7 +24,6 @@ export const CONFIGURABLE_VISTAS: NavSection[] = [
   'Eficiencia',
   'Experiencia (CSAT)',
   'ATC Llamadas',
-  'Solicitudes Telegram',
   'Accesos',
 ];
 
@@ -28,6 +33,7 @@ export const CONFIGURABLE_SUBVISTAS: { id: ViewMode; label: string }[] = [
   { id: 'operaciones', label: 'Operaciones Campo' },
   { id: 'tecnicos', label: 'Operación Técnicos' },
   { id: 'impacto', label: 'Impacto WIN en Ruta (A/B)' },
+  { id: 'bot_telegram', label: 'Bot Telegram' },
 ];
 
 export const FALLBACK_SERVICIOS: string[] = [

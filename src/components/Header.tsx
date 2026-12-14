@@ -89,6 +89,7 @@ export function Header({
           ? selectedServices[0]
           : `${selectedServices.length} servicios seleccionados`;
 
+  // === SEGMENTO: RESOLUCIÓN DE TÍTULO ACTIVO EN CABECERA ===
   const titleLabel =
     activeNav === 'Órdenes'
       ? 'Órdenes'
@@ -100,20 +101,20 @@ export function Header({
             ? 'Experiencia (CSAT)'
             : activeNav === 'ATC Llamadas'
               ? 'ATC Llamadas'
-              : activeNav === 'Solicitudes Telegram'
-                ? 'Solicitudes Telegram'
-                : activeNav === 'Accesos'
-                  ? 'Usuarios y Roles'
-                  : activeNav === 'Inicio'
-                    ? 'Inicio'
-                    : viewMode === 'ejecutiva'
-                      ? 'Vista Ejecutiva'
-                      : viewMode === 'operativa'
-                        ? 'Vista Operativa'
-                        : viewMode === 'tecnicos'
-                          ? 'Operación Técnicos'
-                          : viewMode === 'impacto'
-                            ? 'Impacto'
+              : activeNav === 'Accesos'
+                ? 'Usuarios y Roles'
+                : activeNav === 'Inicio'
+                  ? 'Inicio'
+                  : viewMode === 'ejecutiva'
+                    ? 'Vista Ejecutiva'
+                    : viewMode === 'operativa'
+                      ? 'Vista Operativa'
+                      : viewMode === 'tecnicos'
+                        ? 'Operación Técnicos'
+                        : viewMode === 'impacto'
+                          ? 'Impacto'
+                          : viewMode === 'bot_telegram'
+                            ? 'Bot Telegram'
                             : 'Operaciones de Campo';
 
   return (
