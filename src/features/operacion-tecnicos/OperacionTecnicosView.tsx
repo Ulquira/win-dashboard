@@ -1,4 +1,5 @@
-import { AlertCircle, Clock, RotateCcw, SlidersHorizontal } from 'lucide-react';
+import { useState } from 'react';
+import { AlertCircle, Clock, RotateCcw, Siren, SlidersHorizontal } from 'lucide-react';
 import type { OperacionTecnicosViewProps } from './types/tecnicos.types';
 import { useOperacionTecnicos } from './hooks/useOperacionTecnicos';
 import { TecnicosKpiStrip } from './components/TecnicosKpiStrip';
@@ -18,6 +19,8 @@ export function OperacionTecnicosView({
   consultTrigger = 0,
   onSelectOrder,
 }: OperacionTecnicosViewProps) {
+  const [commandPanelOpen, setCommandPanelOpen] = useState<boolean>(false);
+
   const {
     data,
     kpis,
@@ -63,9 +66,12 @@ export function OperacionTecnicosView({
     Boolean(localCrewSearch) ||
     Boolean(localSectorSearch);
 
+  const sinMovCount = Number(kpis?.cuadrillas_sin_movimiento || 0);
+  const alertasAccionCount = sinMovCount + Number(kpis?.cuadrillas_paradas || 0);
+
   return (
     <div className={`space-y-5 transition-opacity ${loading ? 'opacity-75' : 'opacity-100'}`}>
-      {/* === SEGMENTO: CINTA DE CORTE, BOTÓN CON / SIN REGESTIÓN Y FILTROS === */}
+      {/* === SEGMENTO: CINTA DE CORTE, BOTÓN DEL PANEL OCULTO Y FILTROS === */}
       <div className="bg-white border border-slate-100 rounded-2xl px-4 py-3 shadow-2xs flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FFF0E5] text-[#FF5500] font-extrabold text-[11px]">
@@ -99,6 +105,29 @@ export function OperacionTecnicosView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* BOTÓN PARA ABRIR EL PANEL INTERACTIVO OCULTO DE CUADRILLAS */}
+          <button
+            type="button"
+            onClick={() => setCommandPanelOpen(true)}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl font-extrabold text-[11px] transition cursor-pointer shadow-2xs ${
+              sinMovCount > 0
+                ? 'bg-rose-600 hover:bg-rose-700 text-white ring-2 ring-rose-500/30'
+                : 'bg-slate-900 hover:bg-slate-800 text-white'
+            }`}
+          >
+            {sinMovCount > 0 ? (
+              <span className="w-2 h-2 rounded-full bg-white animate-ping shrink-0" />
+            ) : (
+              <Siren size={13} className="text-[#FF5500]" />
+            )}
+            <span>Panel Control Cuadrillas</span>
+            {alertasAccionCount > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full bg-white/20 text-white text-[10px] tabular-nums">
+                {alertasAccionCount.toLocaleString('es-PE')}
+              </span>
+            )}
+          </button>
+
           {hasActiveLocalFilter && (
             <button
               type="button"
@@ -108,6 +137,7 @@ export function OperacionTecnicosView({
               <RotateCcw size={12} /> Limpiar filtros internos
             </button>
           )}
+
           {(data?.meta?.ordenesSinCuadrilla || 0) > 0 && (
             <button
               type="button"
@@ -137,21 +167,6 @@ export function OperacionTecnicosView({
         estadoFilter={estadoFilter}
         onSelectFilter={setQuickFilter}
         onSelectEstado={setEstadoFilter}
-      />
-
-      {/* === SEGMENTO: PANEL TÁCTICO INTERACTIVO DE TARJETAS CON ALERTA TITILANTE === */}
-      <CuadrillasCommandPanel
-        allCrews={allCrews}
-        filteredCrews={filteredCrews}
-        quickFilter={quickFilter}
-        onChangeQuickFilter={setQuickFilter}
-        partnerFilter={partnerFilter}
-        onChangePartnerFilter={setPartnerFilter}
-        zonaFilter={zonaFilter}
-        estadoFilter={estadoFilter}
-        localSearch={localCrewSearch}
-        onChangeLocalSearch={setLocalCrewSearch}
-        onSelectCrew={setSelectedCrew}
       />
 
       {/* === SEGMENTO: TABLA DETALLADA DE PRODUCTIVIDAD DE TÉCNICOS (SOLO LISTA / PARTNER) === */}
@@ -184,6 +199,23 @@ export function OperacionTecnicosView({
         byPartner={data?.byPartner || []}
         selectedPartner={partnerFilter}
         onSelectPartner={setPartnerFilter}
+      />
+
+      {/* === SEGMENTO: PANEL MODAL OCULTO DE TARJETAS INTERACTIVAS === */}
+      <CuadrillasCommandPanel
+        isOpen={commandPanelOpen}
+        onClose={() => setCommandPanelOpen(false)}
+        allCrews={allCrews}
+        filteredCrews={filteredCrews}
+        quickFilter={quickFilter}
+        onChangeQuickFilter={setQuickFilter}
+        partnerFilter={partnerFilter}
+        onChangePartnerFilter={setPartnerFilter}
+        zonaFilter={zonaFilter}
+        estadoFilter={estadoFilter}
+        localSearch={localCrewSearch}
+        onChangeLocalSearch={setLocalCrewSearch}
+        onSelectCrew={setSelectedCrew}
       />
 
       {/* === SEGMENTO: DRAWER LATERAL DE ÓRDENES DEL TÉCNICO === */}

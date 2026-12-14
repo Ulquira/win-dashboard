@@ -937,19 +937,11 @@ export async function queryTecnicosOperacion(
     } else {
       totalRealCrews++;
       allPartnersSet.add(c.partner);
+      // === SEGMENTO: SIN MOVIMIENTO SOLO APLICA SI TIENE BOLETAS PENDIENTES POR GESTIONAR ===
       const salioACampo = c.finalizadas > 0 || c.en_curso > 0 || c.minStartMin !== null;
       const soloTieneTramoFuturo =
         c.agendadas > 0 && c.duePendientesHoy === 0 && c.futurePendientesHoy > 0;
-      const tieneSoloRegestion =
-        !salioACampo && c.regestion > 0 && c.finalizadas === 0 && c.en_curso === 0 && c.agendadas === 0;
-      const tieneSoloCancelAnul =
-        !salioACampo &&
-        c.canceladas > 0 &&
-        c.finalizadas === 0 &&
-        c.en_curso === 0 &&
-        c.agendadas === 0;
 
-      // Si su única carga empieza en un tramo futuro (ej. 12:00 - 16:00 siendo las 10:30), no es inasistencia
       tieneAsistencia = salioACampo || soloTieneTramoFuturo;
 
       if (!salioACampo) {
@@ -958,18 +950,19 @@ export async function queryTecnicosOperacion(
           motivoParada = `Agenda programada para tramo ${c.minFutureTramoLabel || 'posterior'} (${c.futurePendientesHoy} OTs)`;
           kpiAsistencia++;
           kpiProgramadas++;
-        } else if (c.duePendientesHoy > 0 || tieneSoloRegestion || tieneSoloCancelAnul) {
+        } else if (c.duePendientesHoy > 0) {
           estadoOperativo = 'SIN_MOVIMIENTO';
-          motivoParada = tieneSoloRegestion
-            ? `Inasistencia: solo Regestión (${c.regestion} OTs)`
-            : tieneSoloCancelAnul
-              ? `Inasistencia: solo canceladas/anuladas (${c.canceladas} OTs)`
-              : `Sin salida a campo (${c.duePendientesHoy} exigibles ahora)`;
+          motivoParada = `Sin salida a campo (${c.duePendientesHoy} ${
+            c.duePendientesHoy === 1 ? 'pendiente exigible' : 'pendientes exigibles'
+          })`;
           kpiSinMovimiento++;
-          kpiOrdenesRetenidasSinMov += c.duePendientesHoy + c.regestion;
+          kpiOrdenesRetenidasSinMov += c.duePendientesHoy;
         } else {
           estadoOperativo = 'SOLO_QUIEBRES';
-          motivoParada = `Sin salida a campo (${c.canceladas + c.regestion} cancel./regest.)`;
+          motivoParada =
+            c.regestion > 0 && c.canceladas === 0
+              ? `Sin pendientes por gestionar (${c.regestion} en Regestión)`
+              : `Sin pendientes por gestionar (${c.regestion + c.canceladas} regest./cancel.)`;
           kpiSoloQuiebres++;
         }
       } else {

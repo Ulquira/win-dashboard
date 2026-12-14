@@ -111,7 +111,7 @@ export function TramosPartnerSummary({
                 Control de Cuadrillas por Partner
               </h3>
               <p className="text-[10.5px] text-slate-400">
-                Sin Mov. incluye no salidas a campo y full Regestión / anuladas (inasistencia) • Clic para filtrar
+                Sin Mov. aplica solo a cuadrillas con boletas pendientes sin iniciar • Clic para filtrar
               </p>
             </div>
           </div>
