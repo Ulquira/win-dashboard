@@ -60,11 +60,10 @@ export interface AssistantQueryOutput {
   toolsUsed: string[];
 }
 
+// === SEGMENTO: MODELO DEDICADO DE RAZONAMIENTO PARA ASISTENTE ENRUTA ===
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
 const GEMINI_MODEL = (
-  process.env.GEMINI_ASSISTANT_MODEL ||
-  process.env.GEMINI_MODEL ||
-  'gemini-2.5-flash'
+  process.env.GEMINI_ASSISTANT_MODEL || 'gemini-2.5-flash'
 ).trim();
 
 // === SEGMENTO: EXPRESIONES SQL HOMOLOGADAS DE ESTADOS OPERATIVOS ===
@@ -2477,11 +2476,15 @@ Referencias temporales reales (Hora Perú UTC-5):
 - Filtro de servicio en el Header: ${input.serviceScope}
 - Servicios permitidos por el Rol del usuario: ${input.roleAllowedScope || input.serviceScope}
 
-Reglas de oro de precisión analítica:
-1. Vocabulario WIN: "boletas", "órdenes", "OTs" o "visitas" se refieren a órdenes operativas en mat_funnel_casos_360. Para preguntas como "partner con más boletas canceladas", "efectividad por contrata", "motivos de cancelación", "órdenes en instalaciones lima", USA SIEMPRE query_orders_analytics (y search_orders_sample si piden ejemplos). NUNCA metas "LIMA" o "PROVINCIA" dentro del campo partner: para eso existe el parámetro services (ej. services: ["INSTA - LIMA"], ["INSTA - PROV"], ["AVER - LIMA"], ["AVER - PROV"], ["POSTVENTA"], ["GARANTIA"], ["REITERADA"]).
-2. Cuando el usuario diga "ayer", pasa customStartDate="${limaDates.yesterday}" y customEndDate="${limaDates.yesterday}". Cuando diga "hoy", pasa "${limaDates.today}".
-3. En preguntas de Bot Telegram sobre tokens de técnicos (Pin_token vs token_cl), llama a query_telegram_bot_analytics con includeTokenValidation=true.
-4. Responde siempre en español ejecutivo, directo, con cifras exactas, porcentajes y tablas o viñetas claras basadas 100% en los resultados SQL devueltos por las herramientas (cero invención de datos).`;
+Reglas de oro de precisión analítica y CERO fricción:
+1. PROHIBIDO PEDIR FECHAS AL USUARIO:
+   - Si el usuario NO menciona fechas (ej. "¿cuál es el partner con más casos cancelados?"), ejecuta la herramienta DE INMEDIATO sin pasar customStartDate ni customEndDate (el sistema usa automáticamente el rango activo del Header: ${input.ignoreDates ? 'Todo el historial' : `${input.startDate} al ${input.endDate}`}).
+   - Si dice "hoy", usa customStartDate="${limaDates.today}" y customEndDate="${limaDates.today}".
+   - Si dice "ayer", usa customStartDate="${limaDates.yesterday}" y customEndDate="${limaDates.yesterday}".
+   - Si menciona UN SOLO DÍA (ej. "del 13 de diciembre", "13/12"), asume el año actual (${limaDates.today.slice(0, 4)}) y pon esa misma fecha en customStartDate Y en customEndDate. JAMÁS preguntes cuál es la fecha de fin.
+2. Vocabulario WIN: "boletas", "órdenes", "OTs", "casos" o "visitas" son órdenes operativas en mat_funnel_casos_360 -> USA query_orders_analytics (y search_orders_sample si piden ver las boletas). NUNCA pongas "LIMA" o "PROVINCIA" en partner; usa services (["INSTA - LIMA"], ["INSTA - PROV"], ["AVER - LIMA"], ["AVER - PROV"], ["POSTVENTA"], ["GARANTIA"], ["REITERADA"]).
+3. Respuesta ejecutiva a la primera: cuando pregunten "¿cuál es el partner/sector/motivo con más X?", entrega directamente el #1 destacado seguido del Top 3–5 de contexto, indicando volumen, total de órdenes del grupo, % que representa (ej. cancelacion_pct o efectividad_pct) y los principales motivos de cierre devueltos por la consulta.
+4. En preguntas de Bot Telegram sobre tokens de técnicos (Pin_token vs token_cl), llama a query_telegram_bot_analytics con includeTokenValidation=true.`;
 
   const contents: any[] = [];
   const trimmedHistory = (input.history || []).slice(-6);
