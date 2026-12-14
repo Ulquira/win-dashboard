@@ -1,8 +1,8 @@
-import React from 'react';
 import { AlertCircle, Clock, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import type { OperacionTecnicosViewProps } from './types/tecnicos.types';
 import { useOperacionTecnicos } from './hooks/useOperacionTecnicos';
 import { TecnicosKpiStrip } from './components/TecnicosKpiStrip';
+import { CuadrillasCommandPanel } from './components/CuadrillasCommandPanel';
 import { CuadrillasBoard } from './components/CuadrillasBoard';
 import { SectoresEstadosMatrix } from './components/SectoresEstadosMatrix';
 import { TramosPartnerSummary } from './components/TramosPartnerSummary';
@@ -40,8 +40,7 @@ export function OperacionTecnicosView({
     setLocalCrewSearch,
     localSectorSearch,
     setLocalSectorSearch,
-    layoutMode,
-    setLayoutMode,
+    allCrews,
     filteredCrews,
     filteredSectors,
     selectedCrew,
@@ -112,7 +111,9 @@ export function OperacionTecnicosView({
           {(data?.meta?.ordenesSinCuadrilla || 0) > 0 && (
             <button
               type="button"
-              onClick={() => setQuickFilter(quickFilter === 'SIN_ASIGNAR' ? 'TODAS' : 'SIN_ASIGNAR')}
+              onClick={() =>
+                setQuickFilter(quickFilter === 'SIN_ASIGNAR' ? 'TODAS' : 'SIN_ASIGNAR')
+              }
               className="px-2.5 py-1 rounded-full bg-violet-50 text-violet-800 border border-violet-200 text-[11px] font-bold cursor-pointer"
             >
               {data?.meta?.ordenesSinCuadrilla.toLocaleString('es-PE')} OTs en bolsa sin técnico
@@ -138,7 +139,22 @@ export function OperacionTecnicosView({
         onSelectEstado={setEstadoFilter}
       />
 
-      {/* === SEGMENTO: MATRIZ DE PRODUCTIVIDAD DE TÉCNICOS === */}
+      {/* === SEGMENTO: PANEL TÁCTICO INTERACTIVO DE TARJETAS CON ALERTA TITILANTE === */}
+      <CuadrillasCommandPanel
+        allCrews={allCrews}
+        filteredCrews={filteredCrews}
+        quickFilter={quickFilter}
+        onChangeQuickFilter={setQuickFilter}
+        partnerFilter={partnerFilter}
+        onChangePartnerFilter={setPartnerFilter}
+        zonaFilter={zonaFilter}
+        estadoFilter={estadoFilter}
+        localSearch={localCrewSearch}
+        onChangeLocalSearch={setLocalCrewSearch}
+        onSelectCrew={setSelectedCrew}
+      />
+
+      {/* === SEGMENTO: TABLA DETALLADA DE PRODUCTIVIDAD DE TÉCNICOS (SOLO LISTA / PARTNER) === */}
       <CuadrillasBoard
         crews={filteredCrews}
         allStates={allStates}
@@ -149,8 +165,6 @@ export function OperacionTecnicosView({
         onChangeZona={setZonaFilter}
         localSearch={localCrewSearch}
         onChangeLocalSearch={setLocalCrewSearch}
-        layoutMode={layoutMode}
-        onChangeLayoutMode={setLayoutMode}
         onSelectCrew={setSelectedCrew}
       />
 

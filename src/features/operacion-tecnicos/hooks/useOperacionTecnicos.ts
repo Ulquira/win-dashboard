@@ -36,7 +36,6 @@ export function useOperacionTecnicos(params: {
   const [zonaFilter, setZonaFilter] = useState<string>('TODAS');
   const [localCrewSearch, setLocalCrewSearch] = useState<string>('');
   const [localSectorSearch, setLocalSectorSearch] = useState<string>('');
-  const [layoutMode, setLayoutMode] = useState<'TABLE' | 'CARDS'>('TABLE');
   const [selectedCrew, setSelectedCrew] = useState<CrewItem | null>(null);
 
   useEffect(() => {
@@ -320,8 +319,7 @@ export function useOperacionTecnicos(params: {
     setLocalCrewSearch,
     localSectorSearch,
     setLocalSectorSearch,
-    layoutMode,
-    setLayoutMode,
+    allCrews: computed.crews,
     filteredCrews,
     filteredSectors,
     selectedCrew,

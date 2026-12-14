@@ -1,10 +1,8 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Search,
-  Layers,
   ClipboardList,
   Download,
-  Clock,
   Filter,
   RotateCcw,
   ArrowUp,
@@ -45,8 +43,6 @@ interface CuadrillasBoardProps {
   onChangeZona: (z: string) => void;
   localSearch: string;
   onChangeLocalSearch: (s: string) => void;
-  layoutMode: 'TABLE' | 'CARDS';
-  onChangeLayoutMode: (m: 'TABLE' | 'CARDS') => void;
   onSelectCrew: (crew: CrewItem) => void;
 }
 
@@ -89,8 +85,6 @@ export function CuadrillasBoard({
   onChangeZona,
   localSearch,
   onChangeLocalSearch,
-  layoutMode,
-  onChangeLayoutMode,
   onSelectCrew,
 }: CuadrillasBoardProps) {
   const [pivotByPartner, setPivotByPartner] = useState<boolean>(true);
@@ -405,7 +399,7 @@ export function CuadrillasBoard({
           </span>
           <h3 className="text-sm font-bold text-slate-900">Productividad Técnicos</h3>
 
-          {layoutMode === 'TABLE' && pivotByPartner && partnerGroups.length > 0 && (
+          {pivotByPartner && partnerGroups.length > 0 && (
             <button
               type="button"
               onClick={toggleExpandAllPartners}
@@ -460,40 +454,21 @@ export function CuadrillasBoard({
           <div className="inline-flex bg-slate-100 p-1 rounded-xl border border-slate-200">
             <button
               type="button"
-              onClick={() => {
-                onChangeLayoutMode('TABLE');
-                setPivotByPartner(true);
-              }}
+              onClick={() => setPivotByPartner(true)}
               className={`px-2.5 py-1 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
-                layoutMode === 'TABLE' && pivotByPartner
-                  ? 'bg-white text-[#FF5500] shadow-2xs'
-                  : 'text-slate-600'
+                pivotByPartner ? 'bg-white text-[#FF5500] shadow-2xs' : 'text-slate-600'
               }`}
             >
               <Building2 size={12} /> Por Partner
             </button>
             <button
               type="button"
-              onClick={() => {
-                onChangeLayoutMode('TABLE');
-                setPivotByPartner(false);
-              }}
+              onClick={() => setPivotByPartner(false)}
               className={`px-2.5 py-1 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
-                layoutMode === 'TABLE' && !pivotByPartner
-                  ? 'bg-white text-[#FF5500] shadow-2xs'
-                  : 'text-slate-600'
+                !pivotByPartner ? 'bg-white text-[#FF5500] shadow-2xs' : 'text-slate-600'
               }`}
             >
               <ClipboardList size={12} /> Lista
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeLayoutMode('CARDS')}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
-                layoutMode === 'CARDS' ? 'bg-white text-[#FF5500] shadow-2xs' : 'text-slate-600'
-              }`}
-            >
-              <Layers size={12} /> Tarjetas
             </button>
           </div>
         </div>
@@ -526,8 +501,7 @@ export function CuadrillasBoard({
       </div>
 
       {/* === SEGMENTO: TABLA DINÁMICA AGRUPADA O LISTA PLANA === */}
-      {layoutMode === 'TABLE' ? (
-        <div ref={scrollRef} className="overflow-x-auto max-h-[580px] border border-slate-100 rounded-xl">
+      <div ref={scrollRef} className="overflow-x-auto max-h-[580px] border border-slate-100 rounded-xl">
           <table className="w-full text-xs min-w-[1040px]">
             <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-[10.5px] font-semibold uppercase text-slate-500">
               <tr>
@@ -855,64 +829,7 @@ export function CuadrillasBoard({
               </tfoot>
             )}
           </table>
-        </div>
-      ) : (
-        /* === SEGMENTO: VISTA TARJETAS === */
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5 max-h-[560px] overflow-y-auto pr-1">
-          {visibleCrews.map((c) => {
-            const st = STATE_BADGE[c.estado_operativo];
-            return (
-              <div
-                key={c.cuadrilla}
-                onClick={() => onSelectCrew(c)}
-                className="border border-slate-200/80 bg-white hover:border-[#FF5500] rounded-2xl p-4 hover:shadow-md transition cursor-pointer space-y-3"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-xs font-normal text-slate-900 truncate">{c.cuadrilla}</div>
-                    <div className="text-[10.5px] text-slate-500 truncate">
-                      {c.partner} • {c.zona}
-                    </div>
-                  </div>
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[9.5px] font-medium border shrink-0 ${st.cls}`}
-                  >
-                    {st.label}
-                  </span>
-                </div>
-
-                <div className="flex flex-wrap gap-1.5 text-[10.5px] tabular-nums">
-                  <span className="px-2 py-0.5 rounded-lg bg-slate-900 text-white font-medium">
-                    Total: {c.total}
-                  </span>
-                  {allStates.map((s) => {
-                    const cnt = Number(c.estados?.[s.estado] || 0);
-                    if (cnt === 0) return null;
-                    return (
-                      <span
-                        key={s.estado}
-                        className="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-800 font-normal"
-                      >
-                        {shortStateLabel(s.estado)}: {cnt}
-                      </span>
-                    );
-                  })}
-                </div>
-
-                <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-[10.5px] tabular-nums">
-                  <span>
-                    Prod.: <strong className="text-[#FF5500]">{pct(c.efectividad_pct)}</strong>
-                  </span>
-                  <span className="text-slate-500 inline-flex items-center gap-1">
-                    <Clock size={11} /> {c.primer_inicio_hm || '--:--'} /{' '}
-                    {c.ultima_actividad_hm || '--:--'}
-                  </span>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
+      </div>
 
       <CuadrillasColumnPopover
         openPopover={openPopover}
