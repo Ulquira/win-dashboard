@@ -57,7 +57,6 @@ export interface FilterOptions {
   estado: string;
   tipoSolicitud: string;
   service?: string;
-  allowedOrderIdsJson?: string | null;
   asesor?: string;
   asesorRawList?: string[];
   cargoFilterSpec?: CargoFilterSqlSpec;
@@ -68,6 +67,25 @@ export interface FilterOptions {
   startDate: string;
   endDate: string;
   ignoreDates: boolean;
+}
+
+export interface TelegramServiceIndexItem {
+  table: TelegramTableName;
+  rowId: string | number;
+  dateMs: number | null;
+  slot15mUtc: number | null;
+  ordenId: number | null;
+  servicioWin: string;
+  asesorRaw: string | null;
+  estadoClean: string;
+  tipoClean: string;
+  autoFlag: number;
+  alerta15Flag: number;
+  respSec: number | null;
+  pinToken: string | null;
+  tokenCl: string | null;
+  cuadrilla: string | null;
+  partner: string | null;
 }
 
 let schemaCache: CachedSchemaBundle | null = null;
@@ -373,66 +391,10 @@ export function bindFilterInputs(req: sql.Request, filters: FilterOptions): void
     req.input('startYmd', sql.VarChar(10), filters.startDate);
     req.input('endYmd', sql.VarChar(10), filters.endDate);
   }
-  if (filters.allowedOrderIdsJson && filters.allowedOrderIdsJson !== '[]') {
-    req.input('allowedOrderIdsJson', sql.NVarChar(sql.MAX), filters.allowedOrderIdsJson);
-  }
 }
 
-// === SEGMENTO: EXTRACCIÓN RÁPIDA DE ORDEN_ID Y CRUCE CON MYSQL (BD_PHOENIX) POR SERVICIO ===
-export function buildFastOrdenIdSqlExpr(ctxBr: string): string {
-  return `(
-    SELECT
-      CASE
-        WHEN v4.digits IS NOT NULL AND LEN(v4.digits) >= 5
-        THEN TRY_CAST(v4.digits AS BIGINT)
-        ELSE NULL
-      END
-    FROM (
-      VALUES (
-        CASE
-          WHEN CHARINDEX('"orden_id"', ${ctxBr}) > 0 THEN CHARINDEX('"orden_id"', ${ctxBr}) + 10
-          WHEN CHARINDEX('"ordenid"', ${ctxBr}) > 0 THEN CHARINDEX('"ordenid"', ${ctxBr}) + 9
-          WHEN CHARINDEX('"nro_orden"', ${ctxBr}) > 0 THEN CHARINDEX('"nro_orden"', ${ctxBr}) + 11
-          WHEN CHARINDEX('"orden"', ${ctxBr}) > 0 THEN CHARINDEX('"orden"', ${ctxBr}) + 7
-          ELSE 0
-        END
-      )
-    ) AS v1(kPos)
-    CROSS APPLY (
-      VALUES (CASE WHEN v1.kPos > 0 THEN SUBSTRING(${ctxBr}, v1.kPos, 32) ELSE NULL END)
-    ) AS v2(seg)
-    CROSS APPLY (
-      VALUES (
-        CASE
-          WHEN v2.seg IS NULL THEN NULL
-          WHEN PATINDEX('%[,}]%', v2.seg) > 0 THEN LEFT(v2.seg, PATINDEX('%[,}]%', v2.seg) - 1)
-          ELSE v2.seg
-        END
-      )
-    ) AS v3(valPart)
-    CROSS APPLY (
-      VALUES (
-        CASE
-          WHEN v3.valPart IS NOT NULL AND PATINDEX('%[0-9]%', v3.valPart) > 0
-          THEN SUBSTRING(v3.valPart, PATINDEX('%[0-9]%', v3.valPart), 15)
-          ELSE NULL
-        END
-      )
-    ) AS v3b(numTail)
-    CROSS APPLY (
-      VALUES (
-        CASE
-          WHEN v3b.numTail IS NULL THEN NULL
-          WHEN PATINDEX('%[^0-9]%', v3b.numTail) > 1 THEN LEFT(v3b.numTail, PATINDEX('%[^0-9]%', v3b.numTail) - 1)
-          WHEN PATINDEX('%[^0-9]%', v3b.numTail) = 0 THEN v3b.numTail
-          ELSE NULL
-        END
-      )
-    ) AS v4(digits)
-  )`;
-}
-
-function parseCanonicalServicesFilter(rawService?: string): string[] | null {
+// === SEGMENTO: CLASIFICACIÓN HOMOLOGADA DE SERVICIO (BD_PHOENIX + FALLBACK JSON) ===
+export function parseCanonicalServicesFilter(rawService?: string): Set<string> | null {
   if (!rawService || rawService === 'Todos' || rawService === 'Todos los servicios') {
     return null;
   }
@@ -447,230 +409,643 @@ function parseCanonicalServicesFilter(rawService?: string): string[] | null {
   if (canonical.length === 0 || canonical.length >= SERVICIOS_PERMITIDOS.length) {
     return null;
   }
-  return canonical;
+  return new Set(canonical);
 }
 
-function inferFallbackWinService(
-  productoRaw: unknown,
-  tipoTrabajoRaw: unknown,
-  sectorRaw: unknown
+export function classifyWinLiveOrderRow(
+  row: {
+    producto?: unknown;
+    tipo_trabajo?: unknown;
+    sector_operativo?: unknown;
+    region?: unknown;
+    provincia?: unknown;
+  },
+  srvMap?: Map<string, string>
 ): string {
-  const combined = `${String(productoRaw || '')} ${String(tipoTrabajoRaw || '')}`.toUpperCase();
+  const prodUpper = String(row.producto || '').trim().toUpperCase();
+  const trabUpper = String(row.tipo_trabajo || '').trim().toUpperCase();
+  const combined = `${prodUpper} ${trabUpper}`;
+
   if (combined.includes('GARANTI')) return 'GARANTIA';
   if (combined.includes('REITERAD')) return 'REITERADA';
+
+  const secUpper = String(row.sector_operativo || '').trim().toUpperCase();
+  const regUpper = String(row.region || '').trim().toUpperCase();
+  const provUpper = String(row.provincia || '').trim().toUpperCase();
+
+  const explicitProv =
+    prodUpper.includes('PROV') ||
+    prodUpper.includes('PRV') ||
+    secUpper.includes('PROV');
+
+  const hasGeoData = secUpper.length > 0 || regUpper.length > 0 || provUpper.length > 0;
+  const isLimaGeo =
+    !explicitProv &&
+    (!hasGeoData ||
+      secUpper.startsWith('LIMA') ||
+      secUpper.includes('CALLAO') ||
+      regUpper.includes('LIMA') ||
+      provUpper === 'LIMA' ||
+      provUpper === 'CALLAO');
+
+  // En tiposervicio 'AVERIAS' mapea a 'GARANTIA', pero en sp_sync_mat_funnel_range se segmenta por Lima/Provincia
   if (
-    combined.includes('POST') ||
+    prodUpper === 'AVERIAS' ||
+    prodUpper.includes('AVERIA') ||
+    prodUpper.includes('MOTOWIN') && !prodUpper.includes('POST') ||
+    trabUpper.includes('AVERIA') ||
+    trabUpper.includes('LOS ROJO') ||
+    trabUpper.includes('MANTEN')
+  ) {
+    if (prodUpper.includes('POST')) return 'POSTVENTA';
+    return isLimaGeo ? 'AVER - LIMA' : 'AVER - PROV';
+  }
+
+  if (
+    combined.includes('POSTVENTA') ||
+    combined.includes('POST VENTA') ||
     combined.includes('TRASLAD') ||
     combined.includes('MIGRAC') ||
+    combined.includes('REUBIC') ||
+    combined.includes('CAMBIO DE PLAN') ||
     combined.includes('MESH')
   ) {
     return 'POSTVENTA';
   }
-  const sec = String(sectorRaw || '').trim().toUpperCase();
-  const isProv =
-    sec.includes('PROV') || (sec.length > 0 && !sec.includes('LIMA') && !sec.includes('CALLAO'));
-  if (combined.includes('AVER') || combined.includes('MANTEN') || combined.includes('FALLA')) {
-    return isProv ? 'AVER - PROV' : 'AVER - LIMA';
+
+  const mapped = prodUpper && srvMap?.get(prodUpper);
+  if (mapped && mapped !== 'GARANTIA') {
+    if (mapped === 'INSTA - LIMA' && !isLimaGeo) return 'INSTA - PROV';
+    return mapped;
   }
-  return isProv ? 'INSTA - PROV' : 'INSTA - LIMA';
+
+  const hom = homologarTipoServicio(prodUpper);
+  if (hom) {
+    if (hom === 'INSTA - LIMA' && !isLimaGeo) return 'INSTA - PROV';
+    return hom;
+  }
+
+  return isLimaGeo ? 'INSTA - LIMA' : 'INSTA - PROV';
 }
 
-export async function resolveAllowedOrderIdsJson(params: {
-  pool: sql.ConnectionPool;
-  schema: CachedSchemaBundle;
-  filters: FilterOptions;
+const ORDEN_ID_REGEX = /"(?:orden_id|ordenId|OrdenId|nro_orden|orden)"\s*:\s*"?(\d{5,12})"?/i;
+const AUTO_TRUE_REGEX = /"aprobado_automaticamente"\s*:\s*true\b/i;
+
+export function extractOrdenIdFromContextText(rawCtx: string | null | undefined): number | null {
+  if (!rawCtx) return null;
+  const match = ORDEN_ID_REGEX.exec(rawCtx);
+  if (!match) return null;
+  const num = Number(match[1]);
+  return Number.isInteger(num) && num >= 10000 ? num : null;
+}
+
+const LIMA_GEO_KEYWORDS = [
+  'LIMA',
+  'CALLAO',
+  'LURIGANCHO',
+  'PORRES',
+  'COMAS',
+  'ATE',
+  'SALVADOR',
+  'TRIUNFO',
+  'MIRAFLORES',
+  'OLIVOS',
+  'SURCO',
+  'CHORRILLOS',
+  'VENTANILLA',
+  'PIEDRA',
+  'CARABAYLLO',
+  'INDEPENDENCIA',
+  'AGUSTINO',
+  'ANITA',
+  'MOLINA',
+  'ISIDRO',
+  'BORJA',
+  'SURQUILLO',
+  'BARRANCO',
+  'LINCE',
+  'MAGDALENA',
+  'MIGUEL',
+  'RIMAC',
+  'VICTORIA',
+  'LURIN',
+  'PACHACAMAC',
+  'CHACLACAYO',
+  'CIENEGUILLA',
+  'BREÑA',
+  'BRENA',
+  'JESUS MARIA',
+  'PUEBLO LIBRE',
+  'BELLAVISTA',
+  'LA PERLA',
+  'CARMEN DE LA LEGUA',
+];
+
+export function inferServiceFromContextObj(obj: Record<string, any> | null): string {
+  if (!obj) return 'OTROS';
+  const trab = String(obj.trabajo ?? obj.tipo_trabajo ?? obj.motivo ?? '')
+    .trim()
+    .toUpperCase();
+  if (trab.includes('GARANTI')) return 'GARANTIA';
+  if (trab.includes('REITERAD')) return 'REITERADA';
+  if (
+    trab.includes('POST') ||
+    trab.includes('TRASLAD') ||
+    trab.includes('MIGRAC') ||
+    trab.includes('REUBIC') ||
+    trab.includes('MESH')
+  ) {
+    return 'POSTVENTA';
+  }
+
+  const dist = String(obj.provincia ?? obj.distrito ?? obj.ubicacion ?? '')
+    .trim()
+    .toUpperCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  const lat = obj.lat_pedido !== undefined ? Number(obj.lat_pedido) : NaN;
+  const lon = obj.lon_pedido !== undefined ? Number(obj.lon_pedido) : NaN;
+  const hasCoords = !Number.isNaN(lat) && !Number.isNaN(lon) && lat !== 0 && lon !== 0;
+
+  const explicitProv = trab.includes('PROV') || trab.includes('PRV');
+  let isLima = false;
+  if (!explicitProv) {
+    if (trab.includes('LIMA')) {
+      isLima = true;
+    } else if (hasCoords) {
+      isLima = lat >= -12.55 && lat <= -11.52 && lon >= -77.25 && lon <= -76.6;
+    } else if (dist) {
+      isLima = LIMA_GEO_KEYWORDS.some((kw) => dist.includes(kw));
+    }
+  }
+
+  if (trab.includes('AVER') || trab.includes('FALLA') || trab.includes('LOS ROJO')) {
+    return isLima ? 'AVER - LIMA' : 'AVER - PROV';
+  }
+  if (!trab && !dist && !hasCoords) return 'OTROS';
+  return isLima ? 'INSTA - LIMA' : 'INSTA - PROV';
+}
+
+export async function resolveOrderServiceMap(
+  distinctOids: number[]
+): Promise<Map<number, string>> {
+  const result = new Map<number, string>();
+  if (distinctOids.length === 0) return result;
+
+  await loadTipoServicioCacheIfNeeded();
+  const srvMap = getServicioToTipoMap();
+  const uncached: number[] = [];
+
+  for (const oid of distinctOids) {
+    const cachedSrv = queryCache.get<string>(`oid_srv_${oid}`);
+    if (cachedSrv) {
+      result.set(oid, cachedSrv);
+    } else {
+      uncached.push(oid);
+    }
+  }
+
+  if (uncached.length === 0) return result;
+
+  const virtualTipoSql = getVirtualTipoOperacionSql('v');
+  const foundInMf = new Set<number>();
+
+  const CHUNK_SIZE = 4000;
+  for (let i = 0; i < uncached.length; i += CHUNK_SIZE) {
+    const slice = uncached.slice(i, i + CHUNK_SIZE);
+    const ph = slice.map(() => '?').join(',');
+    const [mfRows]: any = await mysqlPool.query(
+      `
+      SELECT
+        v.orden_id,
+        (${virtualTipoSql}) AS tipo_virtual,
+        v.producto,
+        v.tipo_trabajo
+      FROM mat_funnel_casos_360 v
+      WHERE v.orden_id IN (${ph})
+      `,
+      slice
+    );
+
+    for (const row of mfRows || []) {
+      const oid = Number(row.orden_id);
+      foundInMf.add(oid);
+      const canon = classifyOrderServiceType(
+        row.producto,
+        row.tipo_virtual,
+        srvMap,
+        row.tipo_trabajo
+      );
+      result.set(oid, canon);
+      queryCache.set(`oid_srv_${oid}`, canon, 600);
+    }
+  }
+
+  const missingOids = uncached.filter((id) => !foundInMf.has(id));
+  if (missingOids.length > 0 && missingOids.length <= 4000) {
+    const seenWin = new Set<number>();
+    for (let i = 0; i < missingOids.length; i += 1000) {
+      const slice = missingOids.slice(i, i + 1000);
+      const ph = slice.map(() => '?').join(',');
+      try {
+        const [winRows]: any = await mysqlPool.query(
+          `
+          SELECT
+            w.OrdenId AS orden_id,
+            w.Producto AS producto,
+            w.TipoTraba AS tipo_trabajo,
+            w.\`Sector Operativo\` AS sector_operativo,
+            w.Region AS region,
+            w.Provincia AS provincia
+          FROM vw_winordetraba w
+          WHERE w.OrdenId IN (${ph})
+          `,
+          slice
+        );
+        for (const w of winRows || []) {
+          const oid = Number(w.orden_id);
+          if (seenWin.has(oid)) continue;
+          seenWin.add(oid);
+          const canon = classifyWinLiveOrderRow(w, srvMap);
+          result.set(oid, canon);
+          queryCache.set(`oid_srv_${oid}`, canon, 600);
+        }
+      } catch {
+        // Continuar si la vista externa no está disponible
+      }
+    }
+  }
+
+  return result;
+}
+
+// === SEGMENTO: ÍNDICE EN MEMORIA DE UNA SOLA PASADA (ELIMINA OPENJSON(@allowedOrderIdsJson)) ===
+export async function fetchTelegramServiceIndex(params: {
+  pool?: sql.ConnectionPool;
+  schema?: CachedSchemaBundle;
+  startDate: string;
+  endDate: string;
+  ignoreDates: boolean;
+  qClean: string;
+  tzOffset: number;
   origen?: TelegramOriginFilter;
   forceRefresh?: boolean;
-}): Promise<string | null> {
-  const targetServices = parseCanonicalServicesFilter(params.filters.service);
-  if (!targetServices) return null;
-
+}): Promise<TelegramServiceIndexItem[]> {
   const origen = params.origen || 'ALL';
-  const qClean = cleanSearchToken(params.filters.q || '');
-  const tzOffset = Number.isInteger(params.filters.tzOffset) ? Number(params.filters.tzOffset) : -5;
-  const scopeTag = params.filters.ignoreDates
+  const tzOffset = Number.isInteger(params.tzOffset) ? params.tzOffset : -5;
+  const scopeTag = params.ignoreDates
     ? 'ALL'
-    : `${params.filters.startDate}_${params.filters.endDate}_tz${tzOffset}`;
-  const mapCacheKey = `tg_oid_srv_map_v1_${origen}_${scopeTag}_${qClean}`;
+    : `${params.startDate}_${params.endDate}_tz${tzOffset}`;
+  const idxCacheKey = `tg_srv_idx_v2_${origen}_${scopeTag}_${params.qClean}`;
 
-  let byService = !params.forceRefresh
-    ? queryCache.get<Record<string, number[]>>(mapCacheKey)
-    : undefined;
+  if (!params.forceRefresh) {
+    const cached = queryCache.get<TelegramServiceIndexItem[]>(idxCacheKey);
+    if (cached) return cached;
+    const inflight = inFlightRequests.get(idxCacheKey);
+    if (inflight) return inflight as Promise<TelegramServiceIndexItem[]>;
+  }
 
-  if (!byService) {
-    let inflight = !params.forceRefresh
-      ? (inFlightRequests.get(mapCacheKey) as Promise<Record<string, number[]>> | undefined)
-      : undefined;
+  const runPromise = (async (): Promise<TelegramServiceIndexItem[]> => {
+    const [pool, schema] = await Promise.all([
+      params.pool ? Promise.resolve(params.pool) : getTelegramSqlPool(),
+      params.schema
+        ? Promise.resolve(params.schema)
+        : getUnifiedTelegramSchema(Boolean(params.forceRefresh)),
+    ]);
 
-    if (!inflight) {
-      inflight = (async (): Promise<Record<string, number[]>> => {
-        const scopeOnlyFilters: FilterOptions = {
-          q: qClean,
-          estado: 'TODOS',
-          tipoSolicitud: 'TODOS',
-          tzOffset,
-          startDate: params.filters.startDate,
-          endDate: params.filters.endDate,
-          ignoreDates: params.filters.ignoreDates,
-        };
+    const scopeOnlyFilters: FilterOptions = {
+      q: params.qClean,
+      estado: 'TODOS',
+      tipoSolicitud: 'TODOS',
+      tzOffset,
+      startDate: params.startDate,
+      endDate: params.endDate,
+      ignoreDates: params.ignoreDates,
+    };
 
-        const activeTables = resolveActiveTablesForFilters(
-          params.schema,
-          scopeOnlyFilters,
-          origen
-        );
+    const activeTables = resolveActiveTablesForFilters(schema, scopeOnlyFilters, origen);
+    if (activeTables.length === 0) {
+      queryCache.set(idxCacheKey, [], 120);
+      return [];
+    }
 
-        const branches: string[] = [];
-        for (const tbl of activeTables) {
-          const tblSchema = params.schema.schemasByTable.get(tbl);
-          const ctxCol = tblSchema?.actualColByLower.get('contexto');
-          if (!tblSchema || !ctxCol) continue;
-          const whereSql = buildTableWhereSql(tblSchema, scopeOnlyFilters);
-          const oidExpr = buildFastOrdenIdSqlExpr(escBracket(ctxCol.actualName));
-          branches.push(
-            `SELECT ${oidExpr} AS oid FROM dbo.${escBracket(tbl)} WITH (NOLOCK) ${whereSql}`
-          );
-        }
+    const capUnboundedHistory = params.ignoreDates && !params.qClean;
+    const branches: string[] = [];
 
-        const resultBuckets: Record<string, number[]> = {};
-        for (const s of SERVICIOS_PERMITIDOS) resultBuckets[s] = [];
-        if (branches.length === 0) return resultBuckets;
+    for (const tbl of activeTables) {
+      const tblSchema = schema.schemasByTable.get(tbl);
+      if (!tblSchema) continue;
 
-        const req = params.pool.request();
-        bindFilterInputs(req, scopeOnlyFilters);
-        const oidRes = await req.query(`
-          SELECT DISTINCT oid
-          FROM (${branches.join('\nUNION ALL\n')}) AS raw_oids
-          WHERE oid IS NOT NULL AND oid >= 10000
-        `);
+      const whereSql = buildTableWhereSql(tblSchema, scopeOnlyFilters);
+      const idCol = tblSchema.idColActual ? escBracket(tblSchema.idColActual) : 'CAST(0 AS BIGINT)';
+      const dateColName = tblSchema.dateColActual;
+      const dateColMeta = dateColName
+        ? tblSchema.actualColByLower.get(dateColName.toLowerCase()) || null
+        : null;
+      const respCol = tblSchema.actualColByLower.get('fecha_respuesta');
+      const asesorCol = tblSchema.actualColByLower.get('asesor_nombre');
+      const estCol = tblSchema.actualColByLower.get('estado');
+      const tipoCol = tblSchema.actualColByLower.get('tipo_solicitud');
+      const autoCol = tblSchema.actualColByLower.get('autoaprobado');
+      const alertaCol = tblSchema.actualColByLower.get('alerta_15min_enviada');
+      const ctxCol = tblSchema.actualColByLower.get('contexto');
 
-        const distinctOids: number[] = (oidRes.recordset || [])
-          .map((r: any) => Number(r.oid))
-          .filter((n: number) => Number.isInteger(n) && n > 0);
+      const dtExpr = dateColName
+        ? dateColMeta && (dateColMeta.dataType.includes('date') || dateColMeta.dataType.includes('time'))
+          ? escBracket(dateColName)
+          : `TRY_CAST(${escBracket(dateColName)} AS DATETIME2)`
+        : `CAST(NULL AS DATETIME2)`;
 
-        if (distinctOids.length === 0) {
-          queryCache.set(mapCacheKey, resultBuckets, 120);
-          return resultBuckets;
-        }
+      const slot15UtcExpr = dateColName
+        ? `(DATEPART(HOUR, ${dtExpr}) * 60 + (DATEPART(MINUTE, ${dtExpr}) / 15) * 15)`
+        : `CAST(NULL AS INT)`;
 
-        await loadTipoServicioCacheIfNeeded();
-        const srvMap = getServicioToTipoMap();
-        const virtualTipoSql = getVirtualTipoOperacionSql('v');
-        const foundInMf = new Set<number>();
+      let respSecExpr = `CAST(NULL AS BIGINT)`;
+      if (dateColName && respCol) {
+        const rRaw = escBracket(respCol.actualName);
+        const rDt =
+          respCol.dataType.includes('date') || respCol.dataType.includes('time')
+            ? rRaw
+            : `TRY_CAST(${rRaw} AS DATETIME2)`;
+        respSecExpr = `CASE
+          WHEN ${rRaw} IS NOT NULL AND ${escBracket(dateColName)} IS NOT NULL AND ${rDt} >= ${dtExpr}
+           AND DATEDIFF_BIG(SECOND, ${dtExpr}, ${rDt}) <= 43200
+          THEN CAST(DATEDIFF_BIG(SECOND, ${dtExpr}, ${rDt}) AS BIGINT)
+          ELSE NULL
+        END`;
+      }
 
-        const CHUNK_SIZE = 4000;
-        for (let i = 0; i < distinctOids.length; i += CHUNK_SIZE) {
-          const slice = distinctOids.slice(i, i + CHUNK_SIZE);
-          const ph = slice.map(() => '?').join(',');
-          const [mfRows]: any = await mysqlPool.query(
-            `
-            SELECT
-              v.orden_id,
-              (${virtualTipoSql}) AS tipo_virtual,
-              v.producto,
-              v.tipo_trabajo
-            FROM mat_funnel_casos_360 v
-            WHERE v.orden_id IN (${ph})
-            `,
-            slice
-          );
+      const asesorExpr = asesorCol
+        ? `CAST(${escBracket(asesorCol.actualName)} AS NVARCHAR(180))`
+        : `CAST(NULL AS NVARCHAR(180))`;
+      const estExpr = estCol
+        ? `CAST(${escBracket(estCol.actualName)} AS NVARCHAR(60))`
+        : `CAST('' AS NVARCHAR(60))`;
+      const tipoExpr = tipoCol
+        ? `CAST(${escBracket(tipoCol.actualName)} AS NVARCHAR(80))`
+        : `CAST('-' AS NVARCHAR(80))`;
+      const autoColExpr = autoCol
+        ? `CASE WHEN TRY_CAST(${escBracket(autoCol.actualName)} AS BIT) = 1 THEN 1 ELSE 0 END`
+        : `0`;
+      const alertaColExpr = alertaCol
+        ? `CASE WHEN TRY_CAST(${escBracket(alertaCol.actualName)} AS BIT) = 1 THEN 1 ELSE 0 END`
+        : `0`;
+      // NVARCHAR(4000) evita streaming PLP de LOB en tedious y cubre todas las claves del JSON del bot
+      const ctxHeadExpr = ctxCol
+        ? `CAST(SUBSTRING(${escBracket(ctxCol.actualName)}, 1, 4000) AS NVARCHAR(4000))`
+        : `CAST(NULL AS NVARCHAR(4000))`;
 
-          for (const row of mfRows || []) {
-            const oid = Number(row.orden_id);
-            foundInMf.add(oid);
-            const canon = classifyOrderServiceType(
-              row.producto,
-              row.tipo_virtual,
-              srvMap,
-              row.tipo_trabajo
-            );
-            if (resultBuckets[canon]) {
-              resultBuckets[canon].push(oid);
-            }
-          }
-        }
+      const topClause = capUnboundedHistory ? 'TOP (25000)' : '';
+      const orderClause =
+        capUnboundedHistory && tblSchema.idColActual
+          ? `ORDER BY ${escBracket(tblSchema.idColActual)} DESC`
+          : '';
 
-        const missingOids = distinctOids.filter((id) => !foundInMf.has(id));
-        if (missingOids.length > 0 && missingOids.length <= 4000) {
-          const seenWin = new Set<number>();
-          for (let i = 0; i < missingOids.length; i += 1000) {
-            const slice = missingOids.slice(i, i + 1000);
-            const ph = slice.map(() => '?').join(',');
-            try {
-              const [winRows]: any = await mysqlPool.query(
-                `
-                SELECT
-                  w.OrdenId AS orden_id,
-                  w.Producto AS producto,
-                  w.TipoTraba AS tipo_trabajo,
-                  w.\`Sector Operativo\` AS sector_operativo
-                FROM vw_winordetraba w
-                WHERE w.OrdenId IN (${ph})
-                `,
-                slice
-              );
-              for (const w of winRows || []) {
-                const oid = Number(w.orden_id);
-                if (seenWin.has(oid)) continue;
-                seenWin.add(oid);
-                let canon = classifyOrderServiceType(w.producto, '', srvMap, w.tipo_trabajo);
-                if (!resultBuckets[canon]) {
-                  canon = inferFallbackWinService(
-                    w.producto,
-                    w.tipo_trabajo,
-                    w.sector_operativo
-                  );
-                }
-                if (resultBuckets[canon]) {
-                  resultBuckets[canon].push(oid);
-                }
-              }
-            } catch {
-              // Continuar si la vista externa no está disponible
-            }
-          }
-        }
+      branches.push(`SELECT * FROM (
+        SELECT ${topClause}
+          '${tbl}' AS tbl_name,
+          ${idCol} AS row_id,
+          ${dtExpr} AS dt_val,
+          ${slot15UtcExpr} AS slot_15m_utc,
+          ${asesorExpr} AS asesor_raw,
+          ${estExpr} AS estado_raw,
+          ${tipoExpr} AS tipo_raw,
+          ${autoColExpr} AS auto_col_flag,
+          ${alertaColExpr} AS alerta_flag,
+          ${respSecExpr} AS resp_sec,
+          ${ctxHeadExpr} AS ctx_head
+        FROM dbo.${escBracket(tbl)} WITH (NOLOCK)
+        ${whereSql}
+        ${orderClause}
+      ) AS idx_${tbl}`);
+    }
 
-        queryCache.set(mapCacheKey, resultBuckets, 120);
-        return resultBuckets;
-      })();
+    const req = pool.request();
+    bindFilterInputs(req, scopeOnlyFilters);
+    const res = await req.query(branches.join('\nUNION ALL\n'));
+    const rawRows: any[] = res.recordset || [];
 
-      inFlightRequests.set(mapCacheKey, inflight);
-      try {
-        byService = await inflight;
-      } finally {
-        if (inFlightRequests.get(mapCacheKey) === inflight) {
-          inFlightRequests.delete(mapCacheKey);
+    const distinctOidSet = new Set<number>();
+    interface PreParsed {
+      table: TelegramTableName;
+      rowId: string | number;
+      dateMs: number | null;
+      slot15mUtc: number | null;
+      ordenId: number | null;
+      parsedObj: Record<string, any> | null;
+      asesorRaw: string | null;
+      estadoClean: string;
+      tipoClean: string;
+      autoFlag: number;
+      alerta15Flag: number;
+      respSec: number | null;
+      pinToken: string | null;
+      tokenCl: string | null;
+      cuadrilla: string | null;
+      partner: string | null;
+    }
+
+    const preParsed: PreParsed[] = new Array(rawRows.length);
+
+    for (let i = 0; i < rawRows.length; i++) {
+      const r = rawRows[i];
+      const ctxHead = r.ctx_head ? String(r.ctx_head) : '';
+      let parsedObj: Record<string, any> | null = null;
+      const trimmedCtx = ctxHead.trim();
+      if (trimmedCtx.startsWith('{')) {
+        try {
+          parsedObj = JSON.parse(trimmedCtx);
+        } catch {
+          parsedObj = null;
         }
       }
-    } else {
-      byService = await inflight;
+
+      let ordenId: number | null = null;
+      if (parsedObj) {
+        const rawOid =
+          parsedObj.orden_id ??
+          parsedObj.ordenId ??
+          parsedObj.OrdenId ??
+          parsedObj.nro_orden ??
+          parsedObj.orden ??
+          null;
+        if (rawOid !== null && rawOid !== undefined) {
+          const digits = String(rawOid).replace(/\D/g, '');
+          const n = digits.length >= 5 ? Number(digits) : 0;
+          if (Number.isInteger(n) && n >= 10000) ordenId = n;
+        }
+      }
+      if (ordenId === null && ctxHead) {
+        ordenId = extractOrdenIdFromContextText(ctxHead);
+      }
+      if (ordenId !== null) {
+        distinctOidSet.add(ordenId);
+      }
+
+      const rawAsesor = r.asesor_raw !== null && r.asesor_raw !== undefined
+        ? String(r.asesor_raw).trim()
+        : '';
+      const cleanAsesor = rawAsesor && rawAsesor !== '-' ? rawAsesor : null;
+      const estadoClean = String(r.estado_raw ?? '').trim().toLowerCase();
+      const tipoClean = String(r.tipo_raw ?? '').trim().toLowerCase() || '-';
+
+      let autoFlag = Number(r.auto_col_flag || 0) === 1 ? 1 : 0;
+      if (autoFlag === 0) {
+        if (parsedObj && parsedObj.aprobado_automaticamente === true) {
+          autoFlag = 1;
+        } else if (!parsedObj && ctxHead && AUTO_TRUE_REGEX.test(ctxHead)) {
+          autoFlag = 1;
+        }
+      }
+
+      let pinToken: string | null = null;
+      let tokenCl: string | null = null;
+      let cuadrilla: string | null = null;
+      let partner: string | null = null;
+      if (parsedObj) {
+        const pt = String(parsedObj.Pin_token ?? parsedObj.pin_token ?? '').trim();
+        const tc = String(parsedObj.token_cl ?? parsedObj.TOKEN_CL ?? '').trim();
+        if (pt) pinToken = pt;
+        if (tc) tokenCl = tc;
+        const cuad = String(parsedObj.cuadrilla ?? '').trim();
+        const part = String(parsedObj.partner ?? '').trim();
+        if (cuad) cuadrilla = cuad;
+        if (part) partner = part;
+      }
+
+      const dtMs = r.dt_val ? new Date(r.dt_val).getTime() : NaN;
+
+      preParsed[i] = {
+        table: String(r.tbl_name || 'solicitudes3').toLowerCase() as TelegramTableName,
+        rowId: r.row_id,
+        dateMs: Number.isNaN(dtMs) ? null : dtMs,
+        slot15mUtc:
+          r.slot_15m_utc !== null && r.slot_15m_utc !== undefined ? Number(r.slot_15m_utc) : null,
+        ordenId,
+        parsedObj,
+        asesorRaw: cleanAsesor,
+        estadoClean,
+        tipoClean,
+        autoFlag,
+        alerta15Flag: Number(r.alerta_flag || 0) === 1 ? 1 : 0,
+        respSec: r.resp_sec !== null && r.resp_sec !== undefined ? Number(r.resp_sec) : null,
+        pinToken,
+        tokenCl,
+        cuadrilla,
+        partner,
+      };
+    }
+
+    const orderServiceMap = await resolveOrderServiceMap(Array.from(distinctOidSet));
+
+    const items: TelegramServiceIndexItem[] = preParsed.map((p) => {
+      const fromPhoenix = p.ordenId !== null ? orderServiceMap.get(p.ordenId) : undefined;
+      const servicioWin =
+        fromPhoenix && fromPhoenix !== 'OTROS'
+          ? fromPhoenix
+          : inferServiceFromContextObj(p.parsedObj);
+
+      return {
+        table: p.table,
+        rowId: p.rowId,
+        dateMs: p.dateMs,
+        slot15mUtc: p.slot15mUtc,
+        ordenId: p.ordenId,
+        servicioWin,
+        asesorRaw: p.asesorRaw,
+        estadoClean: p.estadoClean,
+        tipoClean: p.tipoClean,
+        autoFlag: p.autoFlag,
+        alerta15Flag: p.alerta15Flag,
+        respSec: p.respSec,
+        pinToken: p.pinToken,
+        tokenCl: p.tokenCl,
+        cuadrilla: p.cuadrilla,
+        partner: p.partner,
+      };
+    });
+
+    items.sort((a, b) => {
+      const da = a.dateMs ?? 0;
+      const db = b.dateMs ?? 0;
+      if (db !== da) return db - da;
+      return Number(b.rowId || 0) - Number(a.rowId || 0);
+    });
+
+    queryCache.set(idxCacheKey, items, 120);
+    return items;
+  })();
+
+  inFlightRequests.set(idxCacheKey, runPromise);
+  try {
+    return await runPromise;
+  } finally {
+    if (inFlightRequests.get(idxCacheKey) === runPromise) {
+      inFlightRequests.delete(idxCacheKey);
+    }
+  }
+}
+
+export function matchesIndexItemFilters(
+  item: TelegramServiceIndexItem,
+  opts: {
+    targetServices: Set<string> | null;
+    estadoTarget: string | null;
+    tipoTarget: string | null;
+    asesor: string;
+    asesorTargetLower: string | null;
+    asesorRawLowerSet: Set<string>;
+    resolver?: (raw: string) => { nombreCorto: string; cargo: string };
+    cargoTarget: string | null;
+    hora: number | null;
+    intervalMinutes: number;
+    onlyAuto: boolean;
+    tzOffset: number;
+  }
+): boolean {
+  if (opts.targetServices && !opts.targetServices.has(item.servicioWin)) {
+    return false;
+  }
+  if (opts.estadoTarget && (item.estadoClean || 'sin_estado') !== opts.estadoTarget) {
+    return false;
+  }
+  if (opts.tipoTarget && item.tipoClean !== opts.tipoTarget) {
+    return false;
+  }
+  if (opts.onlyAuto && item.autoFlag !== 1) {
+    return false;
+  }
+  if (opts.hora !== null) {
+    if (item.slot15mUtc === null) return false;
+    const shifted = (((item.slot15mUtc + opts.tzOffset * 60) % 1440) + 1440) % 1440;
+    const slot = Math.floor(shifted / opts.intervalMinutes) * opts.intervalMinutes;
+    if (slot !== opts.hora) return false;
+  }
+
+  const hom = item.asesorRaw && opts.resolver ? opts.resolver(item.asesorRaw) : null;
+
+  if (opts.cargoTarget) {
+    if (!item.asesorRaw || !hom || hom.cargo !== opts.cargoTarget) {
+      return false;
     }
   }
 
-  const allowedSet = new Set<number>();
-  for (const srv of targetServices) {
-    for (const oid of byService[srv] || []) {
-      allowedSet.add(oid);
+  if (opts.asesor === 'SIN_ASESOR') {
+    if (item.asesorRaw !== null) return false;
+  } else if (opts.asesorTargetLower) {
+    if (!item.asesorRaw) return false;
+    const shortMatch = hom ? hom.nombreCorto.trim().toLowerCase() === opts.asesorTargetLower : false;
+    if (!shortMatch && !opts.asesorRawLowerSet.has(item.asesorRaw.toLowerCase())) {
+      return false;
     }
   }
-  return JSON.stringify(Array.from(allowedSet));
+
+  return true;
 }
 
 export function buildTableWhereSql(tblSchema: TableSchemaMap, filters: FilterOptions): string {
   const whereParts: string[] = [];
-
-  if (filters.allowedOrderIdsJson !== undefined && filters.allowedOrderIdsJson !== null) {
-    const ctxCol = tblSchema.actualColByLower.get('contexto');
-    if (!ctxCol || filters.allowedOrderIdsJson === '[]') {
-      whereParts.push('1 = 0');
-    } else {
-      const oidExpr = buildFastOrdenIdSqlExpr(escBracket(ctxCol.actualName));
-      whereParts.push(
-        `${oidExpr} IN (SELECT TRY_CAST([value] AS BIGINT) FROM OPENJSON(@allowedOrderIdsJson))`
-      );
-    }
-  }
 
   // === SEGMENTO: CORTE DE DÍA EXACTO EN HORA PERÚ (SARGABLE SOBRE ÍNDICE UTC) ===
   if (!filters.ignoreDates && filters.startDate && filters.endDate) {
@@ -884,7 +1259,7 @@ export async function getTelegramUnifiedSummary(params: {
     Boolean(qClean) ||
     serviceClean !== 'Todos los servicios';
 
-  const cacheKey = `tg_sum_v8_${ignoreDates ? 'ALL' : `${startDate}_${endDate}_tz${tzOffset}`}_${serviceClean}_${qClean}`;
+  const cacheKey = `tg_sum_v9_${ignoreDates ? 'ALL' : `${startDate}_${endDate}_tz${tzOffset}`}_${serviceClean}_${qClean}`;
   if (!params.forceRefresh) {
     const cached = queryCache.get<any>(cacheKey);
     if (cached) return cached;
@@ -898,69 +1273,90 @@ export async function getTelegramUnifiedSummary(params: {
       getUnifiedTelegramSchema(Boolean(params.forceRefresh)),
     ]);
 
-    const filterOpts: FilterOptions = {
-      q: qClean,
-      estado: 'TODOS',
-      tipoSolicitud: 'TODOS',
-      service: serviceClean,
-      tzOffset,
-      startDate,
-      endDate,
-      ignoreDates,
-    };
-
-    filterOpts.allowedOrderIdsJson = await resolveAllowedOrderIdsJson({
-      pool,
-      schema,
-      filters: filterOpts,
-      origen: 'ALL',
-      forceRefresh: Boolean(params.forceRefresh),
-    });
-
     const allExistingTables = TELEGRAM_TABLES.filter(
       (t) => (schema.schemasByTable.get(t)?.actualColByLower.size || 0) > 0
     );
-    const activeTables = resolveActiveTablesForFilters(schema, filterOpts, 'ALL');
+    const targetServices = parseCanonicalServicesFilter(serviceClean);
+    const scopeTag = ignoreDates ? 'ALL' : `${startDate}_${endDate}_tz${tzOffset}`;
+    const warmIdx = !params.forceRefresh
+      ? queryCache.get<TelegramServiceIndexItem[]>(`tg_srv_idx_v2_ALL_${scopeTag}_${qClean}`)
+      : undefined;
 
     let unifiedTotal = 0;
     const estadoMap = new Map<string, number>();
     const tipoMap = new Map<string, number>();
 
-    const aggBranches: string[] = [];
-    for (const tbl of activeTables) {
-      const tblSchema = schema.schemasByTable.get(tbl)!;
-      const whereSql = buildTableWhereSql(tblSchema, filterOpts);
-      const estCol = tblSchema.actualColByLower.get('estado');
-      const tipoCol = tblSchema.actualColByLower.get('tipo_solicitud');
+    if (targetServices || warmIdx) {
+      const idxItems =
+        warmIdx ||
+        (await fetchTelegramServiceIndex({
+          pool,
+          schema,
+          startDate,
+          endDate,
+          ignoreDates,
+          qClean,
+          tzOffset,
+          origen: 'ALL',
+          forceRefresh: Boolean(params.forceRefresh),
+        }));
 
-      const estExpr = estCol
-        ? `CAST(${escBracket(estCol.actualName)} AS NVARCHAR(100))`
-        : `CAST('sin_estado' AS NVARCHAR(100))`;
-      const tipoExpr = tipoCol
-        ? `CAST(${escBracket(tipoCol.actualName)} AS NVARCHAR(100))`
-        : `CAST('-' AS NVARCHAR(100))`;
+      for (const item of idxItems) {
+        if (targetServices && !targetServices.has(item.servicioWin)) continue;
+        const eKey = item.estadoClean || 'sin_estado';
+        const tKey = item.tipoClean || '-';
+        unifiedTotal += 1;
+        estadoMap.set(eKey, (estadoMap.get(eKey) || 0) + 1);
+        tipoMap.set(tKey, (tipoMap.get(tKey) || 0) + 1);
+      }
+    } else {
+      const filterOpts: FilterOptions = {
+        q: qClean,
+        estado: 'TODOS',
+        tipoSolicitud: 'TODOS',
+        service: serviceClean,
+        tzOffset,
+        startDate,
+        endDate,
+        ignoreDates,
+      };
 
-      aggBranches.push(
-        `SELECT ${estExpr} AS est_val, ${tipoExpr} AS tipo_val, COUNT_BIG(*) AS cnt FROM dbo.${escBracket(tbl)} WITH (NOLOCK) ${whereSql} GROUP BY ${estExpr}, ${tipoExpr}`
-      );
-    }
+      const activeTables = resolveActiveTablesForFilters(schema, filterOpts, 'ALL');
+      const aggBranches: string[] = [];
+      for (const tbl of activeTables) {
+        const tblSchema = schema.schemasByTable.get(tbl)!;
+        const whereSql = buildTableWhereSql(tblSchema, filterOpts);
+        const estCol = tblSchema.actualColByLower.get('estado');
+        const tipoCol = tblSchema.actualColByLower.get('tipo_solicitud');
 
-    if (aggBranches.length > 0) {
-      const aggReq = pool.request();
-      bindFilterInputs(aggReq, filterOpts);
+        const estExpr = estCol
+          ? `CAST(${escBracket(estCol.actualName)} AS NVARCHAR(100))`
+          : `CAST('sin_estado' AS NVARCHAR(100))`;
+        const tipoExpr = tipoCol
+          ? `CAST(${escBracket(tipoCol.actualName)} AS NVARCHAR(100))`
+          : `CAST('-' AS NVARCHAR(100))`;
 
-      const aggRes = await aggReq.query(aggBranches.join('\nUNION ALL\n'));
+        aggBranches.push(
+          `SELECT ${estExpr} AS est_val, ${tipoExpr} AS tipo_val, COUNT_BIG(*) AS cnt FROM dbo.${escBracket(tbl)} WITH (NOLOCK) ${whereSql} GROUP BY ${estExpr}, ${tipoExpr}`
+        );
+      }
 
-      for (const r of aggRes.recordset || []) {
-        const cnt = Number(r.cnt || 0);
-        if (cnt <= 0) continue;
-        const rawEst = String(r.est_val ?? '').trim().toLowerCase();
-        const rawTipo = String(r.tipo_val ?? '').trim().toLowerCase();
-        const eKey = rawEst || 'sin_estado';
-        const tKey = rawTipo || '-';
-        unifiedTotal += cnt;
-        estadoMap.set(eKey, (estadoMap.get(eKey) || 0) + cnt);
-        tipoMap.set(tKey, (tipoMap.get(tKey) || 0) + cnt);
+      if (aggBranches.length > 0) {
+        const aggReq = pool.request();
+        bindFilterInputs(aggReq, filterOpts);
+        const aggRes = await aggReq.query(aggBranches.join('\nUNION ALL\n'));
+
+        for (const r of aggRes.recordset || []) {
+          const cnt = Number(r.cnt || 0);
+          if (cnt <= 0) continue;
+          const rawEst = String(r.est_val ?? '').trim().toLowerCase();
+          const rawTipo = String(r.tipo_val ?? '').trim().toLowerCase();
+          const eKey = rawEst || 'sin_estado';
+          const tKey = rawTipo || '-';
+          unifiedTotal += cnt;
+          estadoMap.set(eKey, (estadoMap.get(eKey) || 0) + cnt);
+          tipoMap.set(tKey, (tipoMap.get(tKey) || 0) + cnt);
+        }
       }
     }
 
@@ -1051,71 +1447,238 @@ export async function queryTelegramUnifiedRows(params: {
     ignoreDates: params.ignoreDates,
   };
 
-  filterOpts.allowedOrderIdsJson = await resolveAllowedOrderIdsJson({
-    pool,
-    schema,
-    filters: filterOpts,
-    origen: params.origen,
-    forceRefresh: false,
-  });
+  const targetServices = parseCanonicalServicesFilter(filterOpts.service);
+  const qClean = cleanSearchToken(params.q);
+  const tzOffset = filterOpts.tzOffset ?? -5;
+  const intervalMinutes =
+    filterOpts.intervalMinutes === 15 || filterOpts.intervalMinutes === 30
+      ? filterOpts.intervalMinutes
+      : 60;
 
-  const activeTables: TelegramTableName[] = resolveActiveTablesForFilters(
-    schema,
-    filterOpts,
-    params.origen
-  );
-
-  const fetchLimit = pageSize + 1;
-  const branchTopLimit = offset + fetchLimit <= 5000 ? offset + fetchLimit : null;
-
-  const dataBranches = activeTables.map((table) =>
-    buildDataBranchSql(table, schema, filterOpts, branchTopLimit)
-  );
-
-  const outerOrderCols: string[] = [];
-  if (schema.primaryDateCol) outerOrderCols.push(`${escBracket(schema.primaryDateCol)} DESC`);
-  outerOrderCols.push(`${escBracket(schema.primaryIdCol)} DESC`);
-
-  const rowsReq = pool.request();
-  bindFilterInputs(rowsReq, filterOpts);
-  rowsReq.input('offset', sql.Int, offset);
-  rowsReq.input('fetchLimit', sql.Int, fetchLimit);
-
-  const rowsRes = await rowsReq.query(`
-    WITH unified AS (
-      ${dataBranches.join('\nUNION ALL\n')}
-    )
-    SELECT *
-    FROM unified
-    ORDER BY ${outerOrderCols.join(', ')}
-    OFFSET @offset ROWS FETCH NEXT @fetchLimit ROWS ONLY
-  `);
-
-  const fetchedRows: any[] = rowsRes.recordset || [];
-  const hasMorePages = fetchedRows.length > pageSize;
-  const pageRows = hasMorePages ? fetchedRows.slice(0, pageSize) : fetchedRows;
-
+  let pageRows: any[] = [];
   let total = 0;
-  if (!hasMorePages && (page === 1 || pageRows.length > 0)) {
-    total = offset + pageRows.length;
-  } else {
-    const cntKey = `tg_cnt_v8_h${params.cacheVersion || 1}_${params.origen}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${filterOpts.service}_${cleanSearchToken(params.q)}_${params.estado}_${params.tipoSolicitud}_${filterOpts.asesor}_${params.cargo || 'TODOS'}_${filterOpts.hora}_${filterOpts.intervalMinutes}_${filterOpts.onlyAuto}_${filterOpts.tzOffset}`;
-    const cachedTotal = queryCache.get<number>(cntKey);
+  const rowServiceByKey = new Map<string, string>();
 
-    if (typeof cachedTotal === 'number') {
-      total = cachedTotal;
+  if (targetServices) {
+    const idxItems = await fetchTelegramServiceIndex({
+      pool,
+      schema,
+      startDate: params.startDate,
+      endDate: params.endDate,
+      ignoreDates: params.ignoreDates,
+      qClean,
+      tzOffset,
+      origen: params.origen,
+      forceRefresh: false,
+    });
+
+    const estadoTarget =
+      params.estado && params.estado !== 'TODOS' ? params.estado.trim().toLowerCase() : null;
+    const tipoTarget =
+      params.tipoSolicitud && params.tipoSolicitud !== 'TODOS'
+        ? params.tipoSolicitud.trim().toLowerCase()
+        : null;
+    const rawCargoLow = String(params.cargo || 'TODOS').trim().toLowerCase();
+    const cargoTarget =
+      rawCargoLow === 'supervisor' ? 'Supervisor' : rawCargoLow === 'asesor' ? 'Asesor' : null;
+    const asesorVal = params.asesor || 'TODOS';
+    const asesorTargetLower =
+      asesorVal !== 'TODOS' && asesorVal !== 'SIN_ASESOR'
+        ? asesorVal.trim().toLowerCase()
+        : null;
+    const asesorRawLowerSet = new Set(
+      (params.asesorRawList || []).map((x) => x.trim().toLowerCase()).filter(Boolean)
+    );
+
+    const resolverAdapter =
+      params.homologateAsesor || params.homologateCargo
+        ? (raw: string) => ({
+            nombreCorto: params.homologateAsesor ? params.homologateAsesor(raw) : raw,
+            cargo: params.homologateCargo ? params.homologateCargo(raw) : 'Asesor',
+          })
+        : undefined;
+
+    const matched = idxItems.filter((item) =>
+      matchesIndexItemFilters(item, {
+        targetServices,
+        estadoTarget,
+        tipoTarget,
+        asesor: asesorVal,
+        asesorTargetLower,
+        asesorRawLowerSet,
+        resolver: resolverAdapter,
+        cargoTarget,
+        hora: filterOpts.hora ?? null,
+        intervalMinutes,
+        onlyAuto: Boolean(filterOpts.onlyAuto),
+        tzOffset,
+      })
+    );
+
+    total = matched.length;
+    const pageSlice = matched.slice(offset, offset + pageSize);
+
+    if (pageSlice.length > 0) {
+      const idsByTable = new Map<TelegramTableName, (string | number)[]>();
+      for (const item of pageSlice) {
+        rowServiceByKey.set(`${item.table}:${item.rowId}`, item.servicioWin);
+        const list = idsByTable.get(item.table) || [];
+        list.push(item.rowId);
+        idsByTable.set(item.table, list);
+      }
+
+      const pkReq = pool.request();
+      const pkBranches: string[] = [];
+      let paramIdx = 0;
+
+      for (const [tbl, ids] of idsByTable.entries()) {
+        const tblSchema = schema.schemasByTable.get(tbl);
+        if (!tblSchema || !tblSchema.idColActual || ids.length === 0) continue;
+
+        const idColMeta = tblSchema.actualColByLower.get(tblSchema.idColActual.toLowerCase());
+        const isNumericId =
+          idColMeta &&
+          ['int', 'bigint', 'smallint', 'tinyint', 'numeric', 'decimal'].includes(
+            idColMeta.dataType
+          );
+
+        const placeholders: string[] = [];
+        for (const idVal of ids) {
+          const pName = `pk_${paramIdx++}`;
+          if (isNumericId) {
+            pkReq.input(pName, sql.BigInt, String(idVal));
+          } else {
+            pkReq.input(pName, sql.NVarChar(100), String(idVal));
+          }
+          placeholders.push(`@${pName}`);
+        }
+
+        const selectCols: string[] = [`CAST('${tbl}' AS NVARCHAR(30)) AS [ORIGEN_TABLA]`];
+        for (const uCol of schema.unifiedColumns) {
+          const actual = tblSchema.actualColByLower.get(uCol.name.toLowerCase());
+          if (actual) {
+            const colBr = escBracket(actual.actualName);
+            if (uCol.isMaxLob && (actual.dataType === 'nvarchar' || actual.dataType === 'varchar')) {
+              selectCols.push(`CAST(${colBr} AS NVARCHAR(MAX)) AS ${escBracket(uCol.name)}`);
+            } else {
+              selectCols.push(`TRY_CAST(${colBr} AS ${uCol.sqlCastType}) AS ${escBracket(uCol.name)}`);
+            }
+          } else {
+            selectCols.push(`CAST(NULL AS ${uCol.sqlCastType}) AS ${escBracket(uCol.name)}`);
+          }
+        }
+
+        pkBranches.push(`
+          SELECT ${selectCols.join(', ')}
+          FROM dbo.${escBracket(tbl)} WITH (NOLOCK)
+          WHERE ${escBracket(tblSchema.idColActual)} IN (${placeholders.join(', ')})
+        `);
+      }
+
+      if (pkBranches.length > 0) {
+        const pkRes = await pkReq.query(pkBranches.join('\nUNION ALL\n'));
+        const rowByCompositeKey = new Map<string, any>();
+        for (const row of pkRes.recordset || []) {
+          const tName = String(row.ORIGEN_TABLA || '').toLowerCase();
+          const idVal = row[schema.primaryIdCol];
+          rowByCompositeKey.set(`${tName}:${idVal}`, row);
+        }
+
+        pageRows = pageSlice
+          .map((item) => rowByCompositeKey.get(`${item.table}:${item.rowId}`))
+          .filter(Boolean);
+      }
+    }
+  } else {
+    const activeTables: TelegramTableName[] = resolveActiveTablesForFilters(
+      schema,
+      filterOpts,
+      params.origen
+    );
+
+    const fetchLimit = pageSize + 1;
+    const branchTopLimit = offset + fetchLimit <= 5000 ? offset + fetchLimit : null;
+
+    const dataBranches = activeTables.map((table) =>
+      buildDataBranchSql(table, schema, filterOpts, branchTopLimit)
+    );
+
+    const outerOrderCols: string[] = [];
+    if (schema.primaryDateCol) outerOrderCols.push(`${escBracket(schema.primaryDateCol)} DESC`);
+    outerOrderCols.push(`${escBracket(schema.primaryIdCol)} DESC`);
+
+    const rowsReq = pool.request();
+    bindFilterInputs(rowsReq, filterOpts);
+    rowsReq.input('offset', sql.Int, offset);
+    rowsReq.input('fetchLimit', sql.Int, fetchLimit);
+
+    const rowsRes = await rowsReq.query(`
+      WITH unified AS (
+        ${dataBranches.join('\nUNION ALL\n')}
+      )
+      SELECT *
+      FROM unified
+      ORDER BY ${outerOrderCols.join(', ')}
+      OFFSET @offset ROWS FETCH NEXT @fetchLimit ROWS ONLY
+    `);
+
+    const fetchedRows: any[] = rowsRes.recordset || [];
+    const hasMorePages = fetchedRows.length > pageSize;
+    pageRows = hasMorePages ? fetchedRows.slice(0, pageSize) : fetchedRows;
+
+    if (!hasMorePages && (page === 1 || pageRows.length > 0)) {
+      total = offset + pageRows.length;
     } else {
-      const subCounts = activeTables.map((tbl) => {
-        const tblSchema = schema.schemasByTable.get(tbl)!;
-        const whereSql = buildTableWhereSql(tblSchema, filterOpts);
-        return `(SELECT COUNT_BIG(*) FROM dbo.${escBracket(tbl)} WITH (NOLOCK) ${whereSql})`;
+      const cntKey = `tg_cnt_v9_h${params.cacheVersion || 1}_${params.origen}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${qClean}_${params.estado}_${params.tipoSolicitud}_${filterOpts.asesor}_${params.cargo || 'TODOS'}_${filterOpts.hora}_${filterOpts.intervalMinutes}_${filterOpts.onlyAuto}_${filterOpts.tzOffset}`;
+      const cachedTotal = queryCache.get<number>(cntKey);
+
+      if (typeof cachedTotal === 'number') {
+        total = cachedTotal;
+      } else {
+        const subCounts = activeTables.map((tbl) => {
+          const tblSchema = schema.schemasByTable.get(tbl)!;
+          const whereSql = buildTableWhereSql(tblSchema, filterOpts);
+          return `(SELECT COUNT_BIG(*) FROM dbo.${escBracket(tbl)} WITH (NOLOCK) ${whereSql})`;
+        });
+
+        const cntReq = pool.request();
+        bindFilterInputs(cntReq, filterOpts);
+        const cntRes = await cntReq.query(`SELECT (${subCounts.join(' + ')}) AS total`);
+        total = Number(cntRes.recordset?.[0]?.total || 0);
+        queryCache.set(cntKey, total, 60);
+      }
+    }
+
+    // Hidratar SERVICIO_WIN en las 50 filas de la página actual desde BD_Phoenix (~5ms)
+    const ctxColName =
+      schema.unifiedColumns.find((c) => c.name.toLowerCase() === 'contexto')?.name || null;
+    if (ctxColName && pageRows.length > 0) {
+      const pageOids: number[] = [];
+      const rowParsed = pageRows.map((r) => {
+        const rawCtx = String(r[ctxColName] ?? '').trim();
+        let obj: Record<string, any> | null = null;
+        if (rawCtx.startsWith('{')) {
+          try {
+            obj = JSON.parse(rawCtx);
+          } catch {
+            obj = null;
+          }
+        }
+        const oid = extractOrdenIdFromContextText(rawCtx);
+        if (oid !== null) pageOids.push(oid);
+        return { oid, obj };
       });
 
-      const cntReq = pool.request();
-      bindFilterInputs(cntReq, filterOpts);
-      const cntRes = await cntReq.query(`SELECT (${subCounts.join(' + ')}) AS total`);
-      total = Number(cntRes.recordset?.[0]?.total || 0);
-      queryCache.set(cntKey, total, 60);
+      const srvByOid = await resolveOrderServiceMap(Array.from(new Set(pageOids)));
+      pageRows.forEach((r, idx) => {
+        const { oid, obj } = rowParsed[idx];
+        const fromPhoenix = oid !== null ? srvByOid.get(oid) : undefined;
+        const srv =
+          fromPhoenix && fromPhoenix !== 'OTROS' ? fromPhoenix : inferServiceFromContextObj(obj);
+        const tName = String(r.ORIGEN_TABLA || '').toLowerCase();
+        const idVal = r[schema.primaryIdCol];
+        rowServiceByKey.set(`${tName}:${idVal}`, srv);
+      });
     }
   }
 
@@ -1124,6 +1687,7 @@ export async function queryTelegramUnifiedRows(params: {
 
   const outColumns: { name: string; dataType: string }[] = [
     { name: 'ORIGEN_TABLA', dataType: 'nvarchar' },
+    { name: 'SERVICIO_WIN', dataType: 'nvarchar' },
   ];
   for (const c of schema.unifiedColumns) {
     if (asesorColName && c.name === asesorColName && params.homologateAsesor) {
@@ -1135,17 +1699,23 @@ export async function queryTelegramUnifiedRows(params: {
     outColumns.push({ name: c.name, dataType: c.displayType });
   }
 
-  const enrichedRows =
-    asesorColName && params.homologateAsesor
-      ? pageRows.map((r) => {
-          const rawVal = String(r[asesorColName] ?? '');
-          return {
-            ...r,
-            ASESOR_HOMOLOGADO: params.homologateAsesor!(rawVal),
+  const enrichedRows = pageRows.map((r) => {
+    const tName = String(r.ORIGEN_TABLA || '').toLowerCase();
+    const idVal = r[schema.primaryIdCol];
+    const srv = rowServiceByKey.get(`${tName}:${idVal}`) || '-';
+    const rawVal = asesorColName ? String(r[asesorColName] ?? '') : '';
+
+    return {
+      ...r,
+      SERVICIO_WIN: srv,
+      ...(asesorColName && params.homologateAsesor
+        ? {
+            ASESOR_HOMOLOGADO: params.homologateAsesor(rawVal),
             ...(params.homologateCargo ? { CARGO_HOMOLOGADO: params.homologateCargo(rawVal) } : {}),
-          };
-        })
-      : pageRows;
+          }
+        : {}),
+    };
+  });
 
   return {
     ok: true,

@@ -6,13 +6,16 @@ import {
   buildTableWhereSql,
   cleanSearchToken,
   escBracket,
+  fetchTelegramServiceIndex,
   getUnifiedTelegramSchema,
+  matchesIndexItemFilters,
+  parseCanonicalServicesFilter,
   resolveActiveTablesForFilters,
-  resolveAllowedOrderIdsJson,
   type ActualColumnInfo,
   type CachedSchemaBundle,
   type CargoFilterSqlSpec,
   type FilterOptions,
+  type TelegramServiceIndexItem,
   type TelegramTableName,
 } from './telegramUnified.service';
 import {
@@ -266,7 +269,9 @@ async function fetchBaseTelegramCube(params: {
   const scopeTag = params.ignoreDates
     ? 'ALL'
     : `${params.startDate}_${params.endDate}_tz${params.tzOffset}`;
-  const cubeKey = `tg_base_cube_v5_${scopeTag}_${params.serviceClean}_${params.qClean}`;
+  const targetServices = parseCanonicalServicesFilter(params.serviceClean);
+  const srvCacheTag = targetServices ? Array.from(targetServices).sort().join(',') : 'ALL_SRV';
+  const cubeKey = `tg_base_cube_v6_${scopeTag}_${srvCacheTag}_${params.qClean}`;
 
   return runSingleFlightCached(cubeKey, 90, params.forceRefresh, async () => {
     const [pool, schema] = await Promise.all([
@@ -278,104 +283,169 @@ async function fetchBaseTelegramCube(params: {
       (t) => (schema.schemasByTable.get(t)?.actualColByLower.size || 0) > 0
     );
 
-    const baseFilters: FilterOptions = {
-      q: params.qClean,
-      estado: 'TODOS',
-      tipoSolicitud: 'TODOS',
-      service: params.serviceClean,
-      asesor: 'TODOS',
-      asesorRawList: undefined,
-      hora: null,
-      intervalMinutes: 15,
-      onlyAuto: false,
-      tzOffset: params.tzOffset,
-      startDate: params.startDate,
-      endDate: params.endDate,
-      ignoreDates: params.ignoreDates,
-    };
+    const warmIdx = !params.forceRefresh
+      ? queryCache.get<TelegramServiceIndexItem[]>(`tg_srv_idx_v2_ALL_${scopeTag}_${params.qClean}`)
+      : undefined;
 
-    baseFilters.allowedOrderIdsJson = await resolveAllowedOrderIdsJson({
-      pool,
-      schema,
-      filters: baseFilters,
-      origen: 'ALL',
-      forceRefresh: params.forceRefresh,
-    });
-
-    const activeTables = resolveActiveTablesForFilters(schema, baseFilters, 'ALL');
     const rows: BaseCubeRow[] = [];
     let unifiedTotal = 0;
     const estadoMap = new Map<string, number>();
     const tipoMap = new Map<string, number>();
 
-    if (activeTables.length > 0) {
-      const unionSql = buildBaseCubeUnionSql(activeTables, schema, baseFilters);
-      const req = pool.request();
-      bindFilterInputs(req, baseFilters);
-      const res = await req.query(`
-        SELECT
-          slot_15m_utc,
-          asesor_raw,
-          estado_raw,
-          tipo_raw,
-          auto_flag,
-          COUNT_BIG(*) AS total_rows,
-          COUNT_BIG(resp_sec) AS con_respuesta,
-          SUM(COALESCE(resp_sec, 0)) AS sum_resp_sec,
-          MIN(resp_sec) AS min_resp_sec,
-          MAX(resp_sec) AS max_resp_sec,
-          SUM(CASE WHEN resp_sec IS NOT NULL AND resp_sec <= 300 THEN 1 ELSE 0 END) AS dentro_5m,
-          SUM(CASE WHEN (has_asesor = 1 AND resp_sec > 900) OR alerta15_flag = 1 THEN 1 ELSE 0 END) AS alertas_15m
-        FROM (${unionSql}) AS b
-        GROUP BY
-          slot_15m_utc,
-          asesor_raw,
-          estado_raw,
-          tipo_raw,
-          auto_flag
-      `);
+    if (targetServices || warmIdx) {
+      const idxItems =
+        warmIdx ||
+        (await fetchTelegramServiceIndex({
+          pool,
+          schema,
+          startDate: params.startDate,
+          endDate: params.endDate,
+          ignoreDates: params.ignoreDates,
+          qClean: params.qClean,
+          tzOffset: params.tzOffset,
+          origen: 'ALL',
+          forceRefresh: params.forceRefresh,
+        }));
 
-      for (const r of res.recordset || []) {
-        const totalRows = Number(r.total_rows || 0);
-        if (totalRows <= 0) continue;
+      const bucketMap = new Map<string, BaseCubeRow>();
+      for (const item of idxItems) {
+        if (targetServices && !targetServices.has(item.servicioWin)) continue;
 
-        const rawAsesor =
-          r.asesor_raw !== null && r.asesor_raw !== undefined
-            ? String(r.asesor_raw).trim()
-            : '';
-        const cleanAsesor = rawAsesor && rawAsesor !== '-' ? rawAsesor : null;
-
-        const estadoClean = String(r.estado_raw ?? '').trim().toLowerCase();
-        const tipoClean = String(r.tipo_raw ?? '').trim().toLowerCase() || '-';
-
-        unifiedTotal += totalRows;
+        const estadoClean = item.estadoClean;
+        const tipoClean = item.tipoClean || '-';
+        unifiedTotal += 1;
         const estSummaryKey = estadoClean || 'sin_estado';
-        estadoMap.set(estSummaryKey, (estadoMap.get(estSummaryKey) || 0) + totalRows);
-        tipoMap.set(tipoClean, (tipoMap.get(tipoClean) || 0) + totalRows);
+        estadoMap.set(estSummaryKey, (estadoMap.get(estSummaryKey) || 0) + 1);
+        tipoMap.set(tipoClean, (tipoMap.get(tipoClean) || 0) + 1);
 
-        rows.push({
-          slot_15m_utc:
-            r.slot_15m_utc !== null && r.slot_15m_utc !== undefined
-              ? Number(r.slot_15m_utc)
-              : null,
-          asesor_raw: cleanAsesor,
-          estado_clean: estadoClean,
-          tipo_clean: tipoClean,
-          auto_flag: Number(r.auto_flag || 0),
-          total_rows: totalRows,
-          con_respuesta: Number(r.con_respuesta || 0),
-          sum_resp_sec: Number(r.sum_resp_sec || 0),
-          min_resp_sec:
-            r.min_resp_sec !== null && r.min_resp_sec !== undefined
-              ? Number(r.min_resp_sec)
-              : null,
-          max_resp_sec:
-            r.max_resp_sec !== null && r.max_resp_sec !== undefined
-              ? Number(r.max_resp_sec)
-              : null,
-          dentro_5m: Number(r.dentro_5m || 0),
-          alertas_15m: Number(r.alertas_15m || 0),
-        });
+        const bKey = `${item.slot15mUtc ?? 'N'}|${item.asesorRaw ?? ''}|${estadoClean}|${tipoClean}|${item.autoFlag}`;
+        let bucket = bucketMap.get(bKey);
+        if (!bucket) {
+          bucket = {
+            slot_15m_utc: item.slot15mUtc,
+            asesor_raw: item.asesorRaw,
+            estado_clean: estadoClean,
+            tipo_clean: tipoClean,
+            auto_flag: item.autoFlag,
+            total_rows: 0,
+            con_respuesta: 0,
+            sum_resp_sec: 0,
+            min_resp_sec: null,
+            max_resp_sec: null,
+            dentro_5m: 0,
+            alertas_15m: 0,
+          };
+          bucketMap.set(bKey, bucket);
+        }
+
+        bucket.total_rows += 1;
+        if (item.respSec !== null) {
+          bucket.con_respuesta += 1;
+          bucket.sum_resp_sec += item.respSec;
+          bucket.min_resp_sec =
+            bucket.min_resp_sec === null
+              ? item.respSec
+              : Math.min(bucket.min_resp_sec, item.respSec);
+          bucket.max_resp_sec =
+            bucket.max_resp_sec === null
+              ? item.respSec
+              : Math.max(bucket.max_resp_sec, item.respSec);
+          if (item.respSec <= 300) bucket.dentro_5m += 1;
+        }
+        if ((item.asesorRaw !== null && item.respSec !== null && item.respSec > 900) || item.alerta15Flag === 1) {
+          bucket.alertas_15m += 1;
+        }
+      }
+
+      rows.push(...bucketMap.values());
+    } else {
+      const baseFilters: FilterOptions = {
+        q: params.qClean,
+        estado: 'TODOS',
+        tipoSolicitud: 'TODOS',
+        service: params.serviceClean,
+        asesor: 'TODOS',
+        asesorRawList: undefined,
+        hora: null,
+        intervalMinutes: 15,
+        onlyAuto: false,
+        tzOffset: params.tzOffset,
+        startDate: params.startDate,
+        endDate: params.endDate,
+        ignoreDates: params.ignoreDates,
+      };
+
+      const activeTables = resolveActiveTablesForFilters(schema, baseFilters, 'ALL');
+
+      if (activeTables.length > 0) {
+        const unionSql = buildBaseCubeUnionSql(activeTables, schema, baseFilters);
+        const req = pool.request();
+        bindFilterInputs(req, baseFilters);
+        const res = await req.query(`
+          SELECT
+            slot_15m_utc,
+            asesor_raw,
+            estado_raw,
+            tipo_raw,
+            auto_flag,
+            COUNT_BIG(*) AS total_rows,
+            COUNT_BIG(resp_sec) AS con_respuesta,
+            SUM(COALESCE(resp_sec, 0)) AS sum_resp_sec,
+            MIN(resp_sec) AS min_resp_sec,
+            MAX(resp_sec) AS max_resp_sec,
+            SUM(CASE WHEN resp_sec IS NOT NULL AND resp_sec <= 300 THEN 1 ELSE 0 END) AS dentro_5m,
+            SUM(CASE WHEN (has_asesor = 1 AND resp_sec > 900) OR alerta15_flag = 1 THEN 1 ELSE 0 END) AS alertas_15m
+          FROM (${unionSql}) AS b
+          GROUP BY
+            slot_15m_utc,
+            asesor_raw,
+            estado_raw,
+            tipo_raw,
+            auto_flag
+        `);
+
+        for (const r of res.recordset || []) {
+          const totalRows = Number(r.total_rows || 0);
+          if (totalRows <= 0) continue;
+
+          const rawAsesor =
+            r.asesor_raw !== null && r.asesor_raw !== undefined
+              ? String(r.asesor_raw).trim()
+              : '';
+          const cleanAsesor = rawAsesor && rawAsesor !== '-' ? rawAsesor : null;
+
+          const estadoClean = String(r.estado_raw ?? '').trim().toLowerCase();
+          const tipoClean = String(r.tipo_raw ?? '').trim().toLowerCase() || '-';
+
+          unifiedTotal += totalRows;
+          const estSummaryKey = estadoClean || 'sin_estado';
+          estadoMap.set(estSummaryKey, (estadoMap.get(estSummaryKey) || 0) + totalRows);
+          tipoMap.set(tipoClean, (tipoMap.get(tipoClean) || 0) + totalRows);
+
+          rows.push({
+            slot_15m_utc:
+              r.slot_15m_utc !== null && r.slot_15m_utc !== undefined
+                ? Number(r.slot_15m_utc)
+                : null,
+            asesor_raw: cleanAsesor,
+            estado_clean: estadoClean,
+            tipo_clean: tipoClean,
+            auto_flag: Number(r.auto_flag || 0),
+            total_rows: totalRows,
+            con_respuesta: Number(r.con_respuesta || 0),
+            sum_resp_sec: Number(r.sum_resp_sec || 0),
+            min_resp_sec:
+              r.min_resp_sec !== null && r.min_resp_sec !== undefined
+                ? Number(r.min_resp_sec)
+                : null,
+            max_resp_sec:
+              r.max_resp_sec !== null && r.max_resp_sec !== undefined
+                ? Number(r.max_resp_sec)
+                : null,
+            dentro_5m: Number(r.dentro_5m || 0),
+            alertas_15m: Number(r.alertas_15m || 0),
+          });
+        }
       }
     }
 
@@ -404,10 +474,11 @@ async function fetchBaseTelegramCube(params: {
         .slice(0, 10),
     };
 
-    const sumCacheKey = `tg_sum_v8_${scopeTag}_${params.serviceClean}_${params.qClean}`;
+    const sumCacheKey = `tg_sum_v9_${scopeTag}_${params.serviceClean}_${params.qClean}`;
     const hasScopeFilter =
       (!params.ignoreDates && Boolean(params.startDate && params.endDate)) ||
-      Boolean(params.qClean);
+      Boolean(params.qClean) ||
+      Boolean(targetServices);
     queryCache.set(sumCacheKey, summary, hasScopeFilter ? 90 : 180);
 
     return { rows, summary };
@@ -904,13 +975,140 @@ export async function getTelegramTokenStats(params: {
 
   const effectiveIntervalKey = params.hora !== null ? intervalMinutes : 0;
   const effectiveTzKey = params.hora !== null ? tzOffset : 0;
-  const cacheKey = `tg_token_stats_v6_h${hVer}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${serviceClean}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${cargoTag}_${params.hora}_${effectiveIntervalKey}_${onlyAuto}_${effectiveTzKey}`;
+  const cacheKey = `tg_token_stats_v7_h${hVer}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${serviceClean}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${cargoTag}_${params.hora}_${effectiveIntervalKey}_${onlyAuto}_${effectiveTzKey}`;
 
   return runSingleFlightCached(cacheKey, 120, forceRefresh, async () => {
     const [pool, schema] = await Promise.all([
       getTelegramSqlPool(),
       getUnifiedTelegramSchema(false),
     ]);
+
+    const targetServices = parseCanonicalServicesFilter(serviceClean);
+    const scopeTag = params.ignoreDates
+      ? 'ALL'
+      : `${params.startDate}_${params.endDate}_tz${tzOffset}`;
+    const warmIdx = !forceRefresh
+      ? queryCache.get<TelegramServiceIndexItem[]>(`tg_srv_idx_v2_ALL_${scopeTag}_${qClean}`)
+      : undefined;
+
+    if (targetServices || warmIdx) {
+      const [idxItems, resolver] = await Promise.all([
+        warmIdx
+          ? Promise.resolve(warmIdx)
+          : fetchTelegramServiceIndex({
+              pool,
+              schema,
+              startDate: params.startDate,
+              endDate: params.endDate,
+              ignoreDates: params.ignoreDates,
+              qClean,
+              tzOffset,
+              origen: 'ALL',
+              forceRefresh,
+            }),
+        getHomologacionResolver(false),
+      ]);
+
+      const estadoTarget =
+        params.estado && params.estado !== 'TODOS' ? params.estado.trim().toLowerCase() : null;
+      const tipoTarget =
+        params.tipoSolicitud && params.tipoSolicitud !== 'TODOS'
+          ? params.tipoSolicitud.trim().toLowerCase()
+          : null;
+      const rawCargoLow = String(params.cargo || 'TODOS').trim().toLowerCase();
+      const cargoTarget =
+        rawCargoLow === 'supervisor' ? 'Supervisor' : rawCargoLow === 'asesor' ? 'Asesor' : null;
+      const asesorTargetLower =
+        params.asesor && params.asesor !== 'TODOS' && params.asesor !== 'SIN_ASESOR'
+          ? params.asesor.trim().toLowerCase()
+          : null;
+      const asesorRawLowerSet = new Set(
+        (params.asesorRawList || []).map((x) => x.trim().toLowerCase()).filter(Boolean)
+      );
+
+      const byCuadMap = new Map<
+        string,
+        { partner: string; total: number; correctos: number; incorrectos: number }
+      >();
+
+      for (const item of idxItems) {
+        if (!item.pinToken || !item.tokenCl) continue;
+        if (
+          !matchesIndexItemFilters(item, {
+            targetServices,
+            estadoTarget,
+            tipoTarget,
+            asesor: params.asesor,
+            asesorTargetLower,
+            asesorRawLowerSet,
+            resolver,
+            cargoTarget,
+            hora: params.hora,
+            intervalMinutes,
+            onlyAuto,
+            tzOffset,
+          })
+        ) {
+          continue;
+        }
+
+        const cuad = item.cuadrilla || 'SIN CUADRILLA';
+        const part = item.partner || 'SIN PARTNER';
+        let entry = byCuadMap.get(cuad);
+        if (!entry) {
+          entry = { partner: part, total: 0, correctos: 0, incorrectos: 0 };
+          byCuadMap.set(cuad, entry);
+        } else if (entry.partner === 'SIN PARTNER' && part !== 'SIN PARTNER') {
+          entry.partner = part;
+        }
+
+        entry.total += 1;
+        if (item.pinToken === item.tokenCl) entry.correctos += 1;
+        else entry.incorrectos += 1;
+      }
+
+      let tokEvaluables = 0;
+      let tokCorrectos = 0;
+      let tokIncorrectos = 0;
+      let tecnicos100Pct = 0;
+      let tecnicosConError = 0;
+
+      const byTecnico = Array.from(byCuadMap.entries())
+        .map(([cuadrilla, info]) => {
+          const precisionPct =
+            info.total > 0 ? Number(((info.correctos / info.total) * 100).toFixed(1)) : 0;
+          tokEvaluables += info.total;
+          tokCorrectos += info.correctos;
+          tokIncorrectos += info.incorrectos;
+          if (info.total > 0 && info.correctos === info.total) tecnicos100Pct++;
+          if (info.incorrectos > 0) tecnicosConError++;
+
+          return {
+            cuadrilla,
+            partner: info.partner,
+            total: info.total,
+            correctos: info.correctos,
+            incorrectos: info.incorrectos,
+            precisionPct,
+          };
+        })
+        .sort((a, b) => b.incorrectos - a.incorrectos || b.total - a.total);
+
+      return {
+        ok: true,
+        tokenStats: {
+          totalEvaluables: tokEvaluables,
+          correctos: tokCorrectos,
+          incorrectos: tokIncorrectos,
+          precisionPct:
+            tokEvaluables > 0 ? Number(((tokCorrectos / tokEvaluables) * 100).toFixed(1)) : 0,
+          tecnicosEvaluados: byTecnico.length,
+          tecnicos100Pct,
+          tecnicosConError,
+          byTecnico,
+        },
+      };
+    }
 
     const fullFilters: FilterOptions = {
       q: qClean,
@@ -928,14 +1126,6 @@ export async function getTelegramTokenStats(params: {
       endDate: params.endDate,
       ignoreDates: params.ignoreDates,
     };
-
-    fullFilters.allowedOrderIdsJson = await resolveAllowedOrderIdsJson({
-      pool,
-      schema,
-      filters: fullFilters,
-      origen: 'ALL',
-      forceRefresh,
-    });
 
     const activeTables = resolveActiveTablesForFilters(schema, fullFilters, 'ALL');
     const tokenUnion = buildTokenValidationUnionSql(activeTables, schema, fullFilters);

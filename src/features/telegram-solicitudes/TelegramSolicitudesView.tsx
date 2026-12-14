@@ -80,7 +80,7 @@ export function TelegramSolicitudesView({
     globalSearch,
     ignoreDates,
     consultTrigger,
-    enableAnalytics: true,
+    enableAnalytics: activeTab === 'graficos',
     enableTokenStats: activeTab === 'graficos',
     enableRows: activeTab === 'datos',
   });
@@ -122,7 +122,7 @@ export function TelegramSolicitudesView({
         loadingRows || loadingAnalytics ? 'opacity-85' : 'opacity-100'
       }`}
     >
-      {(summaryError || (activeTab === 'graficos' && analyticsError)) && (
+      {(summaryError || analyticsError) && (
         <div className="flex items-center gap-2 bg-rose-50 border border-rose-200 text-rose-800 px-4 py-3 rounded-2xl text-xs font-semibold">
           <AlertCircle size={15} />
           <span>Error de consulta SQL Server: {summaryError || analyticsError}</span>

@@ -8,11 +8,14 @@ import {
   buildTableWhereSql,
   cleanSearchToken,
   escBracket,
+  fetchTelegramServiceIndex,
   getUnifiedTelegramSchema,
+  matchesIndexItemFilters,
+  parseCanonicalServicesFilter,
   resolveActiveTablesForFilters,
-  resolveAllowedOrderIdsJson,
   type CargoFilterSqlSpec,
   type FilterOptions,
+  type TelegramServiceIndexItem,
 } from './telegramUnified.service';
 
 // === SEGMENTO: TIPOS Y CACHÉ EN MEMORIA DE HOMOLOGACIÓN CON CARGO ===
@@ -568,7 +571,7 @@ export async function getHomologacionStats(
     ignoreDates: Boolean(filters?.ignoreDates),
   };
 
-  const cacheKey = `tg_hom_stats_v3_${filterOpts.ignoreDates ? 'ALL' : `${filterOpts.startDate}_${filterOpts.endDate}`}_${filterOpts.service}_${filterOpts.q}_${filterOpts.estado}_${filterOpts.tipoSolicitud}_${filterOpts.hora}_${filterOpts.intervalMinutes}_${filterOpts.onlyAuto}_${filterOpts.tzOffset}`;
+  const cacheKey = `tg_hom_stats_v4_${filterOpts.ignoreDates ? 'ALL' : `${filterOpts.startDate}_${filterOpts.endDate}`}_${filterOpts.service}_${filterOpts.q}_${filterOpts.estado}_${filterOpts.tipoSolicitud}_${filterOpts.hora}_${filterOpts.intervalMinutes}_${filterOpts.onlyAuto}_${filterOpts.tzOffset}`;
 
   if (!forceRefresh) {
     const cached = queryCache.get<any>(cacheKey);
@@ -581,60 +584,117 @@ export async function getHomologacionStats(
     getUnifiedTelegramSchema(false),
   ]);
 
-  filterOpts.allowedOrderIdsJson = await resolveAllowedOrderIdsJson({
-    pool,
-    schema,
-    filters: filterOpts,
-    origen: 'ALL',
-    forceRefresh,
-  });
+  const targetServices = parseCanonicalServicesFilter(filterOpts.service);
+  const tzVal = filterOpts.tzOffset ?? -5;
+  const scopeTag = filterOpts.ignoreDates
+    ? 'ALL'
+    : `${filterOpts.startDate}_${filterOpts.endDate}_tz${tzVal}`;
+  const warmIdx = !forceRefresh
+    ? queryCache.get<TelegramServiceIndexItem[]>(`tg_srv_idx_v2_ALL_${scopeTag}_${filterOpts.q}`)
+    : undefined;
 
-  const activeTables = resolveActiveTablesForFilters(schema, filterOpts, 'ALL');
-  const perTableQueries = activeTables.map(async (tbl) => {
-    const tblSchema = schema.schemasByTable.get(tbl);
-    const asesorCol = tblSchema?.actualColByLower.get('asesor_nombre');
-    if (!tblSchema || !asesorCol) return [];
-
-    const aBr = escBracket(asesorCol.actualName);
-    const isLegacyLob =
-      asesorCol.maxLen === -1 || asesorCol.dataType === 'text' || asesorCol.dataType === 'ntext';
-    const groupExpr = isLegacyLob ? `CAST(${aBr} AS NVARCHAR(180))` : aBr;
-
-    const baseWhere = buildTableWhereSql(tblSchema, filterOpts);
-    const notNullCond = isLegacyLob
-      ? `${aBr} IS NOT NULL`
-      : `${aBr} IS NOT NULL AND ${aBr} <> '' AND ${aBr} <> '-'`;
-    const whereSql = baseWhere ? `${baseWhere} AND ${notNullCond}` : `WHERE ${notNullCond}`;
-
-    const req = pool.request();
-    bindFilterInputs(req, filterOpts);
-
-    const res = await req.query(`
-      SELECT ${groupExpr} AS raw_name, COUNT_BIG(*) AS cnt
-      FROM dbo.${escBracket(tbl)} WITH (NOLOCK)
-      ${whereSql}
-      GROUP BY ${groupExpr}
-    `);
-    return res.recordset || [];
-  });
-
-  const settled = await Promise.allSettled(perTableQueries);
   const countsByKey: Record<string, number> = {};
   const displayByKey = new Map<string, { nombreRespondedor: string; totalCasos: number }>();
 
-  for (const outcome of settled) {
-    if (outcome.status !== 'fulfilled') continue;
-    for (const r of outcome.value) {
-      const trimmed = String(r.raw_name || '').trim();
-      if (!trimmed || trimmed === '-') continue;
-      const cnt = Number(r.cnt || 0);
-      if (cnt <= 0) continue;
+  if (targetServices || warmIdx) {
+    const idxItems =
+      warmIdx ||
+      (await fetchTelegramServiceIndex({
+        pool,
+        schema,
+        startDate: filterOpts.startDate,
+        endDate: filterOpts.endDate,
+        ignoreDates: filterOpts.ignoreDates,
+        qClean: filterOpts.q,
+        tzOffset: tzVal,
+        origen: 'ALL',
+        forceRefresh,
+      }));
 
-      const key = normalizeHomologacionKey(trimmed);
-      countsByKey[key] = (countsByKey[key] || 0) + cnt;
+    const estadoTarget =
+      filterOpts.estado && filterOpts.estado !== 'TODOS'
+        ? filterOpts.estado.trim().toLowerCase()
+        : null;
+    const tipoTarget =
+      filterOpts.tipoSolicitud && filterOpts.tipoSolicitud !== 'TODOS'
+        ? filterOpts.tipoSolicitud.trim().toLowerCase()
+        : null;
+    const intervalMin =
+      filterOpts.intervalMinutes === 15 || filterOpts.intervalMinutes === 30
+        ? filterOpts.intervalMinutes
+        : 60;
+
+    for (const item of idxItems) {
+      if (!item.asesorRaw) continue;
+      if (
+        !matchesIndexItemFilters(item, {
+          targetServices,
+          estadoTarget,
+          tipoTarget,
+          asesor: 'TODOS',
+          asesorTargetLower: null,
+          asesorRawLowerSet: new Set(),
+          cargoTarget: null,
+          hora: filterOpts.hora ?? null,
+          intervalMinutes: intervalMin,
+          onlyAuto: Boolean(filterOpts.onlyAuto),
+          tzOffset: tzVal,
+        })
+      ) {
+        continue;
+      }
+
+      const key = normalizeHomologacionKey(item.asesorRaw);
+      countsByKey[key] = (countsByKey[key] || 0) + 1;
       const prev = displayByKey.get(key);
-      if (prev) prev.totalCasos += cnt;
-      else displayByKey.set(key, { nombreRespondedor: trimmed, totalCasos: cnt });
+      if (prev) prev.totalCasos += 1;
+      else displayByKey.set(key, { nombreRespondedor: item.asesorRaw, totalCasos: 1 });
+    }
+  } else {
+    const activeTables = resolveActiveTablesForFilters(schema, filterOpts, 'ALL');
+    const perTableQueries = activeTables.map(async (tbl) => {
+      const tblSchema = schema.schemasByTable.get(tbl);
+      const asesorCol = tblSchema?.actualColByLower.get('asesor_nombre');
+      if (!tblSchema || !asesorCol) return [];
+
+      const aBr = escBracket(asesorCol.actualName);
+      const isLegacyLob =
+        asesorCol.maxLen === -1 || asesorCol.dataType === 'text' || asesorCol.dataType === 'ntext';
+      const groupExpr = isLegacyLob ? `CAST(${aBr} AS NVARCHAR(180))` : aBr;
+
+      const baseWhere = buildTableWhereSql(tblSchema, filterOpts);
+      const notNullCond = isLegacyLob
+        ? `${aBr} IS NOT NULL`
+        : `${aBr} IS NOT NULL AND ${aBr} <> '' AND ${aBr} <> '-'`;
+      const whereSql = baseWhere ? `${baseWhere} AND ${notNullCond}` : `WHERE ${notNullCond}`;
+
+      const req = pool.request();
+      bindFilterInputs(req, filterOpts);
+
+      const res = await req.query(`
+        SELECT ${groupExpr} AS raw_name, COUNT_BIG(*) AS cnt
+        FROM dbo.${escBracket(tbl)} WITH (NOLOCK)
+        ${whereSql}
+        GROUP BY ${groupExpr}
+      `);
+      return res.recordset || [];
+    });
+
+    const settled = await Promise.allSettled(perTableQueries);
+    for (const outcome of settled) {
+      if (outcome.status !== 'fulfilled') continue;
+      for (const r of outcome.value) {
+        const trimmed = String(r.raw_name || '').trim();
+        if (!trimmed || trimmed === '-') continue;
+        const cnt = Number(r.cnt || 0);
+        if (cnt <= 0) continue;
+
+        const key = normalizeHomologacionKey(trimmed);
+        countsByKey[key] = (countsByKey[key] || 0) + cnt;
+        const prev = displayByKey.get(key);
+        if (prev) prev.totalCasos += cnt;
+        else displayByKey.set(key, { nombreRespondedor: trimmed, totalCasos: cnt });
+      }
     }
   }
 
