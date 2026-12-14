@@ -6,7 +6,7 @@ import { buildXlsxBuffer } from './cohorts';
 
 const router = Router();
 
-// === SEGMENTO: VALIDACIÓN ZOD DEL ENDPOINT CONVERSACIONAL DE CHATS ===
+// === SEGMENTO: VALIDACIÓN ZOD DEL ENDPOINT ANALÍTICO 360 ===
 const AssistantRequestSchema = z.object({
   message: z.string().trim().min(2, 'Escribe una instrucción o consulta.').max(2000),
   history: z
@@ -50,7 +50,7 @@ const CitationExportItemSchema = z.object({
 
 const ExportRequestSchema = z.object({
   title: z.string().trim().max(120).optional().default('Consulta Asistente EnRuta'),
-  answer: z.string().max(8000).optional().default(''),
+  answer: z.string().max(12000).optional().default(''),
   citations: z.array(CitationExportItemSchema).min(1).max(300),
 });
 
@@ -68,9 +68,16 @@ router.post('/chat-assistant/query', async (req: Request, res: Response) => {
   }
 
   try {
-    const todayIso = new Date().toLocaleDateString('en-CA');
+    const todayIso = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Lima',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+
     const { message, history, startDate, endDate, ignoreDates, service } = parsed.data;
     const scopedService = enforceRoleServiceScope(req, service);
+    const roleAllowedScope = enforceRoleServiceScope(req, 'Todos los servicios');
 
     const result = await runChatAssistantQuery({
       message,
@@ -79,6 +86,7 @@ router.post('/chat-assistant/query', async (req: Request, res: Response) => {
       endDate: /^\d{4}-\d{2}-\d{2}$/.test(endDate) ? endDate : todayIso,
       ignoreDates,
       serviceScope: scopedService,
+      roleAllowedScope,
     });
 
     return res.json(result);
@@ -124,11 +132,11 @@ router.post('/chat-assistant/export', async (req: Request, res: Response) => {
         'Estado OT',
         'Alerta SOS',
         'Gravedad IA',
-        'Motivo Homologado',
+        'Motivo / Cierre',
         'Responsable Quiebre',
         'Acción Recomendada',
         'Mensajes Chat',
-        'Diagnóstico / Extracto Chat',
+        'Diagnóstico / Detalle',
       ],
     ];
 
@@ -148,7 +156,7 @@ router.post('/chat-assistant/export', async (req: Request, res: Response) => {
         c.distrito || '-',
         c.estado_ot || '-',
         c.es_sos ? 'SI' : 'NO',
-        c.gravedad || 'SIN AUDITAR',
+        c.gravedad || '-',
         c.motivo_homologado || '-',
         c.responsable_quiebre || '-',
         c.accion_recomendada || '-',
