@@ -1,11 +1,17 @@
 import sql from 'mssql';
 import { getTelegramSqlPool } from '../config/sqlServerTelegram';
 import { INITIAL_TELEGRAM_HOMOLOGACIONES } from './telegramHomologacion.seeds';
+import { queryCache } from '../config/cache';
 import {
   TELEGRAM_TABLES,
+  bindFilterInputs,
+  buildTableWhereSql,
+  cleanSearchToken,
   escBracket,
   getUnifiedTelegramSchema,
+  resolveActiveTablesForFilters,
   type CargoFilterSqlSpec,
+  type FilterOptions,
 } from './telegramUnified.service';
 
 // === SEGMENTO: TIPOS Y CACHÉ EN MEMORIA DE HOMOLOGACIÓN CON CARGO ===
@@ -502,31 +508,150 @@ export async function getHomologacionControlData(forceRefresh: boolean = false) 
   };
 }
 
-// === SEGMENTO: ESTADÍSTICAS SECUNDARIAS Y DETECCIÓN DE PENDIENTES ===
-export async function getHomologacionStats(forceRefresh: boolean = false) {
-  const [rules, dbInfo] = await Promise.all([
-    listHomologacionRules(false),
-    getRawDbAsesorCounts(forceRefresh),
-  ]);
-  const resolver = buildResolverFromRules(rules);
+// === SEGMENTO: ESTADÍSTICAS DE HOMOLOGACIÓN SEGMENTADAS POR FILTROS ACTIVOS ===
+export interface HomologacionFilterParams {
+  startDate?: string;
+  endDate?: string;
+  ignoreDates?: boolean;
+  q?: string;
+  service?: string;
+  estado?: string;
+  tipoSolicitud?: string;
+  hora?: number | null;
+  intervalMinutes?: number;
+  onlyAuto?: boolean;
+  tzOffset?: number;
+}
 
-  const unmapped: { nombreRespondedor: string; totalCasos: number }[] = [];
-  for (const item of dbInfo.rawItems) {
-    if (!resolver(item.nombreRespondedor).isHomologado) {
-      unmapped.push({
-        nombreRespondedor: item.nombreRespondedor,
-        totalCasos: item.totalCasos,
-      });
+export async function getHomologacionStats(
+  forceRefresh: boolean = false,
+  filters?: HomologacionFilterParams
+) {
+  const hasScopedFilters =
+    filters !== undefined &&
+    (Boolean(filters.startDate && filters.endDate && !filters.ignoreDates) ||
+      Boolean(filters.ignoreDates) ||
+      Boolean(filters.q) ||
+      Boolean(filters.service && filters.service !== 'Todos los servicios'));
+
+  if (!hasScopedFilters) {
+    const [rules, dbInfo] = await Promise.all([
+      listHomologacionRules(false),
+      getRawDbAsesorCounts(forceRefresh),
+    ]);
+    const resolver = buildResolverFromRules(rules);
+    const unmapped = dbInfo.rawItems
+      .filter((item) => !resolver(item.nombreRespondedor).isHomologado)
+      .map((item) => ({ nombreRespondedor: item.nombreRespondedor, totalCasos: item.totalCasos }));
+
+    return {
+      ok: true,
+      windowDays: dbInfo.windowDays,
+      countsByKey: dbInfo.countsByKey,
+      rawItems: dbInfo.rawItems,
+      unmapped,
+    };
+  }
+
+  const filterOpts: FilterOptions = {
+    q: cleanSearchToken(filters?.q || ''),
+    service: (filters?.service || 'Todos los servicios').trim(),
+    estado: (filters?.estado || 'TODOS').trim(),
+    tipoSolicitud: (filters?.tipoSolicitud || 'TODOS').trim(),
+    hora: filters?.hora ?? null,
+    intervalMinutes: filters?.intervalMinutes ?? 60,
+    onlyAuto: Boolean(filters?.onlyAuto),
+    tzOffset: Number.isInteger(filters?.tzOffset) ? Number(filters!.tzOffset) : -5,
+    startDate: filters?.startDate || '',
+    endDate: filters?.endDate || '',
+    ignoreDates: Boolean(filters?.ignoreDates),
+  };
+
+  const cacheKey = `tg_hom_stats_v2_${filterOpts.ignoreDates ? 'ALL' : `${filterOpts.startDate}_${filterOpts.endDate}`}_${filterOpts.service}_${filterOpts.q}_${filterOpts.estado}_${filterOpts.tipoSolicitud}_${filterOpts.hora}_${filterOpts.intervalMinutes}_${filterOpts.onlyAuto}_${filterOpts.tzOffset}`;
+
+  if (!forceRefresh) {
+    const cached = queryCache.get<any>(cacheKey);
+    if (cached) return cached;
+  }
+
+  const [rules, pool, schema] = await Promise.all([
+    listHomologacionRules(false),
+    getTelegramSqlPool(),
+    getUnifiedTelegramSchema(false),
+  ]);
+
+  const activeTables = resolveActiveTablesForFilters(schema, filterOpts, 'ALL');
+  const perTableQueries = activeTables.map(async (tbl) => {
+    const tblSchema = schema.schemasByTable.get(tbl);
+    const asesorCol = tblSchema?.actualColByLower.get('asesor_nombre');
+    if (!tblSchema || !asesorCol) return [];
+
+    const aBr = escBracket(asesorCol.actualName);
+    const isLegacyLob =
+      asesorCol.maxLen === -1 || asesorCol.dataType === 'text' || asesorCol.dataType === 'ntext';
+    const groupExpr = isLegacyLob ? `CAST(${aBr} AS NVARCHAR(180))` : aBr;
+
+    const baseWhere = buildTableWhereSql(tblSchema, filterOpts);
+    const notNullCond = isLegacyLob
+      ? `${aBr} IS NOT NULL`
+      : `${aBr} IS NOT NULL AND ${aBr} <> '' AND ${aBr} <> '-'`;
+    const whereSql = baseWhere ? `${baseWhere} AND ${notNullCond}` : `WHERE ${notNullCond}`;
+
+    const req = pool.request();
+    bindFilterInputs(req, filterOpts);
+
+    const res = await req.query(`
+      SELECT ${groupExpr} AS raw_name, COUNT_BIG(*) AS cnt
+      FROM dbo.${escBracket(tbl)} WITH (NOLOCK)
+      ${whereSql}
+      GROUP BY ${groupExpr}
+    `);
+    return res.recordset || [];
+  });
+
+  const settled = await Promise.allSettled(perTableQueries);
+  const countsByKey: Record<string, number> = {};
+  const displayByKey = new Map<string, { nombreRespondedor: string; totalCasos: number }>();
+
+  for (const outcome of settled) {
+    if (outcome.status !== 'fulfilled') continue;
+    for (const r of outcome.value) {
+      const trimmed = String(r.raw_name || '').trim();
+      if (!trimmed || trimmed === '-') continue;
+      const cnt = Number(r.cnt || 0);
+      if (cnt <= 0) continue;
+
+      const key = normalizeHomologacionKey(trimmed);
+      countsByKey[key] = (countsByKey[key] || 0) + cnt;
+      const prev = displayByKey.get(key);
+      if (prev) prev.totalCasos += cnt;
+      else displayByKey.set(key, { nombreRespondedor: trimmed, totalCasos: cnt });
     }
   }
 
-  return {
+  const rawItems: RawResponderStatItem[] = Array.from(displayByKey.entries())
+    .map(([nombreClave, info]) => ({
+      nombreRespondedor: info.nombreRespondedor,
+      nombreClave,
+      totalCasos: info.totalCasos,
+    }))
+    .sort((a, b) => b.totalCasos - a.totalCasos);
+
+  const resolver = buildResolverFromRules(rules);
+  const unmapped = rawItems
+    .filter((item) => !resolver(item.nombreRespondedor).isHomologado)
+    .map((item) => ({ nombreRespondedor: item.nombreRespondedor, totalCasos: item.totalCasos }));
+
+  const payload = {
     ok: true,
-    windowDays: dbInfo.windowDays,
-    countsByKey: dbInfo.countsByKey,
-    rawItems: dbInfo.rawItems,
+    windowDays: 0,
+    countsByKey,
+    rawItems,
     unmapped,
   };
+
+  queryCache.set(cacheKey, payload, 60);
+  return payload;
 }
 
 export async function upsertTelegramHomologacion(params: {

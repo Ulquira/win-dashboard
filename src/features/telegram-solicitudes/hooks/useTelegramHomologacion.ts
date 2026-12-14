@@ -1,10 +1,11 @@
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   fetchTelegramHomologacionStats,
   fetchTelegramHomologaciones,
   removeTelegramHomologacion,
   saveTelegramHomologacion,
+  type TelegramHomologacionFilterParams,
 } from '../services/telegramService';
 import type {
   TelegramHomologacionResponse,
@@ -44,9 +45,13 @@ function isRuleMapped(
   return false;
 }
 
-// === SEGMENTO: HOOK DE GESTIÓN INSTANTÁNEA (CRUD) + ESTADÍSTICAS NO BLOQUEANTES ===
-export function useTelegramHomologacion(enabled = true) {
+// === SEGMENTO: HOOK DE HOMOLOGACIÓN CON ESTADÍSTICAS SEGMENTADAS POR FILTROS ===
+export function useTelegramHomologacion(
+  enabled = true,
+  filters?: TelegramHomologacionFilterParams
+) {
   const queryClient = useQueryClient();
+  const seenTriggerRef = useRef<number>(filters?.consultTrigger ?? 0);
 
   const listQuery = useQuery({
     queryKey: ['telegramHomologacion'],
@@ -55,11 +60,33 @@ export function useTelegramHomologacion(enabled = true) {
     staleTime: 1000 * 60 * 2,
   });
 
+  const statsQueryKey = [
+    'telegramHomologacionStats',
+    filters?.startDate ?? '',
+    filters?.endDate ?? '',
+    filters?.ignoreDates ?? false,
+    filters?.service ?? 'Todos los servicios',
+    filters?.q ?? '',
+    filters?.estado ?? 'TODOS',
+    filters?.tipoSolicitud ?? 'TODOS',
+    filters?.hora ?? null,
+    filters?.intervalMinutes ?? 30,
+    filters?.onlyAuto ?? false,
+    filters?.tzOffset ?? -5,
+    filters?.consultTrigger ?? 0,
+  ] as const;
+
   const statsQuery = useQuery({
-    queryKey: ['telegramHomologacionStats'],
-    queryFn: ({ signal }) => fetchTelegramHomologacionStats(false, signal),
+    queryKey: statsQueryKey,
+    queryFn: ({ signal }) => {
+      const currentTrigger = filters?.consultTrigger ?? 0;
+      const shouldRefresh = currentTrigger > seenTriggerRef.current;
+      seenTriggerRef.current = currentTrigger;
+      return fetchTelegramHomologacionStats(shouldRefresh, filters, signal);
+    },
     enabled,
-    staleTime: 1000 * 60 * 2,
+    placeholderData: (prev) => prev,
+    staleTime: 1000 * 60,
     retry: 1,
   });
 
@@ -67,6 +94,7 @@ export function useTelegramHomologacion(enabled = true) {
     queryClient.invalidateQueries({ queryKey: ['telegramAnalytics'] });
     queryClient.invalidateQueries({ queryKey: ['telegramTokenStats'] });
     queryClient.invalidateQueries({ queryKey: ['telegramUnifiedRows'] });
+    queryClient.invalidateQueries({ queryKey: ['telegramHomologacionStats'] });
   };
 
   const upsertMutation = useMutation({
@@ -143,8 +171,8 @@ export function useTelegramHomologacion(enabled = true) {
           queryFn: ({ signal }) => fetchTelegramHomologaciones(true, signal),
         }),
         queryClient.fetchQuery({
-          queryKey: ['telegramHomologacionStats'],
-          queryFn: ({ signal }) => fetchTelegramHomologacionStats(true, signal),
+          queryKey: statsQueryKey,
+          queryFn: ({ signal }) => fetchTelegramHomologacionStats(true, filters, signal),
         }),
       ]);
     },

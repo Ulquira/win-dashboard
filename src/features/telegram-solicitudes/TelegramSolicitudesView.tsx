@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useMemo } from 'react';
 import { AlertCircle } from 'lucide-react';
 import type { RealOrder } from '../../types/dashboard';
 import { useTelegramSolicitudes } from './hooks/useTelegramSolicitudes';
@@ -17,6 +17,7 @@ import { TelegramAsesoresHeatmap } from './components/TelegramAsesoresHeatmap';
 export interface TelegramSolicitudesViewProps {
   startDate?: string;
   endDate?: string;
+  service?: string;
   globalSearch?: string;
   ignoreDates?: boolean;
   consultTrigger?: number;
@@ -24,10 +25,11 @@ export interface TelegramSolicitudesViewProps {
   onSelectOrder?: (order: RealOrder) => void;
 }
 
-// === SEGMENTO: COMPONENTE PRINCIPAL CON PESTAÑAS Y FILTRO GLOBAL POR CARGO ===
+// === SEGMENTO: COMPONENTE PRINCIPAL CON PESTAÑAS Y SEGMENTACIÓN TOTAL DE FILTROS ===
 export function TelegramSolicitudesView({
   startDate = '',
   endDate = '',
+  service = 'Todos los servicios',
   globalSearch = '',
   ignoreDates = false,
   consultTrigger = 0,
@@ -74,12 +76,44 @@ export function TelegramSolicitudesView({
   } = useTelegramSolicitudes({
     startDate,
     endDate,
+    service,
     globalSearch,
     ignoreDates,
     consultTrigger,
     enableAnalytics: activeTab === 'graficos',
     enableRows: activeTab === 'datos',
   });
+
+  const homologacionFilters = useMemo(
+    () => ({
+      startDate,
+      endDate,
+      ignoreDates,
+      service,
+      q: debouncedQ,
+      estado: estadoFilter,
+      tipoSolicitud: tipoFilter,
+      hora: horaFilter,
+      intervalMinutes,
+      onlyAuto,
+      tzOffset,
+      consultTrigger,
+    }),
+    [
+      startDate,
+      endDate,
+      ignoreDates,
+      service,
+      debouncedQ,
+      estadoFilter,
+      tipoFilter,
+      horaFilter,
+      intervalMinutes,
+      onlyAuto,
+      tzOffset,
+      consultTrigger,
+    ]
+  );
 
   return (
     <div
@@ -104,6 +138,7 @@ export function TelegramSolicitudesView({
         startDate={startDate}
         endDate={endDate}
         ignoreDates={ignoreDates}
+        activeService={service}
         activeSearch={debouncedQ}
         cargoFilter={cargoFilter}
         onChangeCargo={updateCargo}
@@ -219,8 +254,14 @@ export function TelegramSolicitudesView({
         </>
       )}
 
-      {/* === SEGMENTO: PESTAÑA 3 - TABLA DE CONTROL DE HOMOLOGACIÓN TB_NOMBRES === */}
-      {activeTab === 'homologacion' && <TelegramHomologacionPanel />}
+      {/* === SEGMENTO: PESTAÑA 3 - TABLA DE CONTROL DE HOMOLOGACIÓN SEGMENTADA === */}
+      {activeTab === 'homologacion' && (
+        <TelegramHomologacionPanel
+          filters={homologacionFilters}
+          cargoFilter={cargoFilter}
+          onChangeCargo={updateCargo}
+        />
+      )}
     </div>
   );
 }

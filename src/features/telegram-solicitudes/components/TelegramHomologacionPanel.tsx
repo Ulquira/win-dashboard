@@ -12,6 +12,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { useTelegramHomologacion } from '../hooks/useTelegramHomologacion';
+import type { TelegramHomologacionFilterParams } from '../services/telegramService';
 import { TelegramUnmappedBanner } from './TelegramUnmappedBanner';
 import type {
   TelegramCargo,
@@ -19,8 +20,18 @@ import type {
   TelegramHomologacionRule,
 } from '../types/telegram.types';
 
-// === SEGMENTO: TABLA EDITABLE DE CONTROL DE HOMOLOGACIÓN Y CARGO (ASESOR / SUPERVISOR) ===
-export function TelegramHomologacionPanel() {
+// === SEGMENTO: TABLA EDITABLE DE CONTROL DE HOMOLOGACIÓN SEGMENTADA POR FILTROS ===
+interface TelegramHomologacionPanelProps {
+  filters?: TelegramHomologacionFilterParams;
+  cargoFilter?: TelegramCargoFilter;
+  onChangeCargo?: (cargo: TelegramCargoFilter) => void;
+}
+
+export function TelegramHomologacionPanel({
+  filters,
+  cargoFilter,
+  onChangeCargo,
+}: TelegramHomologacionPanelProps) {
   const {
     data,
     loading,
@@ -34,13 +45,20 @@ export function TelegramHomologacionPanel() {
     upsertRule,
     deleteRule,
     refresh,
-  } = useTelegramHomologacion(true);
+  } = useTelegramHomologacion(true, filters);
 
   const [newResp, setNewResp] = useState('');
   const [newCorto, setNewCorto] = useState('');
   const [newCargo, setNewCargo] = useState<TelegramCargo>('Asesor');
   const [search, setSearch] = useState('');
-  const [cargoViewFilter, setCargoViewFilter] = useState<TelegramCargoFilter>('TODOS');
+  const [localCargoFilter, setLocalCargoFilter] = useState<TelegramCargoFilter>('TODOS');
+  const [onlyWithCases, setOnlyWithCases] = useState<boolean>(false);
+
+  const effectiveCargoFilter = cargoFilter ?? localCargoFilter;
+  const handleSelectCargo = (next: TelegramCargoFilter) => {
+    setLocalCargoFilter(next);
+    if (onChangeCargo) onChangeCargo(next);
+  };
 
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editResp, setEditResp] = useState('');
@@ -54,7 +72,10 @@ export function TelegramHomologacionPanel() {
     const q = search.trim().toLowerCase();
     return rules.filter((r) => {
       const ruleCargo = r.cargo || 'Asesor';
-      if (cargoViewFilter !== 'TODOS' && ruleCargo !== cargoViewFilter) {
+      if (effectiveCargoFilter !== 'TODOS' && ruleCargo !== effectiveCargoFilter) {
+        return false;
+      }
+      if (onlyWithCases && r.totalCasosBd <= 0) {
         return false;
       }
       if (!q) return true;
@@ -64,7 +85,7 @@ export function TelegramHomologacionPanel() {
         ruleCargo.toLowerCase().includes(q)
       );
     });
-  }, [rules, search, cargoViewFilter]);
+  }, [rules, search, effectiveCargoFilter, onlyWithCases]);
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -231,15 +252,28 @@ export function TelegramHomologacionPanel() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* FILTRO RÁPIDO POR ACTIVIDAD EN EL SEGMENTO */}
+            <button
+              type="button"
+              onClick={() => setOnlyWithCases((prev) => !prev)}
+              className={`px-2.5 py-1 rounded-xl text-[10.5px] font-bold border cursor-pointer transition ${
+                onlyWithCases
+                  ? 'bg-[#FF5500] text-white border-[#FF5500]'
+                  : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              {onlyWithCases ? 'Con casos (>0) ✕' : 'Solo con casos'}
+            </button>
+
             {/* FILTRO RÁPIDO POR CARGO EN TABLA */}
             <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-xl border border-slate-200/80 text-[10.5px]">
               {(['TODOS', 'Asesor', 'Supervisor'] as const).map((opt) => {
-                const active = cargoViewFilter === opt;
+                const active = effectiveCargoFilter === opt;
                 return (
                   <button
                     key={opt}
                     type="button"
-                    onClick={() => setCargoViewFilter(opt)}
+                    onClick={() => handleSelectCargo(opt)}
                     className={`px-2.5 py-1 rounded-lg font-bold cursor-pointer transition ${
                       active
                         ? opt === 'Supervisor'

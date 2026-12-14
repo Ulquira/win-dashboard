@@ -40,6 +40,7 @@ interface TelegramUnifiedHeaderProps {
   startDate: string;
   endDate: string;
   ignoreDates: boolean;
+  activeService?: string;
   activeSearch: string;
   cargoFilter: TelegramCargoFilter;
   onChangeCargo: (cargo: TelegramCargoFilter) => void;
@@ -68,6 +69,7 @@ export function TelegramUnifiedHeader({
   startDate,
   endDate,
   ignoreDates,
+  activeService = 'Todos los servicios',
   activeSearch,
   cargoFilter,
   onChangeCargo,
@@ -215,6 +217,12 @@ export function TelegramUnifiedHeader({
             </button>
           )}
 
+          {activeService && activeService !== 'Todos los servicios' && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#FFF0E5] text-[#FF5500] border border-orange-200 font-extrabold text-[11px]">
+              {activeService}
+            </span>
+          )}
+
           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 text-slate-700 font-semibold text-[11px]">
             <Calendar size={12} className="text-[#FF5500]" />
             {ignoreDates || (!startDate && !endDate)
@@ -241,8 +249,8 @@ export function TelegramUnifiedHeader({
         </div>
       </div>
 
-      {/* === SEGMENTO: PÍLDORAS DE FILTRO POR CARGO, ESTADO Y TIPO === */}
-      {activeTab !== 'homologacion' && (
+      {/* === SEGMENTO: PÍLDORAS DE FILTRO POR CARGO, ESTADO Y TIPO EN LAS 3 PESTAÑAS === */}
+      {(
         <div className="bg-white border border-slate-100 rounded-2xl p-3.5 shadow-2xs flex flex-wrap items-center gap-4 text-xs">
           {/* FILTRO DE CARGO (ASESOR / SUPERVISOR) */}
           <div className="flex flex-wrap items-center gap-1.5">

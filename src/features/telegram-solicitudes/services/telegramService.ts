@@ -13,12 +13,29 @@ import type {
   TelegramUnifiedDataResponse,
 } from '../types/telegram.types';
 
+// === SEGMENTO: TIPOS DE FILTRO COMPARTIDOS PARA HOMOLOGACIÓN SEGMENTADA ===
+export interface TelegramHomologacionFilterParams {
+  startDate?: string;
+  endDate?: string;
+  ignoreDates?: boolean;
+  q?: string;
+  service?: string;
+  estado?: string;
+  tipoSolicitud?: string;
+  hora?: number | null;
+  intervalMinutes?: number;
+  onlyAuto?: boolean;
+  tzOffset?: number;
+  consultTrigger?: number;
+}
+
 // === SEGMENTO: CLIENTE HTTP PARA RESUMEN, ANALÍTICA, TOKENS Y LISTADO UNIFICADO ===
 export function fetchTelegramSummary(params: {
   startDate: string;
   endDate: string;
   ignoreDates: boolean;
   q: string;
+  service?: string;
   tzOffset?: number;
   refresh?: boolean;
   signal?: AbortSignal;
@@ -28,6 +45,7 @@ export function fetchTelegramSummary(params: {
     endDate: params.endDate,
     ignoreDates: params.ignoreDates ? 'true' : 'false',
     q: params.q,
+    service: params.service || 'Todos los servicios',
     tzOffset: String(params.tzOffset ?? -5),
     refresh: params.refresh ? 'true' : 'false',
   });
@@ -41,6 +59,7 @@ export function fetchTelegramAnalytics(params: {
   endDate: string;
   ignoreDates: boolean;
   q: string;
+  service?: string;
   estado: string;
   tipoSolicitud: string;
   asesor: string;
@@ -57,6 +76,7 @@ export function fetchTelegramAnalytics(params: {
     endDate: params.endDate,
     ignoreDates: params.ignoreDates ? 'true' : 'false',
     q: params.q,
+    service: params.service || 'Todos los servicios',
     estado: params.estado,
     tipoSolicitud: params.tipoSolicitud,
     asesor: params.asesor,
@@ -77,6 +97,7 @@ export function fetchTelegramTokenStats(params: {
   endDate: string;
   ignoreDates: boolean;
   q: string;
+  service?: string;
   estado: string;
   tipoSolicitud: string;
   asesor: string;
@@ -93,6 +114,7 @@ export function fetchTelegramTokenStats(params: {
     endDate: params.endDate,
     ignoreDates: params.ignoreDates ? 'true' : 'false',
     q: params.q,
+    service: params.service || 'Todos los servicios',
     estado: params.estado,
     tipoSolicitud: params.tipoSolicitud,
     asesor: params.asesor,
@@ -113,6 +135,7 @@ export function fetchTelegramUnifiedRows(params: {
   page: number;
   pageSize: number;
   q: string;
+  service?: string;
   estado: string;
   tipoSolicitud: string;
   asesor: string;
@@ -131,6 +154,7 @@ export function fetchTelegramUnifiedRows(params: {
     page: String(params.page),
     pageSize: String(params.pageSize),
     q: params.q,
+    service: params.service || 'Todos los servicios',
     estado: params.estado,
     tipoSolicitud: params.tipoSolicitud,
     asesor: params.asesor,
@@ -172,7 +196,7 @@ export function fetchTelegramHistoryByOrder(
   return apiFetch(`/api/telegram-solicitudes/by-order/${ordenId}`, { signal });
 }
 
-// === SEGMENTO: CLIENTE HTTP PARA TABLA DE CONTROL DE HOMOLOGACIÓN Y CARGO ===
+// === SEGMENTO: CLIENTE HTTP PARA HOMOLOGACIÓN CON SEGMENTACIÓN DE FILTROS ===
 export function fetchTelegramHomologaciones(
   refresh = false,
   signal?: AbortSignal
@@ -183,10 +207,31 @@ export function fetchTelegramHomologaciones(
 
 export function fetchTelegramHomologacionStats(
   refresh = false,
+  filters?: TelegramHomologacionFilterParams,
   signal?: AbortSignal
 ): Promise<TelegramHomologacionStatsResponse> {
-  const qs = refresh ? '?refresh=true' : '';
-  return apiFetch(`/api/telegram-solicitudes/homologacion/stats${qs}`, { signal });
+  const sp = new URLSearchParams();
+  if (refresh) sp.set('refresh', 'true');
+  if (filters) {
+    sp.set('startDate', filters.startDate || '');
+    sp.set('endDate', filters.endDate || '');
+    sp.set('ignoreDates', filters.ignoreDates ? 'true' : 'false');
+    sp.set('q', filters.q || '');
+    sp.set('service', filters.service || 'Todos los servicios');
+    sp.set('estado', filters.estado || 'TODOS');
+    sp.set('tipoSolicitud', filters.tipoSolicitud || 'TODOS');
+    sp.set(
+      'hora',
+      filters.hora !== null && filters.hora !== undefined ? String(filters.hora) : 'TODAS'
+    );
+    sp.set('intervalMinutes', String(filters.intervalMinutes ?? 30));
+    sp.set('onlyAuto', filters.onlyAuto ? 'true' : 'false');
+    sp.set('tzOffset', String(filters.tzOffset ?? -5));
+  }
+  const qs = sp.toString();
+  return apiFetch(`/api/telegram-solicitudes/homologacion/stats${qs ? `?${qs}` : ''}`, {
+    signal,
+  });
 }
 
 export function saveTelegramHomologacion(payload: {

@@ -258,13 +258,14 @@ async function fetchBaseTelegramCube(params: {
   endDate: string;
   ignoreDates: boolean;
   qClean: string;
+  serviceClean: string;
   tzOffset: number;
   forceRefresh: boolean;
 }): Promise<BaseCubeBundle> {
   const scopeTag = params.ignoreDates
     ? 'ALL'
     : `${params.startDate}_${params.endDate}_tz${params.tzOffset}`;
-  const cubeKey = `tg_base_cube_v3_${scopeTag}_${params.qClean}`;
+  const cubeKey = `tg_base_cube_v4_${scopeTag}_${params.serviceClean}_${params.qClean}`;
 
   return runSingleFlightCached(cubeKey, 90, params.forceRefresh, async () => {
     const [pool, schema] = await Promise.all([
@@ -280,6 +281,7 @@ async function fetchBaseTelegramCube(params: {
       q: params.qClean,
       estado: 'TODOS',
       tipoSolicitud: 'TODOS',
+      service: params.serviceClean,
       asesor: 'TODOS',
       asesorRawList: undefined,
       hora: null,
@@ -393,7 +395,7 @@ async function fetchBaseTelegramCube(params: {
         .slice(0, 10),
     };
 
-    const sumCacheKey = `tg_sum_v6_${scopeTag}_${params.qClean}`;
+    const sumCacheKey = `tg_sum_v7_${scopeTag}_${params.serviceClean}_${params.qClean}`;
     const hasScopeFilter =
       (!params.ignoreDates && Boolean(params.startDate && params.endDate)) ||
       Boolean(params.qClean);
@@ -409,6 +411,7 @@ export async function getTelegramAnalytics(params: {
   endDate: string;
   ignoreDates: boolean;
   q: string;
+  service?: string;
   estado: string;
   tipoSolicitud: string;
   asesor: string;
@@ -421,6 +424,7 @@ export async function getTelegramAnalytics(params: {
   forceRefresh?: boolean;
 }) {
   const qClean = cleanSearchToken(params.q);
+  const serviceClean = (params.service || 'Todos los servicios').trim();
   const tzOffset = Number.isInteger(params.tzOffset) ? params.tzOffset : -5;
   const intervalMinutes = normalizeIntervalMinutes(params.intervalMinutes);
   const onlyAuto = Boolean(params.onlyAuto);
@@ -436,7 +440,7 @@ export async function getTelegramAnalytics(params: {
         : null;
   const cargoCacheTag = cargoTarget || 'TODOS';
 
-  const outCacheKey = `tg_analytics_v11_h${hVer}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${cargoCacheTag}_${params.hora}_${intervalMinutes}_${onlyAuto}_${tzOffset}`;
+  const outCacheKey = `tg_analytics_v12_h${hVer}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${serviceClean}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${cargoCacheTag}_${params.hora}_${intervalMinutes}_${onlyAuto}_${tzOffset}`;
   if (!forceRefresh) {
     const cached = queryCache.get<any>(outCacheKey);
     if (cached) return cached;
@@ -448,6 +452,7 @@ export async function getTelegramAnalytics(params: {
       endDate: params.endDate,
       ignoreDates: params.ignoreDates,
       qClean,
+      serviceClean,
       tzOffset,
       forceRefresh,
     }),
@@ -866,6 +871,7 @@ export async function getTelegramTokenStats(params: {
   endDate: string;
   ignoreDates: boolean;
   q: string;
+  service?: string;
   estado: string;
   tipoSolicitud: string;
   asesor: string;
@@ -879,6 +885,7 @@ export async function getTelegramTokenStats(params: {
   forceRefresh?: boolean;
 }) {
   const qClean = cleanSearchToken(params.q);
+  const serviceClean = (params.service || 'Todos los servicios').trim();
   const tzOffset = Number.isInteger(params.tzOffset) ? params.tzOffset : -5;
   const intervalMinutes = normalizeIntervalMinutes(params.intervalMinutes);
   const onlyAuto = Boolean(params.onlyAuto);
@@ -888,7 +895,7 @@ export async function getTelegramTokenStats(params: {
 
   const effectiveIntervalKey = params.hora !== null ? intervalMinutes : 0;
   const effectiveTzKey = params.hora !== null ? tzOffset : 0;
-  const cacheKey = `tg_token_stats_v4_h${hVer}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${cargoTag}_${params.hora}_${effectiveIntervalKey}_${onlyAuto}_${effectiveTzKey}`;
+  const cacheKey = `tg_token_stats_v5_h${hVer}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${serviceClean}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${cargoTag}_${params.hora}_${effectiveIntervalKey}_${onlyAuto}_${effectiveTzKey}`;
 
   return runSingleFlightCached(cacheKey, 120, forceRefresh, async () => {
     const [pool, schema] = await Promise.all([
@@ -898,6 +905,7 @@ export async function getTelegramTokenStats(params: {
 
     const fullFilters: FilterOptions = {
       q: qClean,
+      service: serviceClean,
       estado: params.estado,
       tipoSolicitud: params.tipoSolicitud,
       asesor: params.asesor,

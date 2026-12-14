@@ -1016,6 +1016,7 @@ export default function App() {
                 <TelegramSolicitudesView
                   startDate={startDate}
                   endDate={endDate}
+                  service={service}
                   globalSearch={globalSearch}
                   ignoreDates={ignoreDates}
                   consultTrigger={consultTrigger}

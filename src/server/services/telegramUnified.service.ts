@@ -1,6 +1,7 @@
 import sql from 'mssql';
 import { getTelegramSqlPool } from '../config/sqlServerTelegram';
 import { inFlightRequests, queryCache } from '../config/cache';
+import { SERVICIOS_PERMITIDOS, homologarTipoServicio } from '../domain/index';
 
 // === SEGMENTO: CONSTANTES Y TIPOS DEL MOTOR UNIFICADO SQL SERVER ===
 export const TELEGRAM_TABLES = ['solicitudes3', 'solicitudes2', 'solicitudes'] as const;
@@ -48,6 +49,7 @@ export interface FilterOptions {
   q: string;
   estado: string;
   tipoSolicitud: string;
+  service?: string;
   asesor?: string;
   asesorRawList?: string[];
   cargoFilterSpec?: CargoFilterSqlSpec;
@@ -365,8 +367,78 @@ export function bindFilterInputs(req: sql.Request, filters: FilterOptions): void
   }
 }
 
+// === SEGMENTO: SEGMENTACIÓN SQL POR SERVICIO (TRABAJO + COORDENADAS / DISTRITO LIMA-PROV) ===
+function buildServiceWhereClause(tblSchema: TableSchemaMap, rawService?: string): string | null {
+  if (!rawService || rawService === 'Todos' || rawService === 'Todos los servicios') {
+    return null;
+  }
+
+  const canonical = Array.from(
+    new Set(
+      rawService
+        .split(',')
+        .map((s) => homologarTipoServicio(s) || s.trim().toUpperCase())
+        .filter((s): s is string => (SERVICIOS_PERMITIDOS as readonly string[]).includes(s))
+    )
+  );
+
+  if (canonical.length === 0 || canonical.length >= SERVICIOS_PERMITIDOS.length) {
+    return null;
+  }
+
+  const ctxCol = tblSchema.actualColByLower.get('contexto');
+  if (!ctxCol) return '1 = 0';
+
+  const cBr = escBracket(ctxCol.actualName);
+  const trabExpr = `UPPER(COALESCE(JSON_VALUE(${cBr}, '$.trabajo'), JSON_VALUE(${cBr}, '$.tipo_trabajo'), ''))`;
+  const distExpr = `UPPER(COALESCE(JSON_VALUE(${cBr}, '$.distrito'), JSON_VALUE(${cBr}, '$.provincia'), ''))`;
+  const latExpr = `TRY_CAST(JSON_VALUE(${cBr}, '$.lat_pedido') AS FLOAT)`;
+  const lonExpr = `TRY_CAST(JSON_VALUE(${cBr}, '$.lon_pedido') AS FLOAT)`;
+
+  const isLimaSql = `(
+    ${trabExpr} NOT LIKE '%PROV%' AND ${trabExpr} NOT LIKE '%PRV%'
+    AND (
+      ${trabExpr} LIKE '%LIMA%'
+      OR (${latExpr} BETWEEN -12.55 AND -11.52 AND ${lonExpr} BETWEEN -77.25 AND -76.60)
+      OR (
+        ${latExpr} IS NULL AND (
+          ${distExpr} LIKE '%LIMA%' OR ${distExpr} LIKE '%CALLAO%' OR ${distExpr} LIKE '%LURIGANCHO%'
+          OR ${distExpr} LIKE '%PORRES%' OR ${distExpr} LIKE '%COMAS%' OR ${distExpr} LIKE '%ATE%'
+          OR ${distExpr} LIKE '%SALVADOR%' OR ${distExpr} LIKE '%TRIUNFO%' OR ${distExpr} LIKE '%MIRAFLORES%'
+          OR ${distExpr} LIKE '%OLIVOS%' OR ${distExpr} LIKE '%SURCO%' OR ${distExpr} LIKE '%CHORRILLOS%'
+          OR ${distExpr} LIKE '%VENTANILLA%' OR ${distExpr} LIKE '%PIEDRA%' OR ${distExpr} LIKE '%CARABAYLLO%'
+          OR ${distExpr} LIKE '%INDEPENDENCIA%' OR ${distExpr} LIKE '%AGUSTINO%' OR ${distExpr} LIKE '%ANITA%'
+          OR ${distExpr} LIKE '%MOLINA%' OR ${distExpr} LIKE '%ISIDRO%' OR ${distExpr} LIKE '%BORJA%'
+          OR ${distExpr} LIKE '%SURQUILLO%' OR ${distExpr} LIKE '%BARRANCO%' OR ${distExpr} LIKE '%LINCE%'
+          OR ${distExpr} LIKE '%MAGDALENA%' OR ${distExpr} LIKE '%MIGUEL%' OR ${distExpr} LIKE '%RIMAC%'
+          OR ${distExpr} LIKE '%VICTORIA%' OR ${distExpr} LIKE '%LURIN%' OR ${distExpr} LIKE '%PACHACAMAC%'
+        )
+      )
+    )
+  )`;
+
+  const virtualSrvSql = `CASE
+    WHEN ISJSON(${cBr}) <> 1 THEN 'OTROS'
+    WHEN ${trabExpr} LIKE '%GARANTI%' THEN 'GARANTIA'
+    WHEN ${trabExpr} LIKE '%REITERAD%' THEN 'REITERADA'
+    WHEN ${trabExpr} LIKE '%POST%' OR ${trabExpr} LIKE '%TRASLAD%' OR ${trabExpr} LIKE '%MIGRAC%' OR ${trabExpr} LIKE '%MESH%' THEN 'POSTVENTA'
+    WHEN ${trabExpr} LIKE '%AVER%' OR ${trabExpr} LIKE '%VISITA%' THEN
+      CASE WHEN ${isLimaSql} THEN 'AVER - LIMA' ELSE 'AVER - PROV' END
+    ELSE
+      CASE WHEN ${isLimaSql} THEN 'INSTA - LIMA' ELSE 'INSTA - PROV' END
+  END`;
+
+  const allowedListSql = canonical.map((s) => `'${s.replace(/'/g, "''")}'`).join(', ');
+  return `(ISJSON(${cBr}) = 1 AND (${virtualSrvSql}) IN (${allowedListSql}))`;
+}
+
 export function buildTableWhereSql(tblSchema: TableSchemaMap, filters: FilterOptions): string {
   const whereParts: string[] = [];
+
+  const serviceClause = buildServiceWhereClause(tblSchema, filters.service);
+  if (serviceClause) {
+    whereParts.push(serviceClause);
+  }
 
   // === SEGMENTO: CORTE DE DÍA EXACTO EN HORA PERÚ (SARGABLE SOBRE ÍNDICE UTC) ===
   if (!filters.ignoreDates && filters.startDate && filters.endDate) {
@@ -565,6 +637,7 @@ export async function getTelegramUnifiedSummary(params: {
   endDate?: string;
   ignoreDates?: boolean;
   q?: string;
+  service?: string;
   tzOffset?: number;
   forceRefresh?: boolean;
 }) {
@@ -572,10 +645,14 @@ export async function getTelegramUnifiedSummary(params: {
   const endDate = params.endDate || '';
   const ignoreDates = Boolean(params.ignoreDates);
   const qClean = cleanSearchToken(params.q || '');
+  const serviceClean = (params.service || 'Todos los servicios').trim();
   const tzOffset = Number.isInteger(params.tzOffset) ? Number(params.tzOffset) : -5;
-  const hasScopeFilter = (!ignoreDates && Boolean(startDate && endDate)) || Boolean(qClean);
+  const hasScopeFilter =
+    (!ignoreDates && Boolean(startDate && endDate)) ||
+    Boolean(qClean) ||
+    serviceClean !== 'Todos los servicios';
 
-  const cacheKey = `tg_sum_v6_${ignoreDates ? 'ALL' : `${startDate}_${endDate}_tz${tzOffset}`}_${qClean}`;
+  const cacheKey = `tg_sum_v7_${ignoreDates ? 'ALL' : `${startDate}_${endDate}_tz${tzOffset}`}_${serviceClean}_${qClean}`;
   if (!params.forceRefresh) {
     const cached = queryCache.get<any>(cacheKey);
     if (cached) return cached;
@@ -593,6 +670,7 @@ export async function getTelegramUnifiedSummary(params: {
       q: qClean,
       estado: 'TODOS',
       tipoSolicitud: 'TODOS',
+      service: serviceClean,
       tzOffset,
       startDate,
       endDate,
@@ -693,6 +771,7 @@ export async function queryTelegramUnifiedRows(params: {
   q: string;
   estado: string;
   tipoSolicitud: string;
+  service?: string;
   asesor?: string;
   asesorRawList?: string[];
   cargo?: string;
@@ -719,6 +798,7 @@ export async function queryTelegramUnifiedRows(params: {
     q: params.q,
     estado: params.estado,
     tipoSolicitud: params.tipoSolicitud,
+    service: params.service || 'Todos los servicios',
     asesor: params.asesor || 'TODOS',
     asesorRawList: params.asesorRawList,
     cargoFilterSpec: params.cargoFilterSpec,
@@ -771,7 +851,7 @@ export async function queryTelegramUnifiedRows(params: {
   if (!hasMorePages && (page === 1 || pageRows.length > 0)) {
     total = offset + pageRows.length;
   } else {
-    const cntKey = `tg_cnt_v7_h${params.cacheVersion || 1}_${params.origen}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${cleanSearchToken(params.q)}_${params.estado}_${params.tipoSolicitud}_${filterOpts.asesor}_${params.cargo || 'TODOS'}_${filterOpts.hora}_${filterOpts.intervalMinutes}_${filterOpts.onlyAuto}_${filterOpts.tzOffset}`;
+    const cntKey = `tg_cnt_v8_h${params.cacheVersion || 1}_${params.origen}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${filterOpts.service}_${cleanSearchToken(params.q)}_${params.estado}_${params.tipoSolicitud}_${filterOpts.asesor}_${params.cargo || 'TODOS'}_${filterOpts.hora}_${filterOpts.intervalMinutes}_${filterOpts.onlyAuto}_${filterOpts.tzOffset}`;
     const cachedTotal = queryCache.get<number>(cntKey);
 
     if (typeof cachedTotal === 'number') {

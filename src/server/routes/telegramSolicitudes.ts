@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import { requireAuth } from '../auth/middleware';
+import { requireAuth, enforceRoleServiceScope } from '../auth/middleware';
 import {
   getTelegramUnifiedSummary,
   isAllowedTelegramTable,
@@ -54,7 +54,40 @@ router.get('/telegram-solicitudes/homologacion/stats', async (req: Request, res:
 
   try {
     const forceRefresh = req.query.refresh === 'true';
-    const payload = await getHomologacionStats(forceRefresh);
+    const rawStart = String(req.query.startDate || '').trim();
+    const rawEnd = String(req.query.endDate || '').trim();
+    const startDate = /^\d{4}-\d{2}-\d{2}$/.test(rawStart) ? rawStart : '';
+    const endDate = /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) ? rawEnd : '';
+    const hasFilterQuery =
+      Boolean(startDate && endDate) ||
+      req.query.ignoreDates !== undefined ||
+      req.query.service !== undefined ||
+      req.query.q !== undefined;
+
+    const service = enforceRoleServiceScope(
+      req,
+      String(req.query.service || 'Todos los servicios').trim()
+    );
+    const tzOffset = req.query.tzOffset !== undefined ? Number(req.query.tzOffset) : -5;
+
+    const payload = await getHomologacionStats(
+      forceRefresh,
+      hasFilterQuery
+        ? {
+            startDate,
+            endDate,
+            ignoreDates: req.query.ignoreDates === 'true' || (!startDate && !endDate),
+            q: String(req.query.q || '').trim(),
+            service,
+            estado: String(req.query.estado || 'TODOS').trim(),
+            tipoSolicitud: String(req.query.tipoSolicitud || 'TODOS').trim(),
+            hora: parseOptionalSlotMinute(req.query.hora),
+            intervalMinutes: normalizeIntervalMinutes(Number(req.query.intervalMinutes)),
+            onlyAuto: req.query.onlyAuto === 'true',
+            tzOffset: Number.isInteger(tzOffset) ? tzOffset : -5,
+          }
+        : undefined
+    );
     return res.json(payload);
   } catch (err: any) {
     console.error('❌ Error en GET /telegram-solicitudes/homologacion/stats:', err.message);

@@ -15,6 +15,7 @@ import type {
 export function useTelegramSolicitudes(params: {
   startDate: string;
   endDate: string;
+  service: string;
   globalSearch: string;
   ignoreDates: boolean;
   consultTrigger: number;
@@ -121,6 +122,7 @@ export function useTelegramSolicitudes(params: {
     params.startDate,
     params.endDate,
     params.ignoreDates,
+    params.service,
     debouncedQ,
     tzOffset,
     params.consultTrigger,
@@ -133,6 +135,7 @@ export function useTelegramSolicitudes(params: {
       params.startDate,
       params.endDate,
       params.ignoreDates,
+      params.service,
       debouncedQ,
       estadoFilter,
       tipoFilter,
@@ -152,6 +155,7 @@ export function useTelegramSolicitudes(params: {
         endDate: params.endDate,
         ignoreDates: params.ignoreDates,
         q: debouncedQ,
+        service: params.service,
         estado: estadoFilter,
         tipoSolicitud: tipoFilter,
         asesor: asesorFilter,
@@ -174,7 +178,7 @@ export function useTelegramSolicitudes(params: {
     retry: 1,
   });
 
-  // 2. Resumen independiente solo cuando el usuario está en otra pestaña o si falló analytics
+  // 2. Resumen independiente cuando el usuario está en Datos u Homologación
   const summaryQuery = useQuery({
     queryKey: summaryQueryKey,
     queryFn: ({ signal }) => {
@@ -185,6 +189,7 @@ export function useTelegramSolicitudes(params: {
         endDate: params.endDate,
         ignoreDates: params.ignoreDates,
         q: debouncedQ,
+        service: params.service,
         tzOffset,
         refresh: shouldRefresh,
         signal,
@@ -206,6 +211,7 @@ export function useTelegramSolicitudes(params: {
       params.startDate,
       params.endDate,
       params.ignoreDates,
+      params.service,
       debouncedQ,
       estadoFilter,
       tipoFilter,
@@ -225,6 +231,7 @@ export function useTelegramSolicitudes(params: {
         endDate: params.endDate,
         ignoreDates: params.ignoreDates,
         q: debouncedQ,
+        service: params.service,
         estado: estadoFilter,
         tipoSolicitud: tipoFilter,
         asesor: asesorFilter,
@@ -249,6 +256,7 @@ export function useTelegramSolicitudes(params: {
   const rowsQuery = useQuery({
     queryKey: [
       'telegramUnifiedRows',
+      params.service,
       estadoFilter,
       tipoFilter,
       asesorFilter,
@@ -271,6 +279,7 @@ export function useTelegramSolicitudes(params: {
         page,
         pageSize,
         q: debouncedQ,
+        service: params.service,
         estado: estadoFilter,
         tipoSolicitud: tipoFilter,
         asesor: asesorFilter,
