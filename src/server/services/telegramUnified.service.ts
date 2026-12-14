@@ -1,7 +1,14 @@
 import sql from 'mssql';
+import { pool as mysqlPool } from '../config/db';
 import { getTelegramSqlPool } from '../config/sqlServerTelegram';
 import { inFlightRequests, queryCache } from '../config/cache';
-import { SERVICIOS_PERMITIDOS, homologarTipoServicio } from '../domain/index';
+import {
+  SERVICIOS_PERMITIDOS,
+  classifyOrderServiceType,
+  getVirtualTipoOperacionSql,
+  homologarTipoServicio,
+} from '../domain/index';
+import { getServicioToTipoMap, loadTipoServicioCacheIfNeeded } from './matFunnel.sync';
 
 // === SEGMENTO: CONSTANTES Y TIPOS DEL MOTOR UNIFICADO SQL SERVER ===
 export const TELEGRAM_TABLES = ['solicitudes3', 'solicitudes2', 'solicitudes'] as const;
@@ -50,6 +57,7 @@ export interface FilterOptions {
   estado: string;
   tipoSolicitud: string;
   service?: string;
+  allowedOrderIdsJson?: string | null;
   asesor?: string;
   asesorRawList?: string[];
   cargoFilterSpec?: CargoFilterSqlSpec;
@@ -365,14 +373,69 @@ export function bindFilterInputs(req: sql.Request, filters: FilterOptions): void
     req.input('startYmd', sql.VarChar(10), filters.startDate);
     req.input('endYmd', sql.VarChar(10), filters.endDate);
   }
+  if (filters.allowedOrderIdsJson && filters.allowedOrderIdsJson !== '[]') {
+    req.input('allowedOrderIdsJson', sql.NVarChar(sql.MAX), filters.allowedOrderIdsJson);
+  }
 }
 
-// === SEGMENTO: SEGMENTACIÓN SQL POR SERVICIO (TRABAJO + COORDENADAS / DISTRITO LIMA-PROV) ===
-function buildServiceWhereClause(tblSchema: TableSchemaMap, rawService?: string): string | null {
+// === SEGMENTO: EXTRACCIÓN RÁPIDA DE ORDEN_ID Y CRUCE CON MYSQL (BD_PHOENIX) POR SERVICIO ===
+export function buildFastOrdenIdSqlExpr(ctxBr: string): string {
+  return `(
+    SELECT
+      CASE
+        WHEN v4.digits IS NOT NULL AND LEN(v4.digits) >= 5
+        THEN TRY_CAST(v4.digits AS BIGINT)
+        ELSE NULL
+      END
+    FROM (
+      VALUES (
+        CASE
+          WHEN CHARINDEX('"orden_id"', ${ctxBr}) > 0 THEN CHARINDEX('"orden_id"', ${ctxBr}) + 10
+          WHEN CHARINDEX('"ordenid"', ${ctxBr}) > 0 THEN CHARINDEX('"ordenid"', ${ctxBr}) + 9
+          WHEN CHARINDEX('"nro_orden"', ${ctxBr}) > 0 THEN CHARINDEX('"nro_orden"', ${ctxBr}) + 11
+          WHEN CHARINDEX('"orden"', ${ctxBr}) > 0 THEN CHARINDEX('"orden"', ${ctxBr}) + 7
+          ELSE 0
+        END
+      )
+    ) AS v1(kPos)
+    CROSS APPLY (
+      VALUES (CASE WHEN v1.kPos > 0 THEN SUBSTRING(${ctxBr}, v1.kPos, 32) ELSE NULL END)
+    ) AS v2(seg)
+    CROSS APPLY (
+      VALUES (
+        CASE
+          WHEN v2.seg IS NULL THEN NULL
+          WHEN PATINDEX('%[,}]%', v2.seg) > 0 THEN LEFT(v2.seg, PATINDEX('%[,}]%', v2.seg) - 1)
+          ELSE v2.seg
+        END
+      )
+    ) AS v3(valPart)
+    CROSS APPLY (
+      VALUES (
+        CASE
+          WHEN v3.valPart IS NOT NULL AND PATINDEX('%[0-9]%', v3.valPart) > 0
+          THEN SUBSTRING(v3.valPart, PATINDEX('%[0-9]%', v3.valPart), 15)
+          ELSE NULL
+        END
+      )
+    ) AS v3b(numTail)
+    CROSS APPLY (
+      VALUES (
+        CASE
+          WHEN v3b.numTail IS NULL THEN NULL
+          WHEN PATINDEX('%[^0-9]%', v3b.numTail) > 1 THEN LEFT(v3b.numTail, PATINDEX('%[^0-9]%', v3b.numTail) - 1)
+          WHEN PATINDEX('%[^0-9]%', v3b.numTail) = 0 THEN v3b.numTail
+          ELSE NULL
+        END
+      )
+    ) AS v4(digits)
+  )`;
+}
+
+function parseCanonicalServicesFilter(rawService?: string): string[] | null {
   if (!rawService || rawService === 'Todos' || rawService === 'Todos los servicios') {
     return null;
   }
-
   const canonical = Array.from(
     new Set(
       rawService
@@ -381,63 +444,232 @@ function buildServiceWhereClause(tblSchema: TableSchemaMap, rawService?: string)
         .filter((s): s is string => (SERVICIOS_PERMITIDOS as readonly string[]).includes(s))
     )
   );
-
   if (canonical.length === 0 || canonical.length >= SERVICIOS_PERMITIDOS.length) {
     return null;
   }
+  return canonical;
+}
 
-  const ctxCol = tblSchema.actualColByLower.get('contexto');
-  if (!ctxCol) return '1 = 0';
+function inferFallbackWinService(
+  productoRaw: unknown,
+  tipoTrabajoRaw: unknown,
+  sectorRaw: unknown
+): string {
+  const combined = `${String(productoRaw || '')} ${String(tipoTrabajoRaw || '')}`.toUpperCase();
+  if (combined.includes('GARANTI')) return 'GARANTIA';
+  if (combined.includes('REITERAD')) return 'REITERADA';
+  if (
+    combined.includes('POST') ||
+    combined.includes('TRASLAD') ||
+    combined.includes('MIGRAC') ||
+    combined.includes('MESH')
+  ) {
+    return 'POSTVENTA';
+  }
+  const sec = String(sectorRaw || '').trim().toUpperCase();
+  const isProv =
+    sec.includes('PROV') || (sec.length > 0 && !sec.includes('LIMA') && !sec.includes('CALLAO'));
+  if (combined.includes('AVER') || combined.includes('MANTEN') || combined.includes('FALLA')) {
+    return isProv ? 'AVER - PROV' : 'AVER - LIMA';
+  }
+  return isProv ? 'INSTA - PROV' : 'INSTA - LIMA';
+}
 
-  const cBr = escBracket(ctxCol.actualName);
-  const trabExpr = `UPPER(COALESCE(JSON_VALUE(${cBr}, '$.trabajo'), JSON_VALUE(${cBr}, '$.tipo_trabajo'), ''))`;
-  const distExpr = `UPPER(COALESCE(JSON_VALUE(${cBr}, '$.distrito'), JSON_VALUE(${cBr}, '$.provincia'), ''))`;
-  const latExpr = `TRY_CAST(JSON_VALUE(${cBr}, '$.lat_pedido') AS FLOAT)`;
-  const lonExpr = `TRY_CAST(JSON_VALUE(${cBr}, '$.lon_pedido') AS FLOAT)`;
+export async function resolveAllowedOrderIdsJson(params: {
+  pool: sql.ConnectionPool;
+  schema: CachedSchemaBundle;
+  filters: FilterOptions;
+  origen?: TelegramOriginFilter;
+  forceRefresh?: boolean;
+}): Promise<string | null> {
+  const targetServices = parseCanonicalServicesFilter(params.filters.service);
+  if (!targetServices) return null;
 
-  const isLimaSql = `(
-    ${trabExpr} NOT LIKE '%PROV%' AND ${trabExpr} NOT LIKE '%PRV%'
-    AND (
-      ${trabExpr} LIKE '%LIMA%'
-      OR (${latExpr} BETWEEN -12.55 AND -11.52 AND ${lonExpr} BETWEEN -77.25 AND -76.60)
-      OR (
-        ${latExpr} IS NULL AND (
-          ${distExpr} LIKE '%LIMA%' OR ${distExpr} LIKE '%CALLAO%' OR ${distExpr} LIKE '%LURIGANCHO%'
-          OR ${distExpr} LIKE '%PORRES%' OR ${distExpr} LIKE '%COMAS%' OR ${distExpr} LIKE '%ATE%'
-          OR ${distExpr} LIKE '%SALVADOR%' OR ${distExpr} LIKE '%TRIUNFO%' OR ${distExpr} LIKE '%MIRAFLORES%'
-          OR ${distExpr} LIKE '%OLIVOS%' OR ${distExpr} LIKE '%SURCO%' OR ${distExpr} LIKE '%CHORRILLOS%'
-          OR ${distExpr} LIKE '%VENTANILLA%' OR ${distExpr} LIKE '%PIEDRA%' OR ${distExpr} LIKE '%CARABAYLLO%'
-          OR ${distExpr} LIKE '%INDEPENDENCIA%' OR ${distExpr} LIKE '%AGUSTINO%' OR ${distExpr} LIKE '%ANITA%'
-          OR ${distExpr} LIKE '%MOLINA%' OR ${distExpr} LIKE '%ISIDRO%' OR ${distExpr} LIKE '%BORJA%'
-          OR ${distExpr} LIKE '%SURQUILLO%' OR ${distExpr} LIKE '%BARRANCO%' OR ${distExpr} LIKE '%LINCE%'
-          OR ${distExpr} LIKE '%MAGDALENA%' OR ${distExpr} LIKE '%MIGUEL%' OR ${distExpr} LIKE '%RIMAC%'
-          OR ${distExpr} LIKE '%VICTORIA%' OR ${distExpr} LIKE '%LURIN%' OR ${distExpr} LIKE '%PACHACAMAC%'
-        )
-      )
-    )
-  )`;
+  const origen = params.origen || 'ALL';
+  const qClean = cleanSearchToken(params.filters.q || '');
+  const tzOffset = Number.isInteger(params.filters.tzOffset) ? Number(params.filters.tzOffset) : -5;
+  const scopeTag = params.filters.ignoreDates
+    ? 'ALL'
+    : `${params.filters.startDate}_${params.filters.endDate}_tz${tzOffset}`;
+  const mapCacheKey = `tg_oid_srv_map_v1_${origen}_${scopeTag}_${qClean}`;
 
-  const virtualSrvSql = `CASE
-    WHEN ISJSON(${cBr}) <> 1 THEN 'OTROS'
-    WHEN ${trabExpr} LIKE '%GARANTI%' THEN 'GARANTIA'
-    WHEN ${trabExpr} LIKE '%REITERAD%' THEN 'REITERADA'
-    WHEN ${trabExpr} LIKE '%POST%' OR ${trabExpr} LIKE '%TRASLAD%' OR ${trabExpr} LIKE '%MIGRAC%' OR ${trabExpr} LIKE '%MESH%' THEN 'POSTVENTA'
-    WHEN ${trabExpr} LIKE '%AVER%' OR ${trabExpr} LIKE '%VISITA%' THEN
-      CASE WHEN ${isLimaSql} THEN 'AVER - LIMA' ELSE 'AVER - PROV' END
-    ELSE
-      CASE WHEN ${isLimaSql} THEN 'INSTA - LIMA' ELSE 'INSTA - PROV' END
-  END`;
+  let byService = !params.forceRefresh
+    ? queryCache.get<Record<string, number[]>>(mapCacheKey)
+    : undefined;
 
-  const allowedListSql = canonical.map((s) => `'${s.replace(/'/g, "''")}'`).join(', ');
-  return `(ISJSON(${cBr}) = 1 AND (${virtualSrvSql}) IN (${allowedListSql}))`;
+  if (!byService) {
+    let inflight = !params.forceRefresh
+      ? (inFlightRequests.get(mapCacheKey) as Promise<Record<string, number[]>> | undefined)
+      : undefined;
+
+    if (!inflight) {
+      inflight = (async (): Promise<Record<string, number[]>> => {
+        const scopeOnlyFilters: FilterOptions = {
+          q: qClean,
+          estado: 'TODOS',
+          tipoSolicitud: 'TODOS',
+          tzOffset,
+          startDate: params.filters.startDate,
+          endDate: params.filters.endDate,
+          ignoreDates: params.filters.ignoreDates,
+        };
+
+        const activeTables = resolveActiveTablesForFilters(
+          params.schema,
+          scopeOnlyFilters,
+          origen
+        );
+
+        const branches: string[] = [];
+        for (const tbl of activeTables) {
+          const tblSchema = params.schema.schemasByTable.get(tbl);
+          const ctxCol = tblSchema?.actualColByLower.get('contexto');
+          if (!tblSchema || !ctxCol) continue;
+          const whereSql = buildTableWhereSql(tblSchema, scopeOnlyFilters);
+          const oidExpr = buildFastOrdenIdSqlExpr(escBracket(ctxCol.actualName));
+          branches.push(
+            `SELECT ${oidExpr} AS oid FROM dbo.${escBracket(tbl)} WITH (NOLOCK) ${whereSql}`
+          );
+        }
+
+        const resultBuckets: Record<string, number[]> = {};
+        for (const s of SERVICIOS_PERMITIDOS) resultBuckets[s] = [];
+        if (branches.length === 0) return resultBuckets;
+
+        const req = params.pool.request();
+        bindFilterInputs(req, scopeOnlyFilters);
+        const oidRes = await req.query(`
+          SELECT DISTINCT oid
+          FROM (${branches.join('\nUNION ALL\n')}) AS raw_oids
+          WHERE oid IS NOT NULL AND oid >= 10000
+        `);
+
+        const distinctOids: number[] = (oidRes.recordset || [])
+          .map((r: any) => Number(r.oid))
+          .filter((n: number) => Number.isInteger(n) && n > 0);
+
+        if (distinctOids.length === 0) {
+          queryCache.set(mapCacheKey, resultBuckets, 120);
+          return resultBuckets;
+        }
+
+        await loadTipoServicioCacheIfNeeded();
+        const srvMap = getServicioToTipoMap();
+        const virtualTipoSql = getVirtualTipoOperacionSql('v');
+        const foundInMf = new Set<number>();
+
+        const CHUNK_SIZE = 4000;
+        for (let i = 0; i < distinctOids.length; i += CHUNK_SIZE) {
+          const slice = distinctOids.slice(i, i + CHUNK_SIZE);
+          const ph = slice.map(() => '?').join(',');
+          const [mfRows]: any = await mysqlPool.query(
+            `
+            SELECT
+              v.orden_id,
+              (${virtualTipoSql}) AS tipo_virtual,
+              v.producto,
+              v.tipo_trabajo
+            FROM mat_funnel_casos_360 v
+            WHERE v.orden_id IN (${ph})
+            `,
+            slice
+          );
+
+          for (const row of mfRows || []) {
+            const oid = Number(row.orden_id);
+            foundInMf.add(oid);
+            const canon = classifyOrderServiceType(
+              row.producto,
+              row.tipo_virtual,
+              srvMap,
+              row.tipo_trabajo
+            );
+            if (resultBuckets[canon]) {
+              resultBuckets[canon].push(oid);
+            }
+          }
+        }
+
+        const missingOids = distinctOids.filter((id) => !foundInMf.has(id));
+        if (missingOids.length > 0 && missingOids.length <= 4000) {
+          const seenWin = new Set<number>();
+          for (let i = 0; i < missingOids.length; i += 1000) {
+            const slice = missingOids.slice(i, i + 1000);
+            const ph = slice.map(() => '?').join(',');
+            try {
+              const [winRows]: any = await mysqlPool.query(
+                `
+                SELECT
+                  w.OrdenId AS orden_id,
+                  w.Producto AS producto,
+                  w.TipoTraba AS tipo_trabajo,
+                  w.\`Sector Operativo\` AS sector_operativo
+                FROM vw_winordetraba w
+                WHERE w.OrdenId IN (${ph})
+                `,
+                slice
+              );
+              for (const w of winRows || []) {
+                const oid = Number(w.orden_id);
+                if (seenWin.has(oid)) continue;
+                seenWin.add(oid);
+                let canon = classifyOrderServiceType(w.producto, '', srvMap, w.tipo_trabajo);
+                if (!resultBuckets[canon]) {
+                  canon = inferFallbackWinService(
+                    w.producto,
+                    w.tipo_trabajo,
+                    w.sector_operativo
+                  );
+                }
+                if (resultBuckets[canon]) {
+                  resultBuckets[canon].push(oid);
+                }
+              }
+            } catch {
+              // Continuar si la vista externa no está disponible
+            }
+          }
+        }
+
+        queryCache.set(mapCacheKey, resultBuckets, 120);
+        return resultBuckets;
+      })();
+
+      inFlightRequests.set(mapCacheKey, inflight);
+      try {
+        byService = await inflight;
+      } finally {
+        if (inFlightRequests.get(mapCacheKey) === inflight) {
+          inFlightRequests.delete(mapCacheKey);
+        }
+      }
+    } else {
+      byService = await inflight;
+    }
+  }
+
+  const allowedSet = new Set<number>();
+  for (const srv of targetServices) {
+    for (const oid of byService[srv] || []) {
+      allowedSet.add(oid);
+    }
+  }
+  return JSON.stringify(Array.from(allowedSet));
 }
 
 export function buildTableWhereSql(tblSchema: TableSchemaMap, filters: FilterOptions): string {
   const whereParts: string[] = [];
 
-  const serviceClause = buildServiceWhereClause(tblSchema, filters.service);
-  if (serviceClause) {
-    whereParts.push(serviceClause);
+  if (filters.allowedOrderIdsJson !== undefined && filters.allowedOrderIdsJson !== null) {
+    const ctxCol = tblSchema.actualColByLower.get('contexto');
+    if (!ctxCol || filters.allowedOrderIdsJson === '[]') {
+      whereParts.push('1 = 0');
+    } else {
+      const oidExpr = buildFastOrdenIdSqlExpr(escBracket(ctxCol.actualName));
+      whereParts.push(
+        `${oidExpr} IN (SELECT TRY_CAST([value] AS BIGINT) FROM OPENJSON(@allowedOrderIdsJson))`
+      );
+    }
   }
 
   // === SEGMENTO: CORTE DE DÍA EXACTO EN HORA PERÚ (SARGABLE SOBRE ÍNDICE UTC) ===
@@ -652,7 +884,7 @@ export async function getTelegramUnifiedSummary(params: {
     Boolean(qClean) ||
     serviceClean !== 'Todos los servicios';
 
-  const cacheKey = `tg_sum_v7_${ignoreDates ? 'ALL' : `${startDate}_${endDate}_tz${tzOffset}`}_${serviceClean}_${qClean}`;
+  const cacheKey = `tg_sum_v8_${ignoreDates ? 'ALL' : `${startDate}_${endDate}_tz${tzOffset}`}_${serviceClean}_${qClean}`;
   if (!params.forceRefresh) {
     const cached = queryCache.get<any>(cacheKey);
     if (cached) return cached;
@@ -676,6 +908,14 @@ export async function getTelegramUnifiedSummary(params: {
       endDate,
       ignoreDates,
     };
+
+    filterOpts.allowedOrderIdsJson = await resolveAllowedOrderIdsJson({
+      pool,
+      schema,
+      filters: filterOpts,
+      origen: 'ALL',
+      forceRefresh: Boolean(params.forceRefresh),
+    });
 
     const allExistingTables = TELEGRAM_TABLES.filter(
       (t) => (schema.schemasByTable.get(t)?.actualColByLower.size || 0) > 0
@@ -810,6 +1050,14 @@ export async function queryTelegramUnifiedRows(params: {
     endDate: params.endDate,
     ignoreDates: params.ignoreDates,
   };
+
+  filterOpts.allowedOrderIdsJson = await resolveAllowedOrderIdsJson({
+    pool,
+    schema,
+    filters: filterOpts,
+    origen: params.origen,
+    forceRefresh: false,
+  });
 
   const activeTables: TelegramTableName[] = resolveActiveTablesForFilters(
     schema,

@@ -10,6 +10,7 @@ import {
   escBracket,
   getUnifiedTelegramSchema,
   resolveActiveTablesForFilters,
+  resolveAllowedOrderIdsJson,
   type CargoFilterSqlSpec,
   type FilterOptions,
 } from './telegramUnified.service';
@@ -567,7 +568,7 @@ export async function getHomologacionStats(
     ignoreDates: Boolean(filters?.ignoreDates),
   };
 
-  const cacheKey = `tg_hom_stats_v2_${filterOpts.ignoreDates ? 'ALL' : `${filterOpts.startDate}_${filterOpts.endDate}`}_${filterOpts.service}_${filterOpts.q}_${filterOpts.estado}_${filterOpts.tipoSolicitud}_${filterOpts.hora}_${filterOpts.intervalMinutes}_${filterOpts.onlyAuto}_${filterOpts.tzOffset}`;
+  const cacheKey = `tg_hom_stats_v3_${filterOpts.ignoreDates ? 'ALL' : `${filterOpts.startDate}_${filterOpts.endDate}`}_${filterOpts.service}_${filterOpts.q}_${filterOpts.estado}_${filterOpts.tipoSolicitud}_${filterOpts.hora}_${filterOpts.intervalMinutes}_${filterOpts.onlyAuto}_${filterOpts.tzOffset}`;
 
   if (!forceRefresh) {
     const cached = queryCache.get<any>(cacheKey);
@@ -579,6 +580,14 @@ export async function getHomologacionStats(
     getTelegramSqlPool(),
     getUnifiedTelegramSchema(false),
   ]);
+
+  filterOpts.allowedOrderIdsJson = await resolveAllowedOrderIdsJson({
+    pool,
+    schema,
+    filters: filterOpts,
+    origen: 'ALL',
+    forceRefresh,
+  });
 
   const activeTables = resolveActiveTablesForFilters(schema, filterOpts, 'ALL');
   const perTableQueries = activeTables.map(async (tbl) => {

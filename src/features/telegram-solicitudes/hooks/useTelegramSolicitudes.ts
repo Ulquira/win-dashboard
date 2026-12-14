@@ -20,6 +20,7 @@ export function useTelegramSolicitudes(params: {
   ignoreDates: boolean;
   consultTrigger: number;
   enableAnalytics: boolean;
+  enableTokenStats?: boolean;
   enableRows: boolean;
 }) {
   const queryClient = useQueryClient();
@@ -245,7 +246,7 @@ export function useTelegramSolicitudes(params: {
       });
     },
     enabled:
-      params.enableAnalytics &&
+      (params.enableTokenStats ?? params.enableAnalytics) &&
       (Boolean(analyticsQuery.data) || Boolean(analyticsQuery.isError)),
     placeholderData: (prev) => prev,
     staleTime: 1000 * 120,

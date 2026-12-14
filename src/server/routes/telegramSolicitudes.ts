@@ -33,7 +33,7 @@ function parseOptionalSlotMinute(raw: unknown): number | null {
   return Number.isInteger(num) && num >= 0 && num <= 1439 ? num : null;
 }
 
-// === SEGMENTO: ENDPOINTS CRUD Y ESTADÍSTICAS DE HOMOLOGACIÓN DE ASESORES CON CARGO ===
+// === SEGMENTO: ENDPOINTS CRUD Y ESTADÍSTICAS DE HOMOLOGACIÓN DE ASESORES ===
 router.get('/telegram-solicitudes/homologacion', async (req: Request, res: Response) => {
   const user = requireAuth(req, res);
   if (!user) return;
@@ -148,6 +148,10 @@ router.get('/telegram-solicitudes/summary', async (req: Request, res: Response) 
     const endDate = /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) ? rawEnd : '';
     const ignoreDates = req.query.ignoreDates === 'true' || (!startDate && !endDate);
     const q = String(req.query.q || '').trim();
+    const service = enforceRoleServiceScope(
+      req,
+      String(req.query.service || 'Todos los servicios').trim()
+    );
     const tzOffset = req.query.tzOffset !== undefined ? Number(req.query.tzOffset) : -5;
     const forceRefresh = req.query.refresh === 'true';
 
@@ -156,6 +160,7 @@ router.get('/telegram-solicitudes/summary', async (req: Request, res: Response) 
       endDate,
       ignoreDates,
       q,
+      service,
       tzOffset: Number.isInteger(tzOffset) ? tzOffset : -5,
       forceRefresh,
     });
@@ -166,7 +171,7 @@ router.get('/telegram-solicitudes/summary', async (req: Request, res: Response) 
   }
 });
 
-// === SEGMENTO: ENDPOINT PANEL DE CONTROL Y GRÁFICOS CON FILTRO DE CARGO ===
+// === SEGMENTO: ENDPOINT PANEL DE CONTROL Y GRÁFICOS ===
 router.get('/telegram-solicitudes/analytics', async (req: Request, res: Response) => {
   const user = requireAuth(req, res);
   if (!user) return;
@@ -178,6 +183,10 @@ router.get('/telegram-solicitudes/analytics', async (req: Request, res: Response
     const endDate = /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) ? rawEnd : '';
     const ignoreDates = req.query.ignoreDates === 'true' || (!startDate && !endDate);
     const q = String(req.query.q || '').trim();
+    const service = enforceRoleServiceScope(
+      req,
+      String(req.query.service || 'Todos los servicios').trim()
+    );
     const estado = String(req.query.estado || 'TODOS').trim();
     const tipoSolicitud = String(req.query.tipoSolicitud || 'TODOS').trim();
     const asesor = String(req.query.asesor || 'TODOS').trim();
@@ -198,6 +207,7 @@ router.get('/telegram-solicitudes/analytics', async (req: Request, res: Response
       endDate,
       ignoreDates,
       q,
+      service,
       estado,
       tipoSolicitud,
       asesor,
@@ -217,7 +227,7 @@ router.get('/telegram-solicitudes/analytics', async (req: Request, res: Response
   }
 });
 
-// === SEGMENTO: ENDPOINT DESACOPLADO DE VALIDACIÓN DE TOKEN CON FILTRO DE CARGO ===
+// === SEGMENTO: ENDPOINT DESACOPLADO DE VALIDACIÓN DE TOKEN ===
 router.get('/telegram-solicitudes/token-stats', async (req: Request, res: Response) => {
   const user = requireAuth(req, res);
   if (!user) return;
@@ -229,6 +239,10 @@ router.get('/telegram-solicitudes/token-stats', async (req: Request, res: Respon
     const endDate = /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) ? rawEnd : '';
     const ignoreDates = req.query.ignoreDates === 'true' || (!startDate && !endDate);
     const q = String(req.query.q || '').trim();
+    const service = enforceRoleServiceScope(
+      req,
+      String(req.query.service || 'Todos los servicios').trim()
+    );
     const estado = String(req.query.estado || 'TODOS').trim();
     const tipoSolicitud = String(req.query.tipoSolicitud || 'TODOS').trim();
     const asesor = String(req.query.asesor || 'TODOS').trim();
@@ -251,6 +265,7 @@ router.get('/telegram-solicitudes/token-stats', async (req: Request, res: Respon
       endDate,
       ignoreDates,
       q,
+      service,
       estado,
       tipoSolicitud,
       asesor,
@@ -290,7 +305,7 @@ router.get('/telegram-solicitudes/by-order/:ordenId', async (req: Request, res: 
   }
 });
 
-// === SEGMENTO: ENDPOINT DE TABLA PRINCIPAL CON HOMOLOGACIÓN Y CARGO EN VIVO ===
+// === SEGMENTO: ENDPOINT DE TABLA PRINCIPAL CON HOMOLOGACIÓN Y SERVICIO EN VIVO ===
 router.get('/telegram-solicitudes/unified', async (req: Request, res: Response) => {
   const user = requireAuth(req, res);
   if (!user) return;
@@ -307,6 +322,10 @@ router.get('/telegram-solicitudes/unified', async (req: Request, res: Response) 
     const page = Math.max(1, Number(req.query.page) || 1);
     const pageSize = Math.min(100, Math.max(10, Number(req.query.pageSize) || 50));
     const q = String(req.query.q || '').trim();
+    const service = enforceRoleServiceScope(
+      req,
+      String(req.query.service || 'Todos los servicios').trim()
+    );
     const estado = String(req.query.estado || 'TODOS').trim();
     const tipoSolicitud = String(req.query.tipoSolicitud || 'TODOS').trim();
     const asesor = String(req.query.asesor || 'TODOS').trim();
@@ -335,6 +354,7 @@ router.get('/telegram-solicitudes/unified', async (req: Request, res: Response) 
       page,
       pageSize,
       q,
+      service,
       estado,
       tipoSolicitud,
       asesor,

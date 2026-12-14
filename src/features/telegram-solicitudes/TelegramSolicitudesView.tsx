@@ -80,7 +80,8 @@ export function TelegramSolicitudesView({
     globalSearch,
     ignoreDates,
     consultTrigger,
-    enableAnalytics: activeTab === 'graficos',
+    enableAnalytics: true,
+    enableTokenStats: activeTab === 'graficos',
     enableRows: activeTab === 'datos',
   });
 
@@ -131,7 +132,11 @@ export function TelegramSolicitudesView({
       <TelegramUnifiedHeader
         activeTab={activeTab}
         onChangeTab={setActiveTab}
-        filteredTotal={analyticsData?.kpis?.totalSolicitudes}
+        filteredTotal={
+          activeTab === 'datos'
+            ? (tableData?.total ?? analyticsData?.kpis?.totalSolicitudes)
+            : analyticsData?.kpis?.totalSolicitudes
+        }
         summary={summaryData}
         byCargo={analyticsData?.byCargo}
         loadingSummary={loadingSummary}
