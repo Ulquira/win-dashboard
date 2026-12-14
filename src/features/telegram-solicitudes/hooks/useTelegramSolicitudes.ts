@@ -122,6 +122,7 @@ export function useTelegramSolicitudes(params: {
     params.endDate,
     params.ignoreDates,
     debouncedQ,
+    tzOffset,
     params.consultTrigger,
   ] as const;
 
@@ -184,6 +185,7 @@ export function useTelegramSolicitudes(params: {
         endDate: params.endDate,
         ignoreDates: params.ignoreDates,
         q: debouncedQ,
+        tzOffset,
         refresh: shouldRefresh,
         signal,
       });

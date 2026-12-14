@@ -258,10 +258,13 @@ async function fetchBaseTelegramCube(params: {
   endDate: string;
   ignoreDates: boolean;
   qClean: string;
+  tzOffset: number;
   forceRefresh: boolean;
 }): Promise<BaseCubeBundle> {
-  const scopeTag = params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`;
-  const cubeKey = `tg_base_cube_v2_${scopeTag}_${params.qClean}`;
+  const scopeTag = params.ignoreDates
+    ? 'ALL'
+    : `${params.startDate}_${params.endDate}_tz${params.tzOffset}`;
+  const cubeKey = `tg_base_cube_v3_${scopeTag}_${params.qClean}`;
 
   return runSingleFlightCached(cubeKey, 90, params.forceRefresh, async () => {
     const [pool, schema] = await Promise.all([
@@ -282,7 +285,7 @@ async function fetchBaseTelegramCube(params: {
       hora: null,
       intervalMinutes: 15,
       onlyAuto: false,
-      tzOffset: 0,
+      tzOffset: params.tzOffset,
       startDate: params.startDate,
       endDate: params.endDate,
       ignoreDates: params.ignoreDates,
@@ -390,7 +393,7 @@ async function fetchBaseTelegramCube(params: {
         .slice(0, 10),
     };
 
-    const sumCacheKey = `tg_sum_v5_${scopeTag}_${params.qClean}`;
+    const sumCacheKey = `tg_sum_v6_${scopeTag}_${params.qClean}`;
     const hasScopeFilter =
       (!params.ignoreDates && Boolean(params.startDate && params.endDate)) ||
       Boolean(params.qClean);
@@ -433,7 +436,7 @@ export async function getTelegramAnalytics(params: {
         : null;
   const cargoCacheTag = cargoTarget || 'TODOS';
 
-  const outCacheKey = `tg_analytics_v10_h${hVer}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${cargoCacheTag}_${params.hora}_${intervalMinutes}_${onlyAuto}_${tzOffset}`;
+  const outCacheKey = `tg_analytics_v11_h${hVer}_${params.ignoreDates ? 'ALL' : `${params.startDate}_${params.endDate}`}_${qClean}_${params.estado}_${params.tipoSolicitud}_${params.asesor}_${cargoCacheTag}_${params.hora}_${intervalMinutes}_${onlyAuto}_${tzOffset}`;
   if (!forceRefresh) {
     const cached = queryCache.get<any>(outCacheKey);
     if (cached) return cached;
@@ -445,6 +448,7 @@ export async function getTelegramAnalytics(params: {
       endDate: params.endDate,
       ignoreDates: params.ignoreDates,
       qClean,
+      tzOffset,
       forceRefresh,
     }),
     getHomologacionResolver(false),

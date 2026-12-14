@@ -115,6 +115,7 @@ router.get('/telegram-solicitudes/summary', async (req: Request, res: Response) 
     const endDate = /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) ? rawEnd : '';
     const ignoreDates = req.query.ignoreDates === 'true' || (!startDate && !endDate);
     const q = String(req.query.q || '').trim();
+    const tzOffset = req.query.tzOffset !== undefined ? Number(req.query.tzOffset) : -5;
     const forceRefresh = req.query.refresh === 'true';
 
     const payload = await getTelegramUnifiedSummary({
@@ -122,6 +123,7 @@ router.get('/telegram-solicitudes/summary', async (req: Request, res: Response) 
       endDate,
       ignoreDates,
       q,
+      tzOffset: Number.isInteger(tzOffset) ? tzOffset : -5,
       forceRefresh,
     });
     return res.json(payload);

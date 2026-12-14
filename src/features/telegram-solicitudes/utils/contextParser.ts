@@ -100,17 +100,50 @@ export function extractSqlRowEntries(
     }));
 }
 
-// === SEGMENTO: FORMATEADORES DE FECHAS, TIEMPOS PROMEDIO Y SEMÁFORO SLA ===
-export function formatSqlDateTime(val: unknown): string {
+// === SEGMENTO: CONVERSIÓN EXACTA UTC -> HORA PERÚ (CAMBIA FECHA Y HORA AL CRUZAR MEDIANOCHE) ===
+function formatShiftedUtcMs(utcMs: number, tzOffsetHours: number): string {
+  const shifted = new Date(utcMs + tzOffsetHours * 3600_000);
+  const yyyy = shifted.getUTCFullYear();
+  const mm = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(shifted.getUTCDate()).padStart(2, '0');
+  const hh = String(shifted.getUTCHours()).padStart(2, '0');
+  const mi = String(shifted.getUTCMinutes()).padStart(2, '0');
+  const ss = String(shifted.getUTCSeconds()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss}`;
+}
+
+export function formatSqlDateTime(val: unknown, tzOffsetHours: number = -5): string {
   if (val === null || val === undefined) return '-';
   if (typeof val === 'boolean') return val ? 'true' : 'false';
-  if (val instanceof Date) return val.toISOString().replace('T', ' ').slice(0, 19);
-  if (typeof val === 'object') return JSON.stringify(val);
-  const str = String(val);
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(str)) {
-    return str.replace('T', ' ').slice(0, 19);
+  if (val instanceof Date) {
+    return Number.isNaN(val.getTime()) ? '-' : formatShiftedUtcMs(val.getTime(), tzOffsetHours);
   }
-  return str || '-';
+  if (typeof val === 'object') return JSON.stringify(val);
+
+  const str = String(val).trim();
+  if (!str) return '-';
+
+  const isoMatch = str.match(
+    /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?$/
+  );
+  if (isoMatch) {
+    const hasExplicitTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(str);
+    const utcMs = hasExplicitTz
+      ? Date.parse(str)
+      : Date.UTC(
+          Number(isoMatch[1]),
+          Number(isoMatch[2]) - 1,
+          Number(isoMatch[3]),
+          Number(isoMatch[4]),
+          Number(isoMatch[5]),
+          Number(isoMatch[6])
+        );
+    if (!Number.isNaN(utcMs)) {
+      return formatShiftedUtcMs(utcMs, tzOffsetHours);
+    }
+  }
+
+  return str;
 }
 
 export function formatDurationSeconds(sec: number | null | undefined): string {

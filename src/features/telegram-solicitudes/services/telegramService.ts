@@ -19,6 +19,7 @@ export function fetchTelegramSummary(params: {
   endDate: string;
   ignoreDates: boolean;
   q: string;
+  tzOffset?: number;
   refresh?: boolean;
   signal?: AbortSignal;
 }): Promise<TelegramSummaryResponse> {
@@ -27,6 +28,7 @@ export function fetchTelegramSummary(params: {
     endDate: params.endDate,
     ignoreDates: params.ignoreDates ? 'true' : 'false',
     q: params.q,
+    tzOffset: String(params.tzOffset ?? -5),
     refresh: params.refresh ? 'true' : 'false',
   });
   return apiFetch(`/api/telegram-solicitudes/summary?${sp.toString()}`, {

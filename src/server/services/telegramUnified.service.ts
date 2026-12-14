@@ -368,6 +368,7 @@ export function bindFilterInputs(req: sql.Request, filters: FilterOptions): void
 export function buildTableWhereSql(tblSchema: TableSchemaMap, filters: FilterOptions): string {
   const whereParts: string[] = [];
 
+  // === SEGMENTO: CORTE DE DÍA EXACTO EN HORA PERÚ (SARGABLE SOBRE ÍNDICE UTC) ===
   if (!filters.ignoreDates && filters.startDate && filters.endDate) {
     if (tblSchema.dateColActual) {
       const dCol = escBracket(tblSchema.dateColActual);
@@ -376,7 +377,7 @@ export function buildTableWhereSql(tblSchema: TableSchemaMap, filters: FilterOpt
           ? 'DATETIME'
           : 'DATETIME2';
       whereParts.push(
-        `${dCol} >= CAST(@startYmd AS ${dtCast}) AND ${dCol} < DATEADD(DAY, 1, CAST(@endYmd AS ${dtCast}))`
+        `${dCol} >= DATEADD(HOUR, -@tzOffset, CAST(@startYmd AS ${dtCast})) AND ${dCol} < DATEADD(HOUR, -@tzOffset, DATEADD(DAY, 1, CAST(@endYmd AS ${dtCast})))`
       );
     }
   }
@@ -564,15 +565,17 @@ export async function getTelegramUnifiedSummary(params: {
   endDate?: string;
   ignoreDates?: boolean;
   q?: string;
+  tzOffset?: number;
   forceRefresh?: boolean;
 }) {
   const startDate = params.startDate || '';
   const endDate = params.endDate || '';
   const ignoreDates = Boolean(params.ignoreDates);
   const qClean = cleanSearchToken(params.q || '');
+  const tzOffset = Number.isInteger(params.tzOffset) ? Number(params.tzOffset) : -5;
   const hasScopeFilter = (!ignoreDates && Boolean(startDate && endDate)) || Boolean(qClean);
 
-  const cacheKey = `tg_sum_v5_${ignoreDates ? 'ALL' : `${startDate}_${endDate}`}_${qClean}`;
+  const cacheKey = `tg_sum_v6_${ignoreDates ? 'ALL' : `${startDate}_${endDate}_tz${tzOffset}`}_${qClean}`;
   if (!params.forceRefresh) {
     const cached = queryCache.get<any>(cacheKey);
     if (cached) return cached;
@@ -590,6 +593,7 @@ export async function getTelegramUnifiedSummary(params: {
       q: qClean,
       estado: 'TODOS',
       tipoSolicitud: 'TODOS',
+      tzOffset,
       startDate,
       endDate,
       ignoreDates,
