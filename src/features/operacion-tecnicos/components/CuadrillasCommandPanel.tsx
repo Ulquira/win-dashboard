@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Building2,
   CheckCircle2,
   Clock,
   Eye,
@@ -19,7 +20,7 @@ import type {
   CrewQuickFilter,
 } from '../types/tecnicos.types';
 
-// === SEGMENTO: PROPIEDADES Y ESTILOS SÓLIDOS DE ALERTA ===
+// === SEGMENTO: PROPIEDADES Y PALETA PASTEL TRASLÚCIDA POR ESTADO ===
 interface CuadrillasCommandPanelProps {
   isOpen: boolean;
   onClose: () => void;
@@ -50,55 +51,79 @@ const URGENCY_RANK: Record<CrewOperationalState, number> = {
   SIN_ASIGNAR: 7,
 };
 
-const SOLID_TILE_THEME: Record<
+const PASTEL_TILE_THEME: Record<
   CrewOperationalState,
   {
     shortTag: string;
-    baseBgStyle: string;
+    bgRgba: string;
     borderCls: string;
+    tagCls: string;
+    timeCls: string;
+    pendingBadgeCls: string;
     blinkClass: string;
   }
 > = {
   SIN_MOVIMIENTO: {
     shortTag: 'SIN MOV.',
-    baseBgStyle: '#dc2626',
-    borderCls: 'border-rose-300',
-    blinkClass: 'noc-blink-sin-mov',
+    bgRgba: 'rgba(244, 63, 94, 0.16)',
+    borderCls: 'border-rose-300/90',
+    tagCls: 'bg-rose-600/90 text-white',
+    timeCls: 'bg-rose-500/15 text-rose-900 border border-rose-300/70',
+    pendingBadgeCls: 'bg-rose-600 text-white',
+    blinkClass: 'noc-pastel-blink-sin-mov',
   },
   PARADA: {
     shortTag: 'PARADA',
-    baseBgStyle: '#d97706',
-    borderCls: 'border-amber-300',
-    blinkClass: 'noc-blink-parada',
+    bgRgba: 'rgba(245, 158, 11, 0.17)',
+    borderCls: 'border-amber-300/90',
+    tagCls: 'bg-amber-500/90 text-white',
+    timeCls: 'bg-amber-500/15 text-amber-900 border border-amber-300/70',
+    pendingBadgeCls: 'bg-amber-600 text-white',
+    blinkClass: 'noc-pastel-blink-parada',
   },
   EN_EJECUCION: {
     shortTag: 'EN RUTA',
-    baseBgStyle: '#0284c7',
-    borderCls: 'border-sky-400',
+    bgRgba: 'rgba(14, 165, 233, 0.14)',
+    borderCls: 'border-sky-300/80',
+    tagCls: 'bg-sky-600/85 text-white',
+    timeCls: 'bg-sky-500/15 text-sky-900 border border-sky-300/60',
+    pendingBadgeCls: 'bg-sky-700 text-white',
     blinkClass: '',
   },
   PROGRAMADA: {
     shortTag: 'TRAMO',
-    baseBgStyle: '#4f46e5',
-    borderCls: 'border-indigo-400',
+    bgRgba: 'rgba(99, 102, 241, 0.14)',
+    borderCls: 'border-indigo-300/80',
+    tagCls: 'bg-indigo-600/85 text-white',
+    timeCls: 'bg-indigo-500/15 text-indigo-900 border border-indigo-300/60',
+    pendingBadgeCls: 'bg-indigo-700 text-white',
     blinkClass: '',
   },
   COMPLETADA: {
     shortTag: 'COMPLETA',
-    baseBgStyle: '#059669',
-    borderCls: 'border-emerald-400',
+    bgRgba: 'rgba(16, 185, 129, 0.15)',
+    borderCls: 'border-emerald-300/85',
+    tagCls: 'bg-emerald-600/85 text-white',
+    timeCls: 'bg-emerald-500/15 text-emerald-900 border border-emerald-300/60',
+    pendingBadgeCls: 'bg-emerald-700 text-white',
     blinkClass: '',
   },
   SOLO_QUIEBRES: {
     shortTag: 'SIN PEND.',
-    baseBgStyle: '#475569',
-    borderCls: 'border-slate-400',
+    bgRgba: 'rgba(100, 116, 139, 0.13)',
+    borderCls: 'border-slate-300/80',
+    tagCls: 'bg-slate-600/85 text-white',
+    timeCls: 'bg-slate-500/15 text-slate-700 border border-slate-300/60',
+    pendingBadgeCls: 'bg-slate-700 text-white',
     blinkClass: '',
   },
   SIN_ASIGNAR: {
     shortTag: 'SIN TÉC.',
-    baseBgStyle: '#7c3aed',
-    borderCls: 'border-violet-400',
+    bgRgba: 'rgba(139, 92, 246, 0.14)',
+    borderCls: 'border-violet-300/85',
+    tagCls: 'bg-violet-600/85 text-white',
+    timeCls: 'bg-violet-500/15 text-violet-900 border border-violet-300/60',
+    pendingBadgeCls: 'bg-violet-700 text-white',
     blinkClass: '',
   },
 };
@@ -182,7 +207,7 @@ function resolveCrewDuration(
   return { mins: 0, label: '--' };
 }
 
-// === SEGMENTO: COMPONENTE MURO COMPACTO DE ALERTAS NOC ===
+// === SEGMENTO: COMPONENTE MURO COMPACTO PASTEL TRASLÚCIDO DE CUADRILLAS ===
 export function CuadrillasCommandPanel({
   isOpen,
   onClose,
@@ -223,7 +248,7 @@ export function CuadrillasCommandPanel({
     return c.estado_operativo;
   };
 
-  // === SEGMENTO: MÉTRICAS DE CABECERA Y PARTNERS CRÍTICOS ===
+  // === SEGMENTO: MÉTRICAS DE CABECERA Y LISTA COMPLETA DE TODOS LOS PARTNERS ===
   const scopeStats = useMemo(() => {
     const needle = localSearch.trim().toLowerCase();
     let sinMov = 0;
@@ -233,9 +258,16 @@ export function CuadrillasCommandPanel({
     let completas = 0;
     let totalReal = 0;
 
-    const partnerAlertMap = new Map<
+    const partnerSummaryMap = new Map<
       string,
-      { partner: string; sinMov: number; paradas: number; pendientesOts: number }
+      {
+        partner: string;
+        totalCrews: number;
+        sinMov: number;
+        paradas: number;
+        enRuta: number;
+        totalOts: number;
+      }
     >();
 
     for (const c of allCrews) {
@@ -257,32 +289,42 @@ export function CuadrillasCommandPanel({
         c.estado_operativo === 'PARADA' &&
         Number(c.en_curso || 0) === 0 &&
         Number(c.agendadas || 0) > 0;
+      const isEnRuta =
+        c.estado_operativo === 'EN_EJECUCION' || Number(c.en_curso || 0) > 0;
 
-      if (isRealSinMov || isRealParada) {
-        const pNode = partnerAlertMap.get(c.partner) || {
-          partner: c.partner,
-          sinMov: 0,
-          paradas: 0,
-          pendientesOts: 0,
-        };
-        if (isRealSinMov) pNode.sinMov++;
-        if (isRealParada) pNode.paradas++;
-        pNode.pendientesOts += Number(c.agendadas || 0);
-        partnerAlertMap.set(c.partner, pNode);
-      }
+      // Acumular TODOS los partners activos en el filtro actual (con o sin alertas)
+      const pName = c.partner || 'SIN PARTNER';
+      const pNode = partnerSummaryMap.get(pName) || {
+        partner: pName,
+        totalCrews: 0,
+        sinMov: 0,
+        paradas: 0,
+        enRuta: 0,
+        totalOts: 0,
+      };
+      pNode.totalCrews += 1;
+      pNode.totalOts += Number(c.total || 0);
+      if (isRealSinMov) pNode.sinMov += 1;
+      if (isRealParada) pNode.paradas += 1;
+      if (isEnRuta) pNode.enRuta += 1;
+      partnerSummaryMap.set(pName, pNode);
 
       if (partnerFilter !== 'TODOS' && c.partner !== partnerFilter) continue;
 
       totalReal++;
       if (isRealSinMov) sinMov++;
       else if (isRealParada) paradas++;
-      else if (c.estado_operativo === 'EN_EJECUCION' || Number(c.en_curso || 0) > 0) enRuta++;
+      else if (isEnRuta) enRuta++;
       else if (c.estado_operativo === 'PROGRAMADA') espera++;
       else if (c.estado_operativo === 'COMPLETADA') completas++;
     }
 
-    const alertPartners = Array.from(partnerAlertMap.values()).sort(
-      (a, b) => b.sinMov - a.sinMov || b.paradas - a.paradas || b.pendientesOts - a.pendientesOts
+    const allPartnersList = Array.from(partnerSummaryMap.values()).sort(
+      (a, b) =>
+        b.sinMov - a.sinMov ||
+        b.paradas - a.paradas ||
+        b.totalCrews - a.totalCrews ||
+        a.partner.localeCompare(b.partner, 'es')
     );
 
     return {
@@ -293,7 +335,7 @@ export function CuadrillasCommandPanel({
       espera,
       completas,
       totalReal,
-      alertPartners,
+      allPartnersList,
     };
   }, [allCrews, zonaFilter, estadoFilter, localSearch, partnerFilter]);
 
@@ -356,43 +398,55 @@ export function CuadrillasCommandPanel({
 
   return (
     <div
-      className="fixed inset-0 z-40 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4"
+      className="fixed inset-0 z-40 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4"
       onClick={onClose}
     >
-      {/* KEYFRAMES TÁCTICOS DE ALTO CONTRASTE PARA SIN MOVIMIENTO Y PARADA */}
+      {/* KEYFRAMES PASTELES TRASLÚCIDOS PARA SIN MOVIMIENTO Y PARADA */}
       <style>{`
-        @keyframes nocBlinkSinMov {
-          0%, 100% { background-color: #dc2626; box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7); }
-          50% { background-color: #991b1b; box-shadow: 0 0 14px 3px rgba(244, 63, 94, 0.85); }
+        @keyframes nocPastelBlinkSinMov {
+          0%, 100% {
+            background-color: rgba(244, 63, 94, 0.13);
+            box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.15);
+          }
+          50% {
+            background-color: rgba(244, 63, 94, 0.34);
+            box-shadow: 0 0 14px 2px rgba(244, 63, 94, 0.36);
+          }
         }
-        @keyframes nocBlinkParada {
-          0%, 100% { background-color: #d97706; box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.6); }
-          50% { background-color: #b45309; box-shadow: 0 0 12px 2px rgba(251, 191, 36, 0.8); }
+        @keyframes nocPastelBlinkParada {
+          0%, 100% {
+            background-color: rgba(245, 158, 11, 0.13);
+            box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.15);
+          }
+          50% {
+            background-color: rgba(245, 158, 11, 0.34);
+            box-shadow: 0 0 12px 2px rgba(245, 158, 11, 0.34);
+          }
         }
-        .noc-blink-sin-mov {
-          animation: nocBlinkSinMov 1.05s ease-in-out infinite;
+        .noc-pastel-blink-sin-mov {
+          animation: nocPastelBlinkSinMov 1.15s ease-in-out infinite;
         }
-        .noc-blink-parada {
-          animation: nocBlinkParada 1.35s ease-in-out infinite;
+        .noc-pastel-blink-parada {
+          animation: nocPastelBlinkParada 1.45s ease-in-out infinite;
         }
       `}</style>
 
       <div
-        className="w-full max-w-[1440px] max-h-[94vh] bg-slate-900 text-white border border-slate-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-[1440px] max-h-[94vh] bg-white border border-slate-200 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* === SEGMENTO: CABECERA COMPACTA DEL PANEL DE ALERTAS === */}
-        <div className="px-4 py-3 border-b border-slate-800 space-y-2.5 shrink-0 bg-slate-950/90">
+        <div className="px-4 py-3 border-b border-slate-200/80 space-y-2.5 shrink-0 bg-white">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="p-1.5 rounded-lg bg-rose-600 text-white">
+              <span className="p-1.5 rounded-xl bg-rose-100 text-rose-600 border border-rose-200">
                 <Siren size={16} />
               </span>
-              <h3 className="text-sm font-black tracking-tight text-white uppercase">
+              <h3 className="text-sm font-black tracking-tight text-slate-900 uppercase">
                 Muro de Alertas de Cuadrillas
               </h3>
               {limaHoraCorte && (
-                <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-300 tabular-nums">
+                <span className="px-2 py-0.5 rounded-lg bg-slate-100 border border-slate-200 text-[10px] font-bold text-slate-600 tabular-nums">
                   Corte {limaHoraCorte}
                 </span>
               )}
@@ -400,7 +454,7 @@ export function CuadrillasCommandPanel({
                 <button
                   type="button"
                   onClick={() => onChangePartnerFilter('TODOS')}
-                  className="px-2 py-0.5 rounded-md bg-[#FF5500] text-white text-[10.5px] font-extrabold cursor-pointer"
+                  className="px-2.5 py-0.5 rounded-lg bg-[#FFF0E5] text-[#FF5500] border border-orange-200 text-[10.5px] font-extrabold cursor-pointer"
                 >
                   {partnerFilter} ✕
                 </button>
@@ -408,21 +462,21 @@ export function CuadrillasCommandPanel({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
-              <div className="flex items-center bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1 w-48 focus-within:border-[#FF5500]">
+              <div className="flex items-center bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1 w-48 focus-within:border-[#FF5500]">
                 <Search size={12} className="text-slate-400 mr-1.5 shrink-0" />
                 <input
                   type="text"
                   placeholder="Buscar cuadrilla o partner..."
                   value={localSearch}
                   onChange={(e) => onChangeLocalSearch(e.target.value)}
-                  className="bg-transparent text-[11px] text-white placeholder-slate-500 focus:outline-none w-full"
+                  className="bg-transparent text-[11px] text-slate-800 placeholder-slate-400 focus:outline-none w-full"
                 />
               </div>
 
               <select
                 value={sortMode}
                 onChange={(e) => setSortMode(e.target.value as CardSortMode)}
-                className="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1 text-[11px] font-bold text-slate-200 focus:outline-none focus:border-[#FF5500]"
+                className="bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1 text-[11px] font-bold text-slate-700 focus:outline-none focus:border-[#FF5500]"
               >
                 <option value="URGENCIA">Prioridad + Tiempo</option>
                 <option value="TIEMPO">Mayor tiempo en estado</option>
@@ -435,8 +489,8 @@ export function CuadrillasCommandPanel({
                 title="Activar o pausar el parpadeo de alertas"
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border text-[10.5px] font-bold cursor-pointer transition ${
                   blinkEnabled
-                    ? 'bg-rose-600/20 border-rose-500/60 text-rose-300'
-                    : 'bg-slate-800 border-slate-700 text-slate-400'
+                    ? 'bg-rose-50 border-rose-200 text-rose-700'
+                    : 'bg-slate-100 border-slate-200 text-slate-500'
                 }`}
               >
                 <Eye size={12} />
@@ -446,7 +500,7 @@ export function CuadrillasCommandPanel({
               <button
                 type="button"
                 onClick={onClose}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[11px] transition cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] transition cursor-pointer"
               >
                 <X size={13} />
                 <span>Cerrar</span>
@@ -454,7 +508,7 @@ export function CuadrillasCommandPanel({
             </div>
           </div>
 
-          {/* === SEGMENTO: FILTROS SEMÁFORO COMPACTOS === */}
+          {/* === SEGMENTO: FILTROS SEMÁFORO PASTELES === */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] tabular-nums">
             <div className="flex flex-wrap items-center gap-1.5">
               <button
@@ -462,8 +516,8 @@ export function CuadrillasCommandPanel({
                 onClick={() => handlePillClick('TODAS', 'ALERTAS')}
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-extrabold border transition cursor-pointer ${
                   quickFilter === 'TODAS' && actionScope === 'ALERTAS'
-                    ? 'bg-white text-slate-950 border-white'
-                    : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200/70'
                 }`}
               >
                 <Flame size={12} className="text-[#FF5500]" />
@@ -475,8 +529,8 @@ export function CuadrillasCommandPanel({
                 onClick={() => handlePillClick('SIN_MOVIMIENTO')}
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-extrabold border transition cursor-pointer ${
                   quickFilter === 'SIN_MOVIMIENTO'
-                    ? 'bg-rose-600 text-white border-rose-300 ring-2 ring-rose-400/50'
-                    : 'bg-rose-950/80 text-rose-200 border-rose-700 hover:bg-rose-900'
+                    ? 'bg-rose-600 text-white border-rose-600 shadow-2xs'
+                    : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
                 }`}
               >
                 <UserX size={12} />
@@ -488,8 +542,8 @@ export function CuadrillasCommandPanel({
                 onClick={() => handlePillClick('PARADA')}
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-extrabold border transition cursor-pointer ${
                   quickFilter === 'PARADA'
-                    ? 'bg-amber-500 text-white border-amber-200 ring-2 ring-amber-400/50'
-                    : 'bg-amber-950/80 text-amber-200 border-amber-700 hover:bg-amber-900'
+                    ? 'bg-amber-500 text-white border-amber-500 shadow-2xs'
+                    : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
                 }`}
               >
                 <AlertTriangle size={12} />
@@ -501,8 +555,8 @@ export function CuadrillasCommandPanel({
                 onClick={() => handlePillClick('EN_EJECUCION')}
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-bold border transition cursor-pointer ${
                   quickFilter === 'EN_EJECUCION'
-                    ? 'bg-sky-600 text-white border-sky-300'
-                    : 'bg-sky-950/70 text-sky-200 border-sky-800 hover:bg-sky-900'
+                    ? 'bg-sky-600 text-white border-sky-600 shadow-2xs'
+                    : 'bg-sky-50 text-sky-800 border-sky-200 hover:bg-sky-100'
                 }`}
               >
                 <Navigation size={12} />
@@ -514,8 +568,8 @@ export function CuadrillasCommandPanel({
                 onClick={() => handlePillClick('PROGRAMADA')}
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-bold border transition cursor-pointer ${
                   quickFilter === 'PROGRAMADA'
-                    ? 'bg-indigo-600 text-white border-indigo-300'
-                    : 'bg-indigo-950/70 text-indigo-200 border-indigo-800 hover:bg-indigo-900'
+                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                    : 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100'
                 }`}
               >
                 <Timer size={12} />
@@ -527,8 +581,8 @@ export function CuadrillasCommandPanel({
                 onClick={() => handlePillClick('COMPLETADA')}
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-bold border transition cursor-pointer ${
                   quickFilter === 'COMPLETADA'
-                    ? 'bg-emerald-600 text-white border-emerald-300'
-                    : 'bg-emerald-950/70 text-emerald-200 border-emerald-800 hover:bg-emerald-900'
+                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                    : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
                 }`}
               >
                 <CheckCircle2 size={12} />
@@ -540,8 +594,8 @@ export function CuadrillasCommandPanel({
                 onClick={() => handlePillClick('TODAS', 'TODAS')}
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-bold border transition cursor-pointer ${
                   quickFilter === 'TODAS' && actionScope === 'TODAS'
-                    ? 'bg-[#FF5500] text-white border-orange-300'
-                    : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+                    ? 'bg-[#FF5500] text-white border-[#FF5500] shadow-2xs'
+                    : 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200/70'
                 }`}
               >
                 <Wrench size={12} />
@@ -549,38 +603,71 @@ export function CuadrillasCommandPanel({
               </button>
             </div>
 
-            <span className="text-[10px] text-slate-400">
+            <span className="text-[10px] text-slate-400 font-medium">
               T=Total • F=Fin • R=Ruta • P=Pendientes
             </span>
           </div>
 
-          {/* === SEGMENTO: CINTA COMPACTA DE PARTNERS CON ALERTAS === */}
-          {scopeStats.alertPartners.length > 0 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 text-[10.5px] tabular-nums">
-              <span className="text-[9.5px] font-black uppercase text-slate-400 shrink-0">
-                Partners:
+          {/* === SEGMENTO: LISTA COMPLETA DE TODOS LOS PARTNERS ACTIVOS === */}
+          {scopeStats.allPartnersList.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 max-h-24 overflow-y-auto pt-1 border-t border-slate-100 text-[10.5px] tabular-nums">
+              <span className="inline-flex items-center gap-1 text-[9.5px] font-black uppercase text-slate-400 mr-1">
+                <Building2 size={11} className="text-[#FF5500]" />
+                Partners ({scopeStats.allPartnersList.length}):
               </span>
-              {scopeStats.alertPartners.slice(0, 16).map((p) => {
+
+              <button
+                type="button"
+                onClick={() => onChangePartnerFilter('TODOS')}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border font-bold transition cursor-pointer ${
+                  partnerFilter === 'TODOS'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <span>Todos</span>
+              </button>
+
+              {scopeStats.allPartnersList.map((p) => {
                 const isSelected = partnerFilter === p.partner;
+                const hasAlerts = p.sinMov > 0 || p.paradas > 0;
                 return (
                   <button
                     key={p.partner}
                     type="button"
                     onClick={() => onChangePartnerFilter(isSelected ? 'TODOS' : p.partner)}
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border font-bold shrink-0 transition cursor-pointer ${
+                    title={`${p.partner}: ${p.totalCrews} cuadrillas (${p.totalOts} OTs) • Sin mov: ${p.sinMov} • Paradas: ${p.paradas}`}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border font-bold transition cursor-pointer ${
                       isSelected
-                        ? 'bg-[#FF5500] text-white border-orange-300'
-                        : 'bg-slate-900 text-slate-200 border-slate-700 hover:bg-slate-800'
+                        ? 'bg-[#FF5500] text-white border-[#FF5500] shadow-2xs'
+                        : hasAlerts
+                          ? 'bg-rose-50/60 text-slate-800 border-rose-200 hover:bg-rose-100/60'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                     }`}
                   >
                     <span>{p.partner}</span>
+                    <span
+                      className={`text-[9.5px] font-semibold ${
+                        isSelected ? 'text-white/90' : 'text-slate-400'
+                      }`}
+                    >
+                      ({p.totalCrews})
+                    </span>
                     {p.sinMov > 0 && (
-                      <span className="px-1 rounded bg-rose-600 text-white text-[9px] font-black">
+                      <span
+                        className={`px-1 rounded text-[9px] font-black ${
+                          isSelected ? 'bg-white text-rose-700' : 'bg-rose-500/90 text-white'
+                        }`}
+                      >
                         {p.sinMov}
                       </span>
                     )}
                     {p.paradas > 0 && (
-                      <span className="px-1 rounded bg-amber-500 text-slate-950 text-[9px] font-black">
+                      <span
+                        className={`px-1 rounded text-[9px] font-black ${
+                          isSelected ? 'bg-white/90 text-amber-800' : 'bg-amber-400/90 text-amber-950'
+                        }`}
+                      >
                         {p.paradas}
                       </span>
                     )}
@@ -591,12 +678,12 @@ export function CuadrillasCommandPanel({
           )}
         </div>
 
-        {/* === SEGMENTO: GRILLA ULTRA-COMPACTA DE BLOQUES SÓLIDOS DE COLOR === */}
-        <div className="flex-1 overflow-y-auto p-3 bg-slate-900 space-y-3">
+        {/* === SEGMENTO: GRILLA COMPACTA DE TARJETAS PASTELES TRASLÚCIDAS === */}
+        <div className="flex-1 overflow-y-auto p-3.5 bg-slate-50/70 space-y-3">
           {displayedCards.length > 0 ? (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5">
               {displayedCards.map(({ crew, visualState, durationLabel }) => {
-                const theme = SOLID_TILE_THEME[visualState] || SOLID_TILE_THEME.EN_EJECUCION;
+                const theme = PASTEL_TILE_THEME[visualState] || PASTEL_TILE_THEME.EN_EJECUCION;
                 const animCls = blinkEnabled ? theme.blinkClass : '';
 
                 return (
@@ -604,41 +691,45 @@ export function CuadrillasCommandPanel({
                     key={crew.cuadrilla}
                     type="button"
                     onClick={() => onSelectCrew(crew)}
-                    style={{ backgroundColor: theme.baseBgStyle }}
+                    style={!animCls ? { backgroundColor: theme.bgRgba } : undefined}
                     title={`${crew.cuadrilla} (${crew.partner} • ${crew.zona})\n${crew.motivo_parada || ''}`}
-                    className={`text-left rounded-xl border ${theme.borderCls} ${animCls} px-2.5 py-2 text-white transition transform hover:scale-[1.02] hover:brightness-110 cursor-pointer flex flex-col justify-between gap-1.5 min-h-[76px]`}
+                    className={`text-left rounded-xl border backdrop-blur-xs ${theme.borderCls} ${animCls} px-2.5 py-2 transition transform hover:scale-[1.015] hover:shadow-md cursor-pointer flex flex-col justify-between gap-1.5 min-h-[78px]`}
                   >
-                    {/* Fila 1: Partner/Zona + Tiempo en el estado */}
+                    {/* Fila 1: Partner/Zona + Tiempo en estado */}
                     <div className="flex items-center justify-between gap-1 w-full">
-                      <span className="text-[9px] font-extrabold uppercase tracking-tight text-white/85 truncate">
+                      <span className="text-[9px] font-extrabold uppercase tracking-tight text-slate-600 truncate">
                         {crew.partner} • {crew.zona}
                       </span>
-                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-black/30 text-white text-[9.5px] font-black tabular-nums shrink-0">
+                      <span
+                        className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-md text-[9.5px] font-black tabular-nums shrink-0 ${theme.timeCls}`}
+                      >
                         <Clock size={9} />
                         <span>{durationLabel}</span>
                       </span>
                     </div>
 
-                    {/* Fila 2: Nombre compacto de cuadrilla */}
-                    <div className="text-[11px] font-black leading-tight text-white line-clamp-1 w-full">
+                    {/* Fila 2: Nombre de la cuadrilla */}
+                    <div className="text-[11px] font-extrabold leading-tight text-slate-900 line-clamp-1 w-full">
                       {crew.cuadrilla}
                     </div>
 
                     {/* Fila 3: Etiqueta de Estado + Contadores T / F / R / P */}
-                    <div className="flex items-center justify-between gap-1 pt-0.5 border-t border-white/20 w-full text-[9.5px] tabular-nums">
-                      <span className="px-1.5 py-0.2 rounded bg-black/25 font-black text-[8.5px] uppercase tracking-wide shrink-0">
+                    <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-900/10 w-full text-[9.5px] tabular-nums">
+                      <span
+                        className={`px-1.5 py-0.2 rounded-md font-extrabold text-[8.5px] uppercase tracking-wide shrink-0 ${theme.tagCls}`}
+                      >
                         {theme.shortTag}
                       </span>
 
-                      <div className="flex items-center gap-1 font-bold text-white/95">
+                      <div className="flex items-center gap-1 font-bold text-slate-700">
                         <span>T:{crew.total}</span>
                         <span>F:{crew.finalizadas}</span>
                         {crew.en_curso > 0 && <span>R:{crew.en_curso}</span>}
                         <span
                           className={
                             crew.agendadas > 0
-                              ? 'px-1 rounded bg-white text-slate-950 font-black'
-                              : 'opacity-75'
+                              ? `px-1 rounded font-black ${theme.pendingBadgeCls}`
+                              : 'opacity-65'
                           }
                         >
                           P:{crew.agendadas}
@@ -650,21 +741,21 @@ export function CuadrillasCommandPanel({
               })}
             </div>
           ) : (
-            <div className="py-12 text-center text-xs text-slate-400 bg-slate-950/50 rounded-xl border border-slate-800">
+            <div className="py-12 text-center text-xs text-slate-400 bg-white rounded-xl border border-slate-100">
               No hay cuadrillas en este estado o filtro seleccionado.
             </div>
           )}
 
           {prioritizedCards.length > visibleLimit && (
-            <div className="flex items-center justify-between pt-2 border-t border-slate-800 text-xs text-slate-400">
+            <div className="flex items-center justify-between pt-2 border-t border-slate-200/80 text-xs text-slate-500">
               <span>
-                Mostrando <strong className="text-white">{fmt(displayedCards.length)}</strong> de{' '}
-                <strong className="text-white">{fmt(prioritizedCards.length)}</strong> cuadrillas
+                Mostrando <strong className="text-slate-900">{fmt(displayedCards.length)}</strong> de{' '}
+                <strong className="text-slate-900">{fmt(prioritizedCards.length)}</strong> cuadrillas
               </span>
               <button
                 type="button"
                 onClick={() => setVisibleLimit((prev) => prev + 48)}
-                className="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-[#FF5500] text-white font-bold text-xs transition cursor-pointer"
+                className="px-3.5 py-1.5 rounded-xl bg-white hover:bg-[#FFF0E5] border border-slate-200 text-slate-700 hover:text-[#FF5500] font-bold text-xs transition cursor-pointer"
               >
                 Ver más (+48)
               </button>
