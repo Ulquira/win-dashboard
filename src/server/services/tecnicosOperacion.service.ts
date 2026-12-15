@@ -726,6 +726,7 @@ export async function queryTecnicosOperacion(
         maxActHm: null as string | null,
         activeStartMin: null as number | null,
         activeOrderId: null as number | null,
+        minDueTramoStartMin: null as number | null,
         duePendientesHoy: 0,
         futurePendientesHoy: 0,
         minFutureTramoStartMin: null as number | null,
@@ -778,6 +779,10 @@ export async function queryTecnicosOperacion(
           }
         } else {
           cNode.duePendientesHoy++;
+          const dueStartMin = o.fecha_sol < todayYmd ? 480 : (tramoWin.startMin ?? 480);
+          if (cNode.minDueTramoStartMin === null || dueStartMin < cNode.minDueTramoStartMin) {
+            cNode.minDueTramoStartMin = dueStartMin;
+          }
         }
       }
     }
@@ -793,7 +798,13 @@ export async function queryTecnicosOperacion(
       }
       if (category === 'CURSO') {
         cNode.activeOrderId = oid;
-        if (arrivalObj) cNode.activeStartMin = arrivalObj.minutes;
+        const cursoRef = arrivalObj?.minutes ?? histParsed.lastChange?.minutes ?? null;
+        if (
+          cursoRef !== null &&
+          (cNode.activeStartMin === null || cursoRef > cNode.activeStartMin)
+        ) {
+          cNode.activeStartMin = cursoRef;
+        }
       }
 
       if (tramoWin.isFirstTramo) {
@@ -928,16 +939,24 @@ export async function queryTecnicosOperacion(
       | 'SIN_ASIGNAR' = 'EN_EJECUCION';
     let motivoParada: string | null = null;
     let minutosInactividad: number | null = null;
+    let minutosEnEstado: number | null = null;
+    let tiempoEstadoLabel: string | null = null;
     let tieneAsistencia = false;
 
-    // === SEGMENTO: RESPETAR VENTANA HORARIA FUTURA ANTES DE MARCAR SIN MOVIMIENTO O PARADA ===
+    const fmtElapsed = (mins: number): string => {
+      if (mins < 60) return `${mins}m`;
+      const h = Math.floor(mins / 60);
+      const m = mins % 60;
+      return m > 0 ? `${h}h ${String(m).padStart(2, '0')}m` : `${h}h`;
+    };
+
+    // === SEGMENTO: CLASIFICACIÓN OPERATIVA Y CÁLCULO DE TIEMPO EN ESTADO ===
     if (c.is_unassigned) {
       estadoOperativo = 'SIN_ASIGNAR';
       motivoParada = `${c.total} órdenes en bolsa sin técnico asignado`;
     } else {
       totalRealCrews++;
       allPartnersSet.add(c.partner);
-      // === SEGMENTO: SIN MOVIMIENTO SOLO APLICA SI TIENE BOLETAS PENDIENTES POR GESTIONAR ===
       const salioACampo = c.finalizadas > 0 || c.en_curso > 0 || c.minStartMin !== null;
       const soloTieneTramoFuturo =
         c.agendadas > 0 && c.duePendientesHoy === 0 && c.futurePendientesHoy > 0;
@@ -947,11 +966,25 @@ export async function queryTecnicosOperacion(
       if (!salioACampo) {
         if (soloTieneTramoFuturo) {
           estadoOperativo = 'PROGRAMADA';
+          const waitMin =
+            isLiveToday && c.minFutureTramoStartMin !== null
+              ? Math.max(0, c.minFutureTramoStartMin - nowMinutes)
+              : null;
+          minutosEnEstado = waitMin;
+          tiempoEstadoLabel =
+            waitMin !== null && waitMin > 0
+              ? `En ${fmtElapsed(waitMin)}`
+              : c.minFutureTramoLabel || 'Próx. tramo';
           motivoParada = `Agenda programada para tramo ${c.minFutureTramoLabel || 'posterior'} (${c.futurePendientesHoy} OTs)`;
           kpiAsistencia++;
           kpiProgramadas++;
         } else if (c.duePendientesHoy > 0) {
           estadoOperativo = 'SIN_MOVIMIENTO';
+          const refDueStart = c.minDueTramoStartMin ?? 480;
+          if (isLiveToday && nowMinutes >= refDueStart) {
+            minutosEnEstado = Math.max(1, nowMinutes - refDueStart);
+            tiempoEstadoLabel = fmtElapsed(minutosEnEstado);
+          }
           motivoParada = `Sin salida a campo (${c.duePendientesHoy} ${
             c.duePendientesHoy === 1 ? 'pendiente exigible' : 'pendientes exigibles'
           })`;
@@ -967,28 +1000,55 @@ export async function queryTecnicosOperacion(
         }
       } else {
         kpiAsistencia++;
+        const refLastAct = c.maxActMin ?? c.minStartMin;
         const idleSinceLastMin =
-          isLiveToday && c.en_curso === 0 && c.maxActMin !== null
-            ? Math.max(0, nowMinutes - c.maxActMin)
+          isLiveToday && c.en_curso === 0 && refLastAct !== null
+            ? Math.max(1, nowMinutes - refLastAct)
             : null;
 
         if (c.en_curso > 0) {
           estadoOperativo = 'EN_EJECUCION';
+          const refCurso = c.activeStartMin ?? c.maxActMin ?? c.minStartMin;
+          if (isLiveToday && refCurso !== null && nowMinutes >= refCurso) {
+            minutosEnEstado = Math.max(1, nowMinutes - refCurso);
+            tiempoEstadoLabel = fmtElapsed(minutosEnEstado);
+          }
           kpiEnEjecucion++;
         } else if (c.duePendientesHoy > 0) {
           estadoOperativo = 'PARADA';
           minutosInactividad = idleSinceLastMin;
+          minutosEnEstado = idleSinceLastMin;
+          if (idleSinceLastMin !== null) {
+            tiempoEstadoLabel = fmtElapsed(idleSinceLastMin);
+          }
           motivoParada =
             idleSinceLastMin !== null && idleSinceLastMin > 0
-              ? `Detenida hace ${idleSinceLastMin} min (${c.duePendientesHoy} pendientes del tramo)`
+              ? `Detenida hace ${fmtElapsed(idleSinceLastMin)} (${c.duePendientesHoy} pendientes)`
               : `Con ${c.duePendientesHoy} OT pendientes exigibles sin activar en ruta`;
           kpiParadas++;
         } else if (c.futurePendientesHoy > 0) {
           estadoOperativo = 'PROGRAMADA';
-          motivoParada = `En espera de siguiente tramo ${c.minFutureTramoLabel || ''} (${c.futurePendientesHoy} OTs)`;
+          const waitMin =
+            isLiveToday && c.minFutureTramoStartMin !== null
+              ? Math.max(0, c.minFutureTramoStartMin - nowMinutes)
+              : null;
+          minutosEnEstado = idleSinceLastMin ?? waitMin;
+          tiempoEstadoLabel =
+            waitMin !== null && waitMin > 0
+              ? `En ${fmtElapsed(waitMin)}`
+              : idleSinceLastMin !== null
+                ? fmtElapsed(idleSinceLastMin)
+                : null;
+          motivoParada = `En espera de tramo ${c.minFutureTramoLabel || ''} (${c.futurePendientesHoy} OTs)`;
           kpiProgramadas++;
         } else {
           estadoOperativo = 'COMPLETADA';
+          minutosEnEstado = idleSinceLastMin;
+          if (idleSinceLastMin !== null) {
+            tiempoEstadoLabel = `Hace ${fmtElapsed(idleSinceLastMin)}`;
+          } else if (c.maxActHm) {
+            tiempoEstadoLabel = c.maxActHm;
+          }
           kpiCompletadas++;
         }
       }
@@ -1063,6 +1123,8 @@ export async function queryTecnicosOperacion(
       estado_operativo: estadoOperativo,
       motivo_parada: motivoParada,
       minutos_inactividad: minutosInactividad,
+      minutos_en_estado: minutosEnEstado,
+      tiempo_estado_label: tiempoEstadoLabel,
       primer_inicio_hm: c.minStartHm,
       ultima_actividad_hm: c.maxActHm,
       total: c.total,

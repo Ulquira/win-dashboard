@@ -205,6 +205,7 @@ export function OperacionTecnicosView({
       <CuadrillasCommandPanel
         isOpen={commandPanelOpen}
         onClose={() => setCommandPanelOpen(false)}
+        limaHoraCorte={data?.meta?.limaHoraCorte}
         allCrews={allCrews}
         filteredCrews={filteredCrews}
         quickFilter={quickFilter}

@@ -76,6 +76,8 @@ export interface CrewItem {
   estado_operativo: CrewOperationalState;
   motivo_parada: string | null;
   minutos_inactividad: number | null;
+  minutos_en_estado?: number | null;
+  tiempo_estado_label?: string | null;
   primer_inicio_hm: string | null;
   ultima_actividad_hm: string | null;
   total: number;
