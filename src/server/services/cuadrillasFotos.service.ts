@@ -506,52 +506,32 @@ export async function listCuadrillasFotos(params: {
   };
 }
 
-// === SEGMENTO: PROMPT MULTIMODAL CON PLANTILLA OFICIAL WIN + NANO BANANA 3 ===
+// === SEGMENTO: PROMPT ANCLADO AL SUJETO REAL (IMAGEN 1 SIEMPRE ES EL TÉCNICO) ===
 function buildMultimodalPrompt(opts: {
-  hasModeloCarnet: boolean;
   hasKitLogos: boolean;
   mode: TemplateEnhanceMode;
   notasExtra: string;
 }): string {
-  const refInstructions: string[] = [];
+  const extraBlock = opts.notasExtra ? `\nEXTRA STUDIO GUIDANCE:\n- ${opts.notasExtra}` : '';
 
-  if (opts.hasModeloCarnet) {
-    refInstructions.push(
-      `- REFERENCE_FRAMING_PORTRAIT shows the exact target corporate ID crop (chest-up, head/helmet to mid-chest, centered, pure #FFFFFF background, clean studio lighting). Match this exact framing proportion and composition, NEVER copying the reference person's face.`
-    );
-  }
-  if (opts.hasKitLogos) {
-    refInstructions.push(
-      `- REFERENCE_WIN_UNIFORM_AND_LOGOS shows the official WIN uniform and exact lowercase rounded white "win" logo typography on the orange safety helmet (#FF5500), orange multi-pocket vest with white "win" logo on chest, dark grey long-sleeve shirt underneath, and orange WIN ID lanyard.`
-    );
+  if (opts.mode !== 'HOMOLOGAR_UNIFORME_WIN') {
+    return `${TECHNICIAN_ID_PHOTO_PROMPT}${extraBlock}`;
   }
 
-  const clothingRule =
-    opts.mode === 'HOMOLOGAR_UNIFORME_WIN'
-      ? `5. UNIFORM STANDARDIZATION USING OFFICIAL WIN TEMPLATE:
-- Standardize the technician's attire to match the official WIN uniform shown in the reference image(s): bright orange safety helmet with the exact white lowercase rounded "win" logo centered on the front, orange technical vest with the exact white "win" logo on the chest over a clean dark grey long-sleeve crew-neck shirt.
-- Copy the "win" logo letterforms faithfully from the reference without misspelling or inventing different logos.
-- CRITICAL: Keep 100% of the TARGET_TECHNICIAN_PHOTO's real face, head shape, skin tone, eyes, nose, mouth, facial hair, neck, and natural expression completely untouched.`
-      : `${TECHNICIAN_ID_PHOTO_PROMPT}
+  const coreFramingRules = TECHNICIAN_ID_PHOTO_PROMPT.split('5. ABSOLUTE ZERO CLOTHING')[0].trim();
+  const kitRefNote = opts.hasKitLogos
+    ? `- Use IMAGE 2 strictly as a garment/logo texture reference for the orange safety helmet, orange vest, dark grey long-sleeve shirt, and rounded lowercase white "win" logo. DO NOT output a flat-lay, collage, or infographic, and DO NOT copy any face or mannequin from IMAGE 2.`
+    : `- Dress the person in the official WIN technical uniform: bright orange safety helmet (#FF5500) with centered white lowercase rounded "win" logo, orange multi-pocket vest with white lowercase "win" logo on chest, and dark grey long-sleeve crew-neck shirt underneath.`;
 
-ADDITIONAL LOGO FIDELITY RULE:
-- Preserve the technician's real uniform and gear from TARGET_TECHNICIAN_PHOTO. If the "win" logo on the helmet or vest is visible, keep its exact rounded lowercase "win" geometry sharp and undistorted as shown in the reference.`;
+  return `PRIMARY SUBJECT LOCK:
+- IMAGE 1 (the first image) is the REAL technician you MUST edit.
+- Output a single portrait of the EXACT same human being from IMAGE 1, preserving their real face, head shape, skin tone, eyes, nose, mouth, facial hair, age, and natural expression.
 
-  const basePrompt =
-    opts.mode === 'HOMOLOGAR_UNIFORME_WIN'
-      ? `${TECHNICIAN_ID_PHOTO_PROMPT.split('5. ABSOLUTE ZERO CLOTHING')[0].trim()}\n\n${clothingRule}`
-      : clothingRule;
+${coreFramingRules}
 
-  return [
-    refInstructions.length > 0
-      ? `REFERENCE TEMPLATE BINDING:\n${refInstructions.join('\n')}\n`
-      : '',
-    `Edit ONLY the TARGET_TECHNICIAN_PHOTO to produce the final ID portrait:`,
-    basePrompt,
-    opts.notasExtra ? `\nEXTRA STUDIO GUIDANCE:\n- ${opts.notasExtra}` : '',
-  ]
-    .filter(Boolean)
-    .join('\n');
+5. UNIFORM STANDARDIZATION ON IMAGE 1 PERSON:
+${kitRefNote}
+- Fit the uniform naturally onto the technician's shoulders and head from IMAGE 1 while keeping their real face and neck untouched.${extraBlock}`;
 }
 
 export async function enhanceCuadrillaPhotoWithAi(
@@ -584,55 +564,37 @@ export async function enhanceCuadrillaPhotoWithAi(
   }
 
   const sourceImage = await extractInlineImageForGemini(record.Foto_Img);
-  const requestParts: any[] = [];
+  const activeMode = overrideMode || plantilla.modo_uniforme;
 
-  let hasModeloCarnet = false;
+  // IMAGEN 1 SIEMPRE ES LA FOTO REAL DEL TÉCNICO (LIENZO BASE A EDITAR)
+  const requestParts: any[] = [
+    {
+      inlineData: {
+        mimeType: sourceImage.mimeType,
+        data: sourceImage.data,
+      },
+    },
+  ];
+
+  // SOLO EN MODO HOMOLOGAR UNIFORME ADJUNTAMOS EL KIT DE PRENDAS SIN ROSTRO COMO IMAGEN 2
   let hasKitLogos = false;
-
-  if (plantilla.modelo_carnet) {
-    try {
-      const refPortrait = await extractInlineImageForGemini(plantilla.modelo_carnet);
-      requestParts.push({
-        text: '[REFERENCE_FRAMING_PORTRAIT - USE ONLY FOR CHEST-UP FRAMING, LIGHTING & WHITE BACKGROUND, DO NOT COPY THIS FACE]:',
-      });
-      requestParts.push({
-        inlineData: { mimeType: refPortrait.mimeType, data: refPortrait.data },
-      });
-      hasModeloCarnet = true;
-    } catch {
-      // Continuar si la referencia opcional no pudo decodificarse
-    }
-  }
-
-  if (plantilla.kit_logos) {
+  if (activeMode === 'HOMOLOGAR_UNIFORME_WIN' && plantilla.kit_logos) {
     try {
       const refKit = await extractInlineImageForGemini(plantilla.kit_logos);
       requestParts.push({
-        text: '[REFERENCE_WIN_UNIFORM_AND_LOGOS - OFFICIAL WIN HELMET, VEST, GREY SHIRT & EXACT "win" LOGO GEOMETRY]:',
+        text: 'IMAGE 1 (above) is the ONLY person to edit. IMAGE 2 (below) is a faceless uniform/logo reference asset ONLY:',
       });
       requestParts.push({
         inlineData: { mimeType: refKit.mimeType, data: refKit.data },
       });
       hasKitLogos = true;
     } catch {
-      // Continuar si la referencia opcional no pudo decodificarse
+      // Si falla la lectura del kit, continúa con edición de 1 sola imagen
     }
   }
 
   requestParts.push({
-    text: '[TARGET_TECHNICIAN_PHOTO - EDIT THIS PERSON, PRESERVING 100% EXACT REAL FACE & IDENTITY]:',
-  });
-  requestParts.push({
-    inlineData: {
-      mimeType: sourceImage.mimeType,
-      data: sourceImage.data,
-    },
-  });
-
-  const activeMode = overrideMode || plantilla.modo_uniforme;
-  requestParts.push({
     text: buildMultimodalPrompt({
-      hasModeloCarnet,
       hasKitLogos,
       mode: activeMode,
       notasExtra: plantilla.notas_extra,
@@ -709,7 +671,7 @@ export async function enhanceCuadrillaPhotoWithAi(
   return {
     ok: true,
     modelUsed,
-    usedTemplate: hasModeloCarnet || hasKitLogos,
+    usedTemplate: hasKitLogos,
     modeUsed: activeMode,
     row: mapTecnicoRow(record, meta.pkCol),
   };

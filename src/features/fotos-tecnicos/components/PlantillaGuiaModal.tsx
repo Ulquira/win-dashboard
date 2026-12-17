@@ -142,7 +142,7 @@ export function PlantillaGuiaModal({ isOpen, onClose, onSaved }: PlantillaGuiaMo
                 <div className="bg-white border border-slate-200 rounded-2xl p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between">
                     <span className="font-extrabold text-slate-800">
-                      1. Modelo Encuadre Carnet (Ideal)
+                      1. Guía Visual para Revisores (Opcional)
                     </span>
                     {modeloCarnet && (
                       <button
@@ -155,7 +155,7 @@ export function PlantillaGuiaModal({ isOpen, onClose, onSaved }: PlantillaGuiaMo
                     )}
                   </div>
                   <p className="text-[11px] text-slate-500">
-                    Foto ejemplo de pecho hacia arriba sobre fondo blanco puro.
+                    Solo referencia en pantalla (no se envía a la IA para evitar que copie otro rostro).
                   </p>
                   <label className="aspect-[4/4.2] w-full rounded-xl border-2 border-dashed border-slate-200 hover:border-[#FF5500] bg-slate-50 flex flex-col items-center justify-center overflow-hidden cursor-pointer transition">
                     {modeloCarnet ? (
@@ -175,10 +175,10 @@ export function PlantillaGuiaModal({ isOpen, onClose, onSaved }: PlantillaGuiaMo
                   </label>
                 </div>
 
-                <div className="bg-white border border-slate-200 rounded-2xl p-3.5 space-y-2.5">
+                <div className="bg-white border border-orange-200 rounded-2xl p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <span className="font-extrabold text-slate-800">
-                      2. Kit Uniforme y Logos WIN
+                    <span className="font-extrabold text-slate-900">
+                      2. Prendas y Logos WIN (SIN PERSONA)
                     </span>
                     {kitLogos && (
                       <button
@@ -190,8 +190,8 @@ export function PlantillaGuiaModal({ isOpen, onClose, onSaved }: PlantillaGuiaMo
                       </button>
                     )}
                   </div>
-                  <p className="text-[11px] text-slate-500">
-                    Recorte limpio del casco naranja, chaleco, polo gris y logo oficial "win".
+                  <p className="text-[11px] text-slate-600">
+                    Sube SOLO las prendas sueltas sin rostro (casco + chaleco + polo gris). Se usa al pulsar "Aplicar Uniforme Plantilla".
                   </p>
                   <label className="aspect-[4/4.2] w-full rounded-xl border-2 border-dashed border-slate-200 hover:border-[#FF5500] bg-slate-50 flex flex-col items-center justify-center overflow-hidden cursor-pointer transition">
                     {kitLogos ? (
