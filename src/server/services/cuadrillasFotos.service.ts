@@ -295,7 +295,9 @@ export async function listCuadrillasFotos(params: {
   const isDisapprovedSql = `(${hasPhotoSql} AND COALESCE(foto_aprobada, 0) != 1 AND ${hasDisReasonSql})`;
   const isPendingApproveSql = `(${hasPhotoSql} AND COALESCE(foto_aprobada, 0) != 1 AND NOT ${hasDisReasonSql})`;
 
-  const baseClauses: string[] = [];
+  // === SEGMENTO: OMITIR CUADRILLAS DE BACKUP EN KPIS Y LISTADO ===
+  const noBackupSql = `UPPER(COALESCE(Cuadrilla, '')) NOT LIKE '%BACKUP%'`;
+  const baseClauses: string[] = [noBackupSql];
   const baseParams: any[] = [];
 
   const qClean = String(params.q || '').trim();
@@ -358,6 +360,7 @@ export async function listCuadrillasFotos(params: {
         UPPER(COALESCE(NULLIF(TRIM(Estado), ''), 'SIN ESTADO')) AS estado_clean,
         COUNT(*) AS cnt
       FROM ${tbl}
+      WHERE ${noBackupSql}
       GROUP BY partner_raw, estado_clean
       `
     ),
