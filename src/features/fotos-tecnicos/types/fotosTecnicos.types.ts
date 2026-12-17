@@ -49,3 +49,13 @@ export interface FotosTecnicosListResponse {
   totalPages: number;
   rows: TecnicoFotoItem[];
 }
+
+export type TemplateEnhanceMode = 'RESPETAR_ROPA_REAL' | 'HOMOLOGAR_UNIFORME_WIN';
+
+export interface FotoPlantillaConfig {
+  modelo_carnet: string | null;
+  kit_logos: string | null;
+  modo_uniforme: TemplateEnhanceMode;
+  notas_extra: string;
+  updated_at: string | null;
+}

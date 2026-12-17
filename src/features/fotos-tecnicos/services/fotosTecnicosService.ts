@@ -1,9 +1,11 @@
 import { apiFetch } from '../../../config/api';
 import type {
+  FotoPlantillaConfig,
   FotosTecnicosListResponse,
   PhotoFilterStatus,
   PhotoReviewAction,
   TecnicoFotoItem,
+  TemplateEnhanceMode,
 } from '../types/fotosTecnicos.types';
 
 // === SEGMENTO: CLIENTE API PARA LISTADO, MEJORA IA Y REVISIÓN DE FOTOS ===
@@ -30,13 +32,36 @@ export function fetchCuadrillasFotos(params: {
   });
 }
 
-export function enhanceTecnicoPhotoAi(rowId: string): Promise<{
+export function enhanceTecnicoPhotoAi(
+  rowId: string,
+  mode?: TemplateEnhanceMode
+): Promise<{
   ok: boolean;
   modelUsed: string;
+  usedTemplate?: boolean;
+  modeUsed?: TemplateEnhanceMode;
   row: TecnicoFotoItem;
 }> {
   return apiFetch(`/api/cuadrillas-fotos/${encodeURIComponent(rowId)}/mejorar-ia`, {
     method: 'POST',
+    body: JSON.stringify(mode ? { mode } : {}),
+  });
+}
+
+export function fetchFotoPlantilla(signal?: AbortSignal): Promise<{
+  ok: boolean;
+  config: FotoPlantillaConfig;
+}> {
+  return apiFetch('/api/cuadrillas-fotos/plantilla', { signal });
+}
+
+export function saveFotoPlantilla(payload: Partial<FotoPlantillaConfig>): Promise<{
+  ok: boolean;
+  config: FotoPlantillaConfig;
+}> {
+  return apiFetch('/api/cuadrillas-fotos/plantilla', {
+    method: 'POST',
+    body: JSON.stringify(payload),
   });
 }
 

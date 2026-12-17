@@ -11,6 +11,7 @@ import {
 import type {
   PhotoReviewAction,
   TecnicoFotoItem,
+  TemplateEnhanceMode,
 } from '../types/fotosTecnicos.types';
 
 // === SEGMENTO: MODAL COMPARATIVO LADO A LADO (Foto_Img vs Img_mejorada) ===
@@ -19,7 +20,7 @@ interface TecnicoFotoCompareModalProps {
   isEnhancing: boolean;
   isReviewing: boolean;
   onClose: () => void;
-  onEnhance: (rowId: string) => void;
+  onEnhance: (rowId: string, mode?: TemplateEnhanceMode) => void;
   onReview: (rowId: string, action: PhotoReviewAction, motivo?: string) => void;
 }
 
@@ -149,19 +150,28 @@ export function TecnicoFotoCompareModal({
 
         {/* Barra inferior de acciones */}
         <div className="px-5 py-3.5 bg-white border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <button
-            type="button"
-            disabled={!item.tiene_original || isEnhancing}
-            onClick={() => onEnhance(item.row_id)}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#FF5500] hover:bg-[#e04b00] disabled:opacity-40 text-white font-extrabold shadow-sm shadow-orange-500/20 transition cursor-pointer"
-          >
-            {isEnhancing ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
-            <span>
-              {item.tiene_mejorada
-                ? 'Regenerar Img_mejorada (Nano Banana 3)'
-                : 'Generar Img_mejorada (Nano Banana 3)'}
-            </span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={!item.tiene_original || isEnhancing}
+              onClick={() => onEnhance(item.row_id, 'RESPETAR_ROPA_REAL')}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#FF5500] hover:bg-[#e04b00] disabled:opacity-40 text-white font-extrabold shadow-sm shadow-orange-500/20 transition cursor-pointer"
+            >
+              {isEnhancing ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+              <span>Encuadre + Fondo Blanco</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!item.tiene_original || isEnhancing}
+              onClick={() => onEnhance(item.row_id, 'HOMOLOGAR_UNIFORME_WIN')}
+              title="Aplica casco, chaleco naranja y logo oficial de la plantilla WIN conservando el rostro"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-white font-extrabold transition cursor-pointer"
+            >
+              <Sparkles size={13} className="text-[#FF5500]" />
+              <span>Aplicar Uniforme Plantilla</span>
+            </button>
+          </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <input

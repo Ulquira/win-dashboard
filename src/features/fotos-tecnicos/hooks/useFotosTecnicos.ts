@@ -10,6 +10,7 @@ import type {
   PhotoFilterStatus,
   PhotoReviewAction,
   TecnicoFotoItem,
+  TemplateEnhanceMode,
 } from '../types/fotosTecnicos.types';
 
 // === SEGMENTO: HOOK DE ESTADO, FILTROS Y MUTACIONES OPTIMISTAS DE FOTOS ===
@@ -77,17 +78,17 @@ export function useFotosTecnicos(params: {
     setSelectedItem((curr) => (curr && curr.row_id === updatedRow.row_id ? updatedRow : curr));
   };
 
-  const handleEnhanceAi = async (rowId: string) => {
+  const handleEnhanceAi = async (rowId: string, mode?: TemplateEnhanceMode) => {
     if (enhancingIds[rowId]) return;
     setEnhancingIds((prev) => ({ ...prev, [rowId]: true }));
     setFeedback(null);
     try {
-      const res = await enhanceTecnicoPhotoAi(rowId);
+      const res = await enhanceTecnicoPhotoAi(rowId, mode);
       patchRowInCache(res.row);
       queryClient.invalidateQueries({ queryKey: ['cuadrillasFotos'] });
       setFeedback({
         type: 'ok',
-        text: `Foto mejorada y guardada en Img_mejorada (${res.modelUsed}).`,
+        text: `Foto guardada en Img_mejorada (${res.modelUsed}${res.usedTemplate ? ' • con Plantilla WIN' : ''}).`,
       });
     } catch (err: any) {
       setFeedback({

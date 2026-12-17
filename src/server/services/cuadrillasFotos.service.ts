@@ -45,6 +45,92 @@ interface ResolvedTableMeta {
   prefersRawBase64: boolean;
 }
 
+export type TemplateEnhanceMode = 'RESPETAR_ROPA_REAL' | 'HOMOLOGAR_UNIFORME_WIN';
+
+export interface FotoPlantillaConfig {
+  modelo_carnet: string | null;
+  kit_logos: string | null;
+  modo_uniforme: TemplateEnhanceMode;
+  notas_extra: string;
+  updated_at: string | null;
+}
+
+let plantillaTableReady = false;
+
+async function ensureFotoPlantillaTable(): Promise<void> {
+  if (plantillaTableReady) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS cuadrillas_foto_plantilla (
+      id TINYINT UNSIGNED NOT NULL PRIMARY KEY,
+      modelo_carnet_b64 LONGTEXT NULL,
+      kit_logos_b64 LONGTEXT NULL,
+      modo_uniforme VARCHAR(32) NOT NULL DEFAULT 'RESPETAR_ROPA_REAL',
+      notas_extra VARCHAR(500) NULL,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    )
+  `);
+  plantillaTableReady = true;
+}
+
+export async function getFotoPlantillaConfig(): Promise<FotoPlantillaConfig> {
+  await ensureFotoPlantillaTable();
+  const [rows]: any = await pool.query(
+    `SELECT modelo_carnet_b64, kit_logos_b64, modo_uniforme, notas_extra, updated_at
+     FROM cuadrillas_foto_plantilla
+     WHERE id = 1
+     LIMIT 1`
+  );
+  const r = rows?.[0];
+  return {
+    modelo_carnet: normalizePhotoSrc(r?.modelo_carnet_b64),
+    kit_logos: normalizePhotoSrc(r?.kit_logos_b64),
+    modo_uniforme:
+      r?.modo_uniforme === 'HOMOLOGAR_UNIFORME_WIN'
+        ? 'HOMOLOGAR_UNIFORME_WIN'
+        : 'RESPETAR_ROPA_REAL',
+    notas_extra: String(r?.notas_extra || '').trim(),
+    updated_at: r?.updated_at ? new Date(r.updated_at).toISOString() : null,
+  };
+}
+
+export async function saveFotoPlantillaConfig(input: {
+  modelo_carnet?: string | null;
+  kit_logos?: string | null;
+  modo_uniforme?: TemplateEnhanceMode;
+  notas_extra?: string;
+}): Promise<FotoPlantillaConfig> {
+  await ensureFotoPlantillaTable();
+  const current = await getFotoPlantillaConfig();
+
+  const nextModelo =
+    input.modelo_carnet === undefined ? current.modelo_carnet : normalizePhotoSrc(input.modelo_carnet);
+  const nextKit =
+    input.kit_logos === undefined ? current.kit_logos : normalizePhotoSrc(input.kit_logos);
+  const nextModo: TemplateEnhanceMode =
+    input.modo_uniforme === 'HOMOLOGAR_UNIFORME_WIN'
+      ? 'HOMOLOGAR_UNIFORME_WIN'
+      : input.modo_uniforme === 'RESPETAR_ROPA_REAL'
+        ? 'RESPETAR_ROPA_REAL'
+        : current.modo_uniforme;
+  const nextNotas =
+    input.notas_extra === undefined
+      ? current.notas_extra
+      : String(input.notas_extra || '').trim().slice(0, 500);
+
+  await pool.query(
+    `INSERT INTO cuadrillas_foto_plantilla (id, modelo_carnet_b64, kit_logos_b64, modo_uniforme, notas_extra)
+     VALUES (1, ?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE
+       modelo_carnet_b64 = VALUES(modelo_carnet_b64),
+       kit_logos_b64 = VALUES(kit_logos_b64),
+       modo_uniforme = VALUES(modo_uniforme),
+       notas_extra = VALUES(notas_extra)`,
+    [nextModelo, nextKit, nextModo, nextNotas || null]
+  );
+
+  return getFotoPlantillaConfig();
+}
+
 let cachedTableMeta: ResolvedTableMeta | null = null;
 let cachedNanoBananaModels: { expiresAt: number; chain: string[] } | null = null;
 
@@ -420,14 +506,67 @@ export async function listCuadrillasFotos(params: {
   };
 }
 
-// === SEGMENTO: MEJORA DE FOTO CON GEMINI IMAGE EDITING Y GUARDADO EN Img_mejorada ===
-export async function enhanceCuadrillaPhotoWithAi(rowId: string) {
+// === SEGMENTO: PROMPT MULTIMODAL CON PLANTILLA OFICIAL WIN + NANO BANANA 3 ===
+function buildMultimodalPrompt(opts: {
+  hasModeloCarnet: boolean;
+  hasKitLogos: boolean;
+  mode: TemplateEnhanceMode;
+  notasExtra: string;
+}): string {
+  const refInstructions: string[] = [];
+
+  if (opts.hasModeloCarnet) {
+    refInstructions.push(
+      `- REFERENCE_FRAMING_PORTRAIT shows the exact target corporate ID crop (chest-up, head/helmet to mid-chest, centered, pure #FFFFFF background, clean studio lighting). Match this exact framing proportion and composition, NEVER copying the reference person's face.`
+    );
+  }
+  if (opts.hasKitLogos) {
+    refInstructions.push(
+      `- REFERENCE_WIN_UNIFORM_AND_LOGOS shows the official WIN uniform and exact lowercase rounded white "win" logo typography on the orange safety helmet (#FF5500), orange multi-pocket vest with white "win" logo on chest, dark grey long-sleeve shirt underneath, and orange WIN ID lanyard.`
+    );
+  }
+
+  const clothingRule =
+    opts.mode === 'HOMOLOGAR_UNIFORME_WIN'
+      ? `5. UNIFORM STANDARDIZATION USING OFFICIAL WIN TEMPLATE:
+- Standardize the technician's attire to match the official WIN uniform shown in the reference image(s): bright orange safety helmet with the exact white lowercase rounded "win" logo centered on the front, orange technical vest with the exact white "win" logo on the chest over a clean dark grey long-sleeve crew-neck shirt.
+- Copy the "win" logo letterforms faithfully from the reference without misspelling or inventing different logos.
+- CRITICAL: Keep 100% of the TARGET_TECHNICIAN_PHOTO's real face, head shape, skin tone, eyes, nose, mouth, facial hair, neck, and natural expression completely untouched.`
+      : `${TECHNICIAN_ID_PHOTO_PROMPT}
+
+ADDITIONAL LOGO FIDELITY RULE:
+- Preserve the technician's real uniform and gear from TARGET_TECHNICIAN_PHOTO. If the "win" logo on the helmet or vest is visible, keep its exact rounded lowercase "win" geometry sharp and undistorted as shown in the reference.`;
+
+  const basePrompt =
+    opts.mode === 'HOMOLOGAR_UNIFORME_WIN'
+      ? `${TECHNICIAN_ID_PHOTO_PROMPT.split('5. ABSOLUTE ZERO CLOTHING')[0].trim()}\n\n${clothingRule}`
+      : clothingRule;
+
+  return [
+    refInstructions.length > 0
+      ? `REFERENCE TEMPLATE BINDING:\n${refInstructions.join('\n')}\n`
+      : '',
+    `Edit ONLY the TARGET_TECHNICIAN_PHOTO to produce the final ID portrait:`,
+    basePrompt,
+    opts.notasExtra ? `\nEXTRA STUDIO GUIDANCE:\n- ${opts.notasExtra}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export async function enhanceCuadrillaPhotoWithAi(
+  rowId: string,
+  overrideMode?: TemplateEnhanceMode
+) {
   const apiKey = (env.GEMINI_API_KEY || process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) {
     throw new Error('Falta configurar GEMINI_API_KEY en el servidor.');
   }
 
-  const meta = await getCuadrillasTableMeta();
+  const [meta, plantilla] = await Promise.all([
+    getCuadrillasTableMeta(),
+    getFotoPlantillaConfig(),
+  ]);
   const tbl = `\`${meta.tableName}\``;
   const pk = `\`${meta.pkCol}\``;
 
@@ -445,8 +584,61 @@ export async function enhanceCuadrillaPhotoWithAi(rowId: string) {
   }
 
   const sourceImage = await extractInlineImageForGemini(record.Foto_Img);
+  const requestParts: any[] = [];
 
-  // === SEGMENTO: CADENA DE EJECUCIÓN PRIORIZANDO NANO BANANA 3 ===
+  let hasModeloCarnet = false;
+  let hasKitLogos = false;
+
+  if (plantilla.modelo_carnet) {
+    try {
+      const refPortrait = await extractInlineImageForGemini(plantilla.modelo_carnet);
+      requestParts.push({
+        text: '[REFERENCE_FRAMING_PORTRAIT - USE ONLY FOR CHEST-UP FRAMING, LIGHTING & WHITE BACKGROUND, DO NOT COPY THIS FACE]:',
+      });
+      requestParts.push({
+        inlineData: { mimeType: refPortrait.mimeType, data: refPortrait.data },
+      });
+      hasModeloCarnet = true;
+    } catch {
+      // Continuar si la referencia opcional no pudo decodificarse
+    }
+  }
+
+  if (plantilla.kit_logos) {
+    try {
+      const refKit = await extractInlineImageForGemini(plantilla.kit_logos);
+      requestParts.push({
+        text: '[REFERENCE_WIN_UNIFORM_AND_LOGOS - OFFICIAL WIN HELMET, VEST, GREY SHIRT & EXACT "win" LOGO GEOMETRY]:',
+      });
+      requestParts.push({
+        inlineData: { mimeType: refKit.mimeType, data: refKit.data },
+      });
+      hasKitLogos = true;
+    } catch {
+      // Continuar si la referencia opcional no pudo decodificarse
+    }
+  }
+
+  requestParts.push({
+    text: '[TARGET_TECHNICIAN_PHOTO - EDIT THIS PERSON, PRESERVING 100% EXACT REAL FACE & IDENTITY]:',
+  });
+  requestParts.push({
+    inlineData: {
+      mimeType: sourceImage.mimeType,
+      data: sourceImage.data,
+    },
+  });
+
+  const activeMode = overrideMode || plantilla.modo_uniforme;
+  requestParts.push({
+    text: buildMultimodalPrompt({
+      hasModeloCarnet,
+      hasKitLogos,
+      mode: activeMode,
+      notasExtra: plantilla.notas_extra,
+    }),
+  });
+
   const modelChain = await resolveNanoBanana3ModelChain(apiKey);
 
   let generatedBase64 = '';
@@ -463,22 +655,9 @@ export async function enhanceCuadrillaPhotoWithAi(rowId: string) {
       const resp = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(65000),
+        signal: AbortSignal.timeout(70000),
         body: JSON.stringify({
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                {
-                  inlineData: {
-                    mimeType: sourceImage.mimeType,
-                    data: sourceImage.data,
-                  },
-                },
-                { text: TECHNICIAN_ID_PHOTO_PROMPT },
-              ],
-            },
-          ],
+          contents: [{ role: 'user', parts: requestParts }],
           generationConfig: {
             responseModalities: ['TEXT', 'IMAGE'],
           },
@@ -510,7 +689,7 @@ export async function enhanceCuadrillaPhotoWithAi(rowId: string) {
   }
 
   if (!generatedBase64) {
-    throw new Error(`No se pudo generar la mejora con Gemini (${lastError}).`);
+    throw new Error(`No se pudo generar la mejora con IA (${lastError}).`);
   }
 
   const rawOrigStr = String(record.Foto_Img || '').trim();
@@ -530,6 +709,8 @@ export async function enhanceCuadrillaPhotoWithAi(rowId: string) {
   return {
     ok: true,
     modelUsed,
+    usedTemplate: hasModeloCarnet || hasKitLogos,
+    modeUsed: activeMode,
     row: mapTecnicoRow(record, meta.pkCol),
   };
 }

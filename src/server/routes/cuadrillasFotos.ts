@@ -3,9 +3,12 @@ import { z } from 'zod';
 import { requireAuth } from '../auth/middleware';
 import {
   enhanceCuadrillaPhotoWithAi,
+  getFotoPlantillaConfig,
   listCuadrillasFotos,
+  saveFotoPlantillaConfig,
   updateCuadrillaPhotoReview,
   type PhotoFilterStatus,
+  type TemplateEnhanceMode,
 } from '../services/cuadrillasFotos.service';
 
 const router = Router();
@@ -13,6 +16,13 @@ const router = Router();
 const ReviewBodySchema = z.object({
   action: z.enum(['APROBAR', 'DESAPROBAR', 'DESCARTAR_MEJORA']),
   motivo: z.string().trim().max(50).optional(),
+});
+
+const PlantillaBodySchema = z.object({
+  modelo_carnet: z.string().nullable().optional(),
+  kit_logos: z.string().nullable().optional(),
+  modo_uniforme: z.enum(['RESPETAR_ROPA_REAL', 'HOMOLOGAR_UNIFORME_WIN']).optional(),
+  notas_extra: z.string().max(500).optional(),
 });
 
 // === SEGMENTO: GET /api/cuadrillas-fotos (LISTADO PAGINADO Y KPIS) ===
@@ -36,7 +46,39 @@ router.get('/cuadrillas-fotos', async (req: Request, res: Response) => {
   }
 });
 
-// === SEGMENTO: POST /api/cuadrillas-fotos/:id/mejorar-ia (GEMINI STUDIO ID PORTRAIT) ===
+// === SEGMENTO: GET / POST /api/cuadrillas-fotos/plantilla (CONFIGURACIÓN GUÍA WIN) ===
+router.get('/cuadrillas-fotos/plantilla', async (req: Request, res: Response) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+
+  try {
+    const config = await getFotoPlantillaConfig();
+    return res.json({ ok: true, config });
+  } catch (err: any) {
+    console.error('❌ Error en GET /api/cuadrillas-fotos/plantilla:', err.message);
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+router.post('/cuadrillas-fotos/plantilla', async (req: Request, res: Response) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+
+  const parsed = PlantillaBodySchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ ok: false, error: 'Datos de plantilla inválidos.' });
+  }
+
+  try {
+    const config = await saveFotoPlantillaConfig(parsed.data);
+    return res.json({ ok: true, config });
+  } catch (err: any) {
+    console.error('❌ Error guardando plantilla IA:', err.message);
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// === SEGMENTO: POST /api/cuadrillas-fotos/:id/mejorar-ia (NANO BANANA 3 + PLANTILLA) ===
 router.post('/cuadrillas-fotos/:id/mejorar-ia', async (req: Request, res: Response) => {
   const user = requireAuth(req, res);
   if (!user) return;
@@ -46,8 +88,14 @@ router.post('/cuadrillas-fotos/:id/mejorar-ia', async (req: Request, res: Respon
     return res.status(400).json({ ok: false, error: 'ID de registro inválido.' });
   }
 
+  const rawMode = req.body?.mode;
+  const overrideMode: TemplateEnhanceMode | undefined =
+    rawMode === 'HOMOLOGAR_UNIFORME_WIN' || rawMode === 'RESPETAR_ROPA_REAL'
+      ? rawMode
+      : undefined;
+
   try {
-    const result = await enhanceCuadrillaPhotoWithAi(rowId);
+    const result = await enhanceCuadrillaPhotoWithAi(rowId, overrideMode);
     return res.json(result);
   } catch (err: any) {
     console.error(`❌ Error mejorando foto ID ${rowId} con IA:`, err.message);

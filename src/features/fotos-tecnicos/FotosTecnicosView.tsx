@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -7,6 +8,7 @@ import {
   ImageOff,
   RefreshCw,
   Search,
+  ShieldCheck,
   Users,
   X,
   XCircle,
@@ -14,6 +16,7 @@ import {
 import { useFotosTecnicos } from './hooks/useFotosTecnicos';
 import { TecnicoFotoCard } from './components/TecnicoFotoCard';
 import { TecnicoFotoCompareModal } from './components/TecnicoFotoCompareModal';
+import { PlantillaGuiaModal } from './components/PlantillaGuiaModal';
 import type { PhotoFilterStatus } from './types/fotosTecnicos.types';
 
 // === SEGMENTO: VISTA PRINCIPAL SIMPLIFICADA DE FOTOS DE TÉCNICOS ===
@@ -26,6 +29,7 @@ export function FotosTecnicosView({
   globalSearch,
   consultTrigger = 0,
 }: FotosTecnicosViewProps) {
+  const [plantillaOpen, setPlantillaOpen] = useState(false);
   const {
     data,
     loading,
@@ -220,6 +224,15 @@ export function FotosTecnicosView({
 
             <button
               type="button"
+              onClick={() => setPlantillaOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FFF0E5] hover:bg-orange-100 text-[#FF5500] border border-orange-200 font-extrabold text-[11px] cursor-pointer"
+            >
+              <ShieldCheck size={13} />
+              <span>Plantilla Guía IA</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => void refetch()}
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px] cursor-pointer"
             >
@@ -282,6 +295,12 @@ export function FotosTecnicosView({
         onClose={() => setSelectedItem(null)}
         onEnhance={handleEnhanceAi}
         onReview={handleReview}
+      />
+
+      {/* Modal configurador de Plantilla Oficial WIN */}
+      <PlantillaGuiaModal
+        isOpen={plantillaOpen}
+        onClose={() => setPlantillaOpen(false)}
       />
     </div>
   );
