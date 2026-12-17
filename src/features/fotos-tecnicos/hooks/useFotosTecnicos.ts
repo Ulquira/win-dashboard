@@ -1,0 +1,161 @@
+import { useEffect, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  enhanceTecnicoPhotoAi,
+  fetchCuadrillasFotos,
+  reviewTecnicoPhoto,
+} from '../services/fotosTecnicosService';
+import type {
+  FotosTecnicosListResponse,
+  PhotoFilterStatus,
+  PhotoReviewAction,
+  TecnicoFotoItem,
+} from '../types/fotosTecnicos.types';
+
+// === SEGMENTO: HOOK DE ESTADO, FILTROS Y MUTACIONES OPTIMISTAS DE FOTOS ===
+export function useFotosTecnicos(params: {
+  globalSearch: string;
+  consultTrigger: number;
+}) {
+  const queryClient = useQueryClient();
+  const [localSearch, setLocalSearch] = useState('');
+  const [debouncedQ, setDebouncedQ] = useState('');
+  const [partnerFilter, setPartnerFilter] = useState('TODOS');
+  const [estadoFilter, setEstadoFilter] = useState('TODOS');
+  const [photoStatus, setPhotoStatus] = useState<PhotoFilterStatus>('TODOS');
+  const [page, setPage] = useState(1);
+
+  const [enhancingIds, setEnhancingIds] = useState<Record<string, boolean>>({});
+  const [reviewingIds, setReviewingIds] = useState<Record<string, boolean>>({});
+  const [selectedItem, setSelectedItem] = useState<TecnicoFotoItem | null>(null);
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const combinedSearch = `${params.globalSearch} ${localSearch}`.trim();
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedQ(combinedSearch);
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [combinedSearch]);
+
+  const queryKey = [
+    'cuadrillasFotos',
+    debouncedQ,
+    partnerFilter,
+    estadoFilter,
+    photoStatus,
+    page,
+    params.consultTrigger,
+  ] as const;
+
+  const listQuery = useQuery({
+    queryKey,
+    queryFn: ({ signal }) =>
+      fetchCuadrillasFotos({
+        q: debouncedQ,
+        partner: partnerFilter,
+        estado: estadoFilter,
+        photoStatus,
+        page,
+        pageSize: 24,
+        signal,
+      }),
+    placeholderData: (prev) => prev,
+    staleTime: 1000 * 45,
+  });
+
+  const patchRowInCache = (updatedRow: TecnicoFotoItem) => {
+    queryClient.setQueryData<FotosTecnicosListResponse | undefined>(queryKey, (old) => {
+      if (!old) return old;
+      return {
+        ...old,
+        rows: old.rows.map((r) => (r.row_id === updatedRow.row_id ? updatedRow : r)),
+      };
+    });
+    setSelectedItem((curr) => (curr && curr.row_id === updatedRow.row_id ? updatedRow : curr));
+  };
+
+  const handleEnhanceAi = async (rowId: string) => {
+    if (enhancingIds[rowId]) return;
+    setEnhancingIds((prev) => ({ ...prev, [rowId]: true }));
+    setFeedback(null);
+    try {
+      const res = await enhanceTecnicoPhotoAi(rowId);
+      patchRowInCache(res.row);
+      queryClient.invalidateQueries({ queryKey: ['cuadrillasFotos'] });
+      setFeedback({
+        type: 'ok',
+        text: `Foto mejorada y guardada en Img_mejorada (${res.modelUsed}).`,
+      });
+    } catch (err: any) {
+      setFeedback({
+        type: 'err',
+        text: err?.message || 'No se pudo mejorar la imagen con IA.',
+      });
+    } finally {
+      setEnhancingIds((prev) => {
+        const next = { ...prev };
+        delete next[rowId];
+        return next;
+      });
+    }
+  };
+
+  const handleReview = async (rowId: string, action: PhotoReviewAction, motivo?: string) => {
+    if (reviewingIds[rowId]) return;
+    setReviewingIds((prev) => ({ ...prev, [rowId]: true }));
+    setFeedback(null);
+    try {
+      const res = await reviewTecnicoPhoto(rowId, action, motivo);
+      patchRowInCache(res.row);
+      queryClient.invalidateQueries({ queryKey: ['cuadrillasFotos'] });
+    } catch (err: any) {
+      setFeedback({
+        type: 'err',
+        text: err?.message || 'Error al guardar la revisión de la foto.',
+      });
+    } finally {
+      setReviewingIds((prev) => {
+        const next = { ...prev };
+        delete next[rowId];
+        return next;
+      });
+    }
+  };
+
+  return {
+    data: listQuery.data,
+    loading: listQuery.isFetching,
+    error: listQuery.error ? (listQuery.error as Error).message : null,
+    localSearch,
+    setLocalSearch,
+    partnerFilter,
+    setPartnerFilter: (v: string) => {
+      setPartnerFilter(v);
+      setPage(1);
+    },
+    estadoFilter,
+    setEstadoFilter: (v: string) => {
+      setEstadoFilter(v);
+      setPage(1);
+    },
+    photoStatus,
+    setPhotoStatus: (v: PhotoFilterStatus) => {
+      setPhotoStatus(v);
+      setPage(1);
+    },
+    page,
+    setPage,
+    enhancingIds,
+    reviewingIds,
+    selectedItem,
+    setSelectedItem,
+    feedback,
+    clearFeedback: () => setFeedback(null),
+    handleEnhanceAi,
+    handleReview,
+    refetch: listQuery.refetch,
+  };
+}

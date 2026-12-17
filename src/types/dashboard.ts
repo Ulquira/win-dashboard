@@ -1,4 +1,5 @@
 // === SEGMENTO: SUBVISTAS DE DASHBOARD (INCLUYE BOT TELEGRAM) Y RUTAS PRINCIPALES ===
+// === SEGMENTO: SUBVISTAS DE DASHBOARD Y MENÚ GENERAL (FOTOS TÉCNICOS EN MENÚ RAÍZ) ===
 export type ViewMode =
   | 'ejecutiva'
   | 'operativa'
@@ -15,6 +16,7 @@ export type NavSection =
   | 'Eficiencia'
   | 'Experiencia (CSAT)'
   | 'ATC Llamadas'
+  | 'Fotos Técnicos'
   | 'Accesos';
 
 export const CONFIGURABLE_VISTAS: NavSection[] = [
@@ -24,6 +26,7 @@ export const CONFIGURABLE_VISTAS: NavSection[] = [
   'Eficiencia',
   'Experiencia (CSAT)',
   'ATC Llamadas',
+  'Fotos Técnicos',
   'Accesos',
 ];
 

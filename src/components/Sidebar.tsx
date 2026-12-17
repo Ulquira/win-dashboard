@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import {
   Home, BarChart2, Layers, MessageSquare, Sparkles, Star,
   ChevronDown, Activity, ClipboardList, X, Wrench, Shield,
-  LogOut, Menu, TrendingUp, PhoneCall, Users, Bot
+  LogOut, Menu, TrendingUp, PhoneCall, Users, Bot, Camera
 } from 'lucide-react';
 import { AuthUser, NavSection, ViewMode } from '../types/dashboard';
 
@@ -42,6 +42,7 @@ export function Sidebar({
     v === 'Eficiencia' ||
     v === 'Experiencia (CSAT)' ||
     v === 'ATC Llamadas' ||
+    v === 'Fotos Técnicos' ||
     allowedViews.includes('*') ||
     allowedViews.includes(v);
 
@@ -222,6 +223,15 @@ export function Sidebar({
                       <span>Operación Técnicos</span>
                     </button>
                   )}
+                  {canSeeView('ATC Llamadas') && (
+            <NavItem
+              icon={<PhoneCall size={16} />}
+              label="ATC Llamadas"
+              collapsed={collapsed}
+              active={activeNav === 'ATC Llamadas'}
+              onClick={() => handleSelectNav('ATC Llamadas')}
+            />
+          )}
                   {canSeeSubview('impacto') && (
                     <button
                       type="button"
@@ -299,6 +309,15 @@ export function Sidebar({
               collapsed={collapsed}
               active={activeNav === 'ATC Llamadas'}
               onClick={() => handleSelectNav('ATC Llamadas')}
+            />
+          )}
+          {canSeeView('Fotos Técnicos') && (
+            <NavItem
+              icon={<Camera size={16} />}
+              label="Fotos Técnicos"
+              collapsed={collapsed}
+              active={activeNav === 'Fotos Técnicos'}
+              onClick={() => handleSelectNav('Fotos Técnicos')}
             />
           )}
           {canSeeView('Accesos') && (

@@ -20,6 +20,7 @@ const envSchema = z.object({
   REDIS_URL: z.string().optional(),
   GEMINI_API_KEY: z.string().optional(),
   GEMINI_MODEL: z.string().default('gemini-2.5-flash-lite'),
+  GEMINI_IMAGE_MODEL: z.string().default('nano-banana-3'),
   CORS_ORIGINS: z.string().optional(),
   TELEGRAM_SQL_SERVER: z.string().default('telegram-server-insta.database.windows.net'),
   TELEGRAM_SQL_DATABASE: z.string().default('telegram-bot-db_Copiar'),

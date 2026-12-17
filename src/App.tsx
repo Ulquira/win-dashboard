@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, lazy, Suspense } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, ClipboardList, Wrench, GitCompare, Bot, LogOut, Shield } from 'lucide-react';
+import { Activity, ClipboardList, Wrench, GitCompare, Bot, Camera, LogOut, Shield } from 'lucide-react';
 import {
   ViewMode, NavSection, KpiData, EvolutionPoint,
   RealOrder, PartnerRankItem, CalculatedMetrics, AuthUser
@@ -32,6 +32,9 @@ const AtcLlamadasView = lazy(() => import('./views/AtcLlamadasView').then((m) =>
 const OperacionTecnicosView = React.lazy(() =>
   import('./features/operacion-tecnicos').then((m) => ({ default: m.OperacionTecnicosView }))
 );
+const FotosTecnicosView = React.lazy(() =>
+  import('./features/fotos-tecnicos').then((m) => ({ default: m.FotosTecnicosView }))
+);
 
 const VALID_NAVS: NavSection[] = [
   'Inicio',
@@ -41,9 +44,10 @@ const VALID_NAVS: NavSection[] = [
   'Eficiencia',
   'Experiencia (CSAT)',
   'ATC Llamadas',
+  'Fotos Técnicos',
   'Accesos',
 ];
-// === SEGMENTO: REGISTRO DE SUBVISTAS DE DASHBOARD INCLUYENDO BOT TELEGRAM ===
+// === SEGMENTO: REGISTRO DE SUBVISTAS DE DASHBOARD ===
 const VALID_VIEWS: ViewMode[] = [
   'ejecutiva',
   'operativa',
@@ -235,7 +239,13 @@ export default function App() {
   // Subvistas del Dashboard permitidas por el Rol
   const allowedViews = authUser?.permisos?.vistas || ['*'];
   const canSeeView = (v: NavSection) =>
-    v === 'Inicio' || v === 'Eficiencia' || v === 'Experiencia (CSAT)' || v === 'ATC Llamadas' || allowedViews.includes('*') || allowedViews.includes(v);
+    v === 'Inicio' ||
+    v === 'Eficiencia' ||
+    v === 'Experiencia (CSAT)' ||
+    v === 'ATC Llamadas' ||
+    v === 'Fotos Técnicos' ||
+    allowedViews.includes('*') ||
+    allowedViews.includes(v);
 
   const allowedSubviews = authUser?.permisos?.subvistas || ['*'];
   const canSeeSubview = (sv: ViewMode) =>
@@ -1154,6 +1164,13 @@ export default function App() {
               isAdmin={authUser.permisos?.rolCodigo === 'ADMIN' || allowedViews.includes('*')}
               onEnableHistory={() => setIgnoreDates(true)}
               onSelectOrder={setSelectedOrder}
+            />
+          )}
+
+          {activeNav === 'Fotos Técnicos' && canSeeView('Fotos Técnicos') && (
+            <FotosTecnicosView
+              globalSearch={globalSearch}
+              consultTrigger={consultTrigger}
             />
           )}
 
