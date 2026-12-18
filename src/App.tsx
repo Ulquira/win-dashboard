@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, lazy, Suspense } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Activity, ClipboardList, Wrench, GitCompare, Bot, Camera, LogOut, Shield } from 'lucide-react';
 import {
@@ -352,102 +352,285 @@ export default function App() {
 
   const queryClient = useQueryClient();
 
-  // Pre-cargar Operaciones de Campo, CSAT, Órdenes y Seguimiento en segundo plano cuando el Dashboard termina de cargar
-  useEffect(() => {
-    if (!authUser || !dashData?.ok) return;
-    const timer = setTimeout(() => {
-      const opsParams = new URLSearchParams({
-        startDate,
-        endDate,
-        service: baseServiceScope,
-        q: globalSearch,
-        ignoreDates: ignoreDates ? 'true' : 'false',
-        refresh: 'false',
-      });
-      queryClient.prefetchQuery({
-        queryKey: ['operationsDashboard', startDate, endDate, baseServiceScope, globalSearch, ignoreDates, 0],
-        queryFn: () => apiFetch(`/api/operations?${opsParams.toString()}`),
-        staleTime: 1000 * 60 * 5,
-      });
+  // === SEGMENTO: PREFETCHING BAJO INTENCIÓN (HOVER / FOCUS CON DEBOUNCE) ===
+  const prefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-      queryClient.prefetchQuery({
-        queryKey: ['cohortsDashboard', startDate, endDate, baseServiceScope, globalSearch, ignoreDates, 0],
-        queryFn: () => apiFetch(`/api/cohorts?${opsParams.toString()}`),
-        staleTime: 1000 * 60 * 5,
-      });
+  const cancelScheduledPrefetch = useCallback(() => {
+    if (prefetchTimerRef.current) {
+      clearTimeout(prefetchTimerRef.current);
+      prefetchTimerRef.current = null;
+    }
+  }, []);
 
-      const csatParams = new URLSearchParams({
-        startDate,
-        endDate,
-        service: baseServiceScope,
-        q: globalSearch,
-        ignoreDates: ignoreDates ? 'true' : 'false',
-        refresh: 'false',
-      });
-      queryClient.prefetchQuery({
-        queryKey: ['csatApp', startDate, endDate, baseServiceScope, globalSearch, ignoreDates, 0],
-        queryFn: () => apiFetch(`/api/csat?${csatParams.toString()}`),
-        staleTime: 1000 * 60 * 5,
-      });
+  useEffect(() => () => cancelScheduledPrefetch(), [cancelScheduledPrefetch]);
 
-      const defaultColFilters = {
-        orden: '',
-        cliente: '',
-        operacion: [],
-        sector: [],
-        partner: [],
-        estadoOt: [],
-        wsp: [],
-        tracking: [],
-      };
-      const ordParams = new URLSearchParams({
-        startDate,
-        endDate,
-        service,
-        q: globalSearch,
-        ignoreDates: ignoreDates ? 'true' : 'false',
-        orden: '',
-        cliente: '',
-        operacion: 'Todos',
-        sector: 'Todos',
-        partner: 'Todos',
-        estadoOt: 'Todos',
-        wsp: 'Todos',
-        tracking: 'Todos',
-        page: '1',
-        pageSize: '50',
-      });
-      queryClient.prefetchQuery({
-        queryKey: ['ordersSearch', startDate, endDate, service, globalSearch, ignoreDates, defaultColFilters, 1],
-        queryFn: () => apiFetch(`/api/orders/search?${ordParams.toString()}`),
-        staleTime: 1000 * 60 * 3,
-      });
+  const schedulePrefetchSubView = useCallback(
+    (targetMode: ViewMode) => {
+      if (!authUser) return;
 
-      for (const soloConChatBool of [true, false]) {
-        const params = new URLSearchParams({
+      if (targetMode === 'ejecutiva') void import('./views/ExecutiveView');
+      else if (targetMode === 'operativa') void import('./views/OperationalView');
+      else if (targetMode === 'operaciones') void import('./views/OperationsDashboardView');
+      else if (targetMode === 'tecnicos') void import('./features/operacion-tecnicos');
+      else if (targetMode === 'impacto') void import('./views/CohortComparisonView');
+      else if (targetMode === 'bot_telegram') {
+        void import('./features/telegram-solicitudes/TelegramSolicitudesView');
+      }
+
+      if (activeNav === 'Dashboard' && viewMode === targetMode) return;
+
+      cancelScheduledPrefetch();
+      prefetchTimerRef.current = setTimeout(() => {
+        if (targetMode === 'ejecutiva' || targetMode === 'operativa') {
+          const params = new URLSearchParams({
+            startDate,
+            endDate,
+            service: baseServiceScope,
+            zone,
+            refresh: 'false',
+          });
+          void queryClient.prefetchQuery({
+            queryKey: [
+              'dashboardMain',
+              startDate,
+              endDate,
+              baseServiceScope,
+              zone,
+              consultTrigger,
+              authUser.documento,
+            ],
+            queryFn: () => apiFetch(`/api/dashboard?${params.toString()}`),
+            staleTime: 1000 * 60 * 5,
+          });
+          return;
+        }
+
+        const opsParams = new URLSearchParams({
           startDate,
           endDate,
-          service,
+          service: baseServiceScope,
           q: globalSearch,
           ignoreDates: ignoreDates ? 'true' : 'false',
-          soloConChat: soloConChatBool ? 'true' : 'false',
-          soloSos: 'false',
-          soloLogChat: 'false',
-          sla: 'Todos',
-          turno: 'Todos',
-          page: '1',
-          pageSize: '50',
           refresh: 'false',
         });
-        queryClient.prefetchQuery({
-          queryKey: ['trackingSearch', startDate, endDate, service, globalSearch, ignoreDates, soloConChatBool, false, false, 'Todos', 'Todos', 1, 0],
-          queryFn: () => apiFetch(`/api/tracking/search?${params.toString()}`),
-          staleTime: 1000 * 60 * 3,
-        });
-      }
-    }, 600);
-    return () => clearTimeout(timer);
-  }, [authUser, dashData?.ok, startDate, endDate, service, baseServiceScope, globalSearch, ignoreDates, queryClient]);
+
+        if (targetMode === 'operaciones') {
+          void queryClient.prefetchQuery({
+            queryKey: [
+              'operationsDashboard',
+              startDate,
+              endDate,
+              baseServiceScope,
+              globalSearch,
+              ignoreDates,
+              consultTrigger,
+            ],
+            queryFn: () => apiFetch(`/api/operations?${opsParams.toString()}`),
+            staleTime: 1000 * 60 * 5,
+          });
+        } else if (targetMode === 'impacto') {
+          void queryClient.prefetchQuery({
+            queryKey: [
+              'cohortsDashboard',
+              startDate,
+              endDate,
+              baseServiceScope,
+              globalSearch,
+              ignoreDates,
+              consultTrigger,
+            ],
+            queryFn: () => apiFetch(`/api/cohorts?${opsParams.toString()}`),
+            staleTime: 1000 * 60 * 5,
+          });
+        }
+      }, 140);
+    },
+    [
+      authUser,
+      activeNav,
+      viewMode,
+      cancelScheduledPrefetch,
+      startDate,
+      endDate,
+      baseServiceScope,
+      zone,
+      globalSearch,
+      ignoreDates,
+      consultTrigger,
+      queryClient,
+    ]
+  );
+
+  const schedulePrefetchNav = useCallback(
+    (targetNav: NavSection) => {
+      if (!authUser) return;
+
+      if (targetNav === 'Inicio') void import('./views/HomeView');
+      else if (targetNav === 'Dashboard') {
+        schedulePrefetchSubView(viewMode);
+        return;
+      } else if (targetNav === 'Órdenes') void import('./views/OrdersView');
+      else if (targetNav === 'Seguimiento') void import('./views/TrackingView');
+      else if (targetNav === 'Eficiencia') void import('./views/EfficiencyView');
+      else if (targetNav === 'Experiencia (CSAT)') void import('./views/CsatView');
+      else if (targetNav === 'ATC Llamadas') void import('./views/AtcLlamadasView');
+      else if (targetNav === 'Fotos Técnicos') void import('./features/fotos-tecnicos');
+      else if (targetNav === 'Accesos') void import('./views/UsersRolesView');
+
+      if (activeNav === targetNav) return;
+
+      cancelScheduledPrefetch();
+      prefetchTimerRef.current = setTimeout(() => {
+        if (targetNav === 'Experiencia (CSAT)') {
+          const csatParams = new URLSearchParams({
+            startDate,
+            endDate,
+            service: baseServiceScope,
+            q: globalSearch,
+            ignoreDates: ignoreDates ? 'true' : 'false',
+            refresh: 'false',
+          });
+          void queryClient.prefetchQuery({
+            queryKey: [
+              'csatApp',
+              startDate,
+              endDate,
+              baseServiceScope,
+              globalSearch,
+              ignoreDates,
+              consultTrigger,
+            ],
+            queryFn: () => apiFetch(`/api/csat?${csatParams.toString()}`),
+            staleTime: 1000 * 60 * 5,
+          });
+        } else if (targetNav === 'Eficiencia') {
+          const effParams = new URLSearchParams({
+            startDate,
+            endDate,
+            service,
+            q: globalSearch,
+            ignoreDates: ignoreDates ? 'true' : 'false',
+            soloSos: 'false',
+            refresh: 'false',
+          });
+          void queryClient.prefetchQuery({
+            queryKey: [
+              'efficiencyAi',
+              startDate,
+              endDate,
+              service,
+              globalSearch,
+              ignoreDates,
+              false,
+              consultTrigger,
+            ],
+            queryFn: () => apiFetch(`/api/efficiency?${effParams.toString()}`),
+            staleTime: 1000 * 60 * 5,
+          });
+        } else if (targetNav === 'Órdenes') {
+          const defaultColFilters = {
+            orden: '',
+            cliente: '',
+            operacion: [],
+            sector: [],
+            partner: [],
+            estadoOt: [],
+            wsp: [],
+            tracking: [],
+          };
+          const ordParams = new URLSearchParams({
+            startDate,
+            endDate,
+            service,
+            q: globalSearch,
+            ignoreDates: ignoreDates ? 'true' : 'false',
+            orden: '',
+            cliente: '',
+            operacion: 'Todos',
+            sector: 'Todos',
+            partner: 'Todos',
+            estadoOt: 'Todos',
+            wsp: 'Todos',
+            tracking: 'Todos',
+            page: '1',
+            pageSize: '50',
+          });
+          void queryClient.prefetchQuery({
+            queryKey: [
+              'ordersSearch',
+              startDate,
+              endDate,
+              service,
+              globalSearch,
+              ignoreDates,
+              defaultColFilters,
+              1,
+            ],
+            queryFn: () => apiFetch(`/api/orders/search?${ordParams.toString()}`),
+            staleTime: 1000 * 60 * 3,
+          });
+        } else if (targetNav === 'Seguimiento') {
+          const savedConChat = sessionStorage.getItem('trk_soloConChat');
+          const soloConChatBool = savedConChat !== null ? savedConChat === 'true' : true;
+          const soloSosBool = sessionStorage.getItem('trk_soloSos') === 'true';
+          const soloLogChatBool = sessionStorage.getItem('trk_soloLogChat') === 'true';
+          const slaVal = sessionStorage.getItem('trk_sla') || 'Todos';
+          const turnoVal = sessionStorage.getItem('trk_turno') || 'Todos';
+          const pageVal = Number(sessionStorage.getItem('trk_page')) || 1;
+
+          const trkParams = new URLSearchParams({
+            startDate,
+            endDate,
+            service,
+            q: globalSearch,
+            ignoreDates: ignoreDates ? 'true' : 'false',
+            soloConChat: String(soloConChatBool),
+            soloSos: String(soloSosBool),
+            soloLogChat: String(soloLogChatBool),
+            sla: slaVal,
+            turno: turnoVal,
+            page: String(pageVal),
+            pageSize: '50',
+            refresh: 'false',
+          });
+          void queryClient.prefetchQuery({
+            queryKey: [
+              'trackingSearch',
+              startDate,
+              endDate,
+              service,
+              globalSearch,
+              ignoreDates,
+              soloConChatBool,
+              soloSosBool,
+              soloLogChatBool,
+              slaVal,
+              turnoVal,
+              pageVal,
+              consultTrigger,
+            ],
+            queryFn: () => apiFetch(`/api/tracking/search?${trkParams.toString()}`),
+            staleTime: 1000 * 60 * 3,
+          });
+        }
+      }, 140);
+    },
+    [
+      authUser,
+      activeNav,
+      viewMode,
+      schedulePrefetchSubView,
+      cancelScheduledPrefetch,
+      startDate,
+      endDate,
+      service,
+      baseServiceScope,
+      globalSearch,
+      ignoreDates,
+      consultTrigger,
+      queryClient,
+    ]
+  );
 
   const dbOnline = Boolean((dashData?.ok || filtersData?.ok) && !isError);
   const errorMsg = isError
@@ -837,6 +1020,9 @@ export default function App() {
         onLogout={handleLogout}
         collapsed={sidebarCollapsed}
         onToggleCollapse={toggleSidebarCollapse}
+        onPrefetchNav={schedulePrefetchNav}
+        onPrefetchSubView={schedulePrefetchSubView}
+        onCancelPrefetch={cancelScheduledPrefetch}
       />
 
       <main
@@ -908,7 +1094,19 @@ export default function App() {
             <>
               {/* === SEGMENTO: SUBPESTAÑAS DE DASHBOARD === */}
               <div className="flex items-center justify-between">
-                <div className="flex flex-wrap items-center gap-2 bg-slate-200/60 p-1 rounded-2xl border border-slate-200/60">
+                <div
+                  onMouseLeave={cancelScheduledPrefetch}
+                  onMouseOver={(e) => {
+                    const txt = (e.target as HTMLElement | null)?.closest('button')?.textContent?.trim();
+                    if (txt === 'Vista Ejecutiva') schedulePrefetchSubView('ejecutiva');
+                    else if (txt === 'Vista Operativa') schedulePrefetchSubView('operativa');
+                    else if (txt === 'Operaciones Campo') schedulePrefetchSubView('operaciones');
+                    else if (txt === 'Operación Técnicos') schedulePrefetchSubView('tecnicos');
+                    else if (txt?.startsWith('Impacto')) schedulePrefetchSubView('impacto');
+                    else if (txt === 'Bot Telegram') schedulePrefetchSubView('bot_telegram');
+                  }}
+                  className="flex flex-wrap items-center gap-2 bg-slate-200/60 p-1 rounded-2xl border border-slate-200/60"
+                >
                   {canSeeSubview('ejecutiva') && (
                     <button
                       type="button"

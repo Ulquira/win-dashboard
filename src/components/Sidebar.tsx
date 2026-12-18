@@ -19,7 +19,31 @@ interface SidebarProps {
   onLogout?: () => void;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
+  onPrefetchNav?: (nav: NavSection) => void;
+  onPrefetchSubView?: (mode: ViewMode) => void;
+  onCancelPrefetch?: () => void;
 }
+
+const SUBVIEW_BY_LABEL: Record<string, ViewMode> = {
+  'Vista Ejecutiva': 'ejecutiva',
+  'Vista Operativa': 'operativa',
+  'Operaciones Campo': 'operaciones',
+  'Operación Técnicos': 'tecnicos',
+  Impacto: 'impacto',
+  'Bot Telegram': 'bot_telegram',
+};
+
+const NAV_BY_LABEL: Record<string, NavSection> = {
+  Inicio: 'Inicio',
+  Dashboard: 'Dashboard',
+  Órdenes: 'Órdenes',
+  Seguimiento: 'Seguimiento',
+  Eficiencia: 'Eficiencia',
+  'Experiencia (CSAT)': 'Experiencia (CSAT)',
+  'ATC Llamadas': 'ATC Llamadas',
+  'Fotos Técnicos': 'Fotos Técnicos',
+  'Usuarios y Roles': 'Accesos',
+};
 
 export function Sidebar({
   activeNav,
@@ -34,7 +58,26 @@ export function Sidebar({
   onLogout,
   collapsed = false,
   onToggleCollapse,
+  onPrefetchNav,
+  onPrefetchSubView,
+  onCancelPrefetch,
 }: SidebarProps) {
+  // === SEGMENTO: DELEGACIÓN LIGERA DE PREFETCH EN MENÚ LATERAL ===
+  const handleNavIntent = (e: React.SyntheticEvent<HTMLElement>) => {
+    const btn = (e.target as HTMLElement | null)?.closest('button');
+    if (!btn) return;
+    const rawLabel = (btn.getAttribute('title') || btn.textContent || '').trim();
+    if (!rawLabel) return;
+    const subMode = SUBVIEW_BY_LABEL[rawLabel];
+    if (subMode) {
+      onPrefetchSubView?.(subMode);
+      return;
+    }
+    const navTarget = NAV_BY_LABEL[rawLabel];
+    if (navTarget) {
+      onPrefetchNav?.(navTarget);
+    }
+  };
   const [dashExpanded, setDashExpanded] = useState<boolean>(true);
 
   const canSeeView = (v: NavSection) =>
@@ -118,7 +161,12 @@ export function Sidebar({
           )}
         </div>
 
-        <nav className={`${collapsed ? 'px-2.5' : 'px-3.5'} pb-4 space-y-1 text-xs`}>
+        <nav
+          onMouseOver={handleNavIntent}
+          onFocus={handleNavIntent}
+          onMouseLeave={onCancelPrefetch}
+          className={`${collapsed ? 'px-2.5' : 'px-3.5'} pb-4 space-y-1 text-xs`}
+        >
           {canSeeView('Inicio') && (
             <NavItem
               icon={<Home size={16} />}

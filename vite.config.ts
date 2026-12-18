@@ -7,11 +7,15 @@ export default defineConfig({
     target: 'esnext',
     rollupOptions: {
       output: {
+        // === SEGMENTO: AISLAMIENTO ESTRICTO DE CHUNKS VENDOR ===
         manualChunks(id) {
           if (id.includes('node_modules')) {
+            if (id.includes('emoji-picker-react')) return 'vendor-emoji';
             if (id.includes('lucide-react')) return 'vendor-icons';
             if (id.includes('@tanstack')) return 'vendor-query';
-            if (id.includes('react')) return 'vendor-react';
+            if (/[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) {
+              return 'vendor-react';
+            }
           }
         },
       },

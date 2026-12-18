@@ -8,8 +8,13 @@ import {
   Lock, Clock, Bell, BellOff, Smile
 } from 'lucide-react';
 import { AuthUser, RealOrder } from '../types/dashboard';
-import EmojiPicker, { EmojiClickData, Theme } from 'emoji-picker-react';
+import type { EmojiClickData, Theme } from 'emoji-picker-react';
 import { apiFetch } from '../config/api';
+
+// === SEGMENTO: CARGA DIFERIDA DEL SELECTOR DE EMOJIS ===
+const LazyEmojiPicker = React.lazy(() =>
+  import('emoji-picker-react').then((m) => ({ default: m.default }))
+);
 
 export interface RawChatMessage {
   id?: string | number;
@@ -1967,25 +1972,33 @@ export function TrackingView({
                   {/* Selector completo de emojis estilo WhatsApp Web + aviso de atajo Win + . */}
                   {showEmojiPicker && (
                     <div
-                      className="absolute bottom-12 left-0 z-40 shadow-2xl rounded-2xl overflow-hidden border border-slate-200"
+                      className="absolute bottom-12 left-0 z-40 shadow-2xl rounded-2xl overflow-hidden border border-slate-200 bg-white"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <EmojiPicker
-                        onEmojiClick={(emojiData: EmojiClickData) => {
-                          setReplyText((prev) => `${prev}${emojiData.emoji}`);
-                          replyInputRef.current?.focus();
-                        }}
-                        theme={
-                          document.documentElement.classList.contains('dark')
-                            ? Theme.DARK
-                            : Theme.LIGHT
+                      <React.Suspense
+                        fallback={
+                          <div className="w-[320px] h-[380px] flex items-center justify-center text-xs text-slate-400 animate-pulse">
+                            Cargando emojis...
+                          </div>
                         }
-                        searchPlaceHolder="Buscar emoji..."
-                        width={320}
-                        height={380}
-                        lazyLoadEmojis={true}
-                        previewConfig={{ showPreview: false }}
-                      />
+                      >
+                        <LazyEmojiPicker
+                          onEmojiClick={(emojiData: EmojiClickData) => {
+                            setReplyText((prev) => `${prev}${emojiData.emoji}`);
+                            replyInputRef.current?.focus();
+                          }}
+                          theme={
+                            (document.documentElement.classList.contains('dark')
+                              ? 'dark'
+                              : 'light') as Theme
+                          }
+                          searchPlaceHolder="Buscar emoji..."
+                          width={320}
+                          height={380}
+                          lazyLoadEmojis={true}
+                          previewConfig={{ showPreview: false }}
+                        />
+                      </React.Suspense>
                     </div>
                   )}
 

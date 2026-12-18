@@ -2,6 +2,57 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { MapPin, ExternalLink } from 'lucide-react';
 import { GeoPoint, RealOrder } from '../types/dashboard';
 
+// === SEGMENTO: CARGA DIFERIDA SINGLE-FLIGHT DE LEAFLET BAJO DEMANDA ===
+const LEAFLET_CSS_URL = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+const LEAFLET_JS_URL = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+
+let leafletLoadPromise: Promise<any> | null = null;
+
+function ensureLeafletLoaded(): Promise<any> {
+  if (typeof window === 'undefined') return Promise.resolve(null);
+  const existingL = (window as any).L;
+  if (existingL) return Promise.resolve(existingL);
+  if (leafletLoadPromise) return leafletLoadPromise;
+
+  leafletLoadPromise = new Promise((resolve, reject) => {
+    if (!document.getElementById('leaflet-css-cdn')) {
+      const link = document.createElement('link');
+      link.id = 'leaflet-css-cdn';
+      link.rel = 'stylesheet';
+      link.href = LEAFLET_CSS_URL;
+      document.head.appendChild(link);
+    }
+
+    const existingScript = document.getElementById('leaflet-js-cdn') as HTMLScriptElement | null;
+    if (existingScript) {
+      existingScript.addEventListener('load', () => resolve((window as any).L), { once: true });
+      existingScript.addEventListener(
+        'error',
+        () => {
+          leafletLoadPromise = null;
+          reject(new Error('No se pudo cargar Leaflet'));
+        },
+        { once: true }
+      );
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.id = 'leaflet-js-cdn';
+    script.src = LEAFLET_JS_URL;
+    script.async = true;
+    script.onload = () => resolve((window as any).L);
+    script.onerror = () => {
+      leafletLoadPromise = null;
+      script.remove();
+      reject(new Error('No se pudo cargar Leaflet'));
+    };
+    document.head.appendChild(script);
+  });
+
+  return leafletLoadPromise;
+}
+
 function parseCoordPair(raw?: string | null): { lat: number; lng: number } | null {
   if (!raw) return null;
   const matches = String(raw).match(/-?\d+\.\d+/g);
@@ -96,9 +147,28 @@ export function OrderGeoMap({ order }: { order: RealOrder }) {
     [order]
   );
 
+  const [leafletReady, setLeafletReady] = useState<boolean>(
+    () => typeof window !== 'undefined' && Boolean((window as any).L)
+  );
+
+  useEffect(() => {
+    if (points.length === 0 || leafletReady) return;
+    let cancelled = false;
+    ensureLeafletLoaded()
+      .then((L) => {
+        if (!cancelled && L) setLeafletReady(true);
+      })
+      .catch(() => {
+        // Conserva enlaces directos a Google Maps si el CDN no responde
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [points.length, leafletReady]);
+
   useEffect(() => {
     const L = (window as any).L;
-    if (!L || !mapContainerRef.current || points.length === 0) return;
+    if (!leafletReady || !L || !mapContainerRef.current || points.length === 0) return;
 
     if (mapInstanceRef.current) {
       mapInstanceRef.current.remove();
@@ -224,7 +294,7 @@ export function OrderGeoMap({ order }: { order: RealOrder }) {
         mapInstanceRef.current = null;
       }
     };
-  }, [points, mapStyle]);
+  }, [points, mapStyle, leafletReady]);
 
   return (
     <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3 shadow-xs">
@@ -279,10 +349,14 @@ export function OrderGeoMap({ order }: { order: RealOrder }) {
 
       {points.length > 0 ? (
         <>
-          <div
-            ref={mapContainerRef}
-            className="w-full h-72 rounded-xl overflow-hidden border border-slate-200 z-0"
-          />
+          <div className="relative w-full h-72 rounded-xl overflow-hidden border border-slate-200 z-0">
+            {!leafletReady && (
+              <div className="absolute inset-0 bg-slate-100 animate-pulse flex items-center justify-center text-xs text-slate-400">
+                Cargando mapa interactivo...
+              </div>
+            )}
+            <div ref={mapContainerRef} className="w-full h-full" />
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
             {points.map((pt) => {
               const badgeColor =
