@@ -4,6 +4,7 @@ import {
   cacheSet,
   queryCache,
   swrMemoryCache,
+  swrGetWithL2,
   inFlightRequests,
   inFlightGet,
   inFlightSet,
@@ -84,7 +85,7 @@ export async function loadTipoServicioCache(): Promise<void> {
   map.set('REITERADA', 'REITERADA');
   servicioToTipoMap = map;
   tiposUnicosList = [...SERVICIOS_PERMITIDOS];
-  queryCache.flushAll();
+  cacheFlushAll();
   console.log(
     `✅ Catálogo tiposervicio cargado (${map.size} tipos de orden mapeados):`,
     Array.from(map.entries())
@@ -143,21 +144,12 @@ export async function withSingleFlightSwr<T>(
   };
 
   if (!forceRefresh) {
-    const swrEntry = swrMemoryCache.get<SwrEntry<T>>(key);
+    const swrEntry = await swrGetWithL2<T>(key);
     if (swrEntry) {
       if (Date.now() >= swrEntry.freshUntil && !inFlightRequests.has(key)) {
         runCompute().catch((err) => console.warn(`⚠️ Error en SWR background (${key}):`, err.message));
       }
       return swrEntry.data;
-    }
-    const cached = await cacheGet<T>(key);
-    if (cached) {
-      swrMemoryCache.set(
-        key,
-        { data: cached, freshUntil: Date.now() + ttlSeconds * 1000 } as SwrEntry<T>,
-        Math.max(ttlSeconds * 6, 900)
-      );
-      return cached;
     }
   }
 

@@ -1,10 +1,13 @@
 import { Router, Request, Response } from 'express';
 import { pool } from '../config/db';
-import { cacheGet, cacheSet } from '../config/cache';
 import { buildStrictOrderTypeSql, classifyOrderServiceType, cleanPartnerName } from '../domain/index';
 import { requireAuth, enforceRoleServiceScope } from '../auth/middleware';
-import { getServicioToTipoMap } from '../services/matFunnel.sync';
-import { loadTipoServicioCacheIfNeeded, syncMatFunnelIncremental } from '../services/matFunnel.sync';
+import {
+  getServicioToTipoMap,
+  loadTipoServicioCacheIfNeeded,
+  syncMatFunnelIncremental,
+  withSingleFlightSwr,
+} from '../services/matFunnel.sync';
 
 const router = Router();
 
@@ -295,15 +298,5 @@ router.get('/csat', async (req: Request, res: Response) => {
     return res.status(500).json({ ok: false, error: err.message });
   }
 });
-
-async function withSingleFlightSwr<T>(
-  key: string,
-  ttlSeconds: number,
-  forceRefresh: boolean,
-  computeFn: () => Promise<T>
-): Promise<T> {
-  const { withSingleFlightSwr: shared } = await import('../services/matFunnel.sync');
-  return shared(key, ttlSeconds, forceRefresh, computeFn);
-}
 
 export default router;
