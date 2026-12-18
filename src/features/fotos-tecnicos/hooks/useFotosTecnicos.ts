@@ -4,6 +4,7 @@ import {
   downloadRegularizacionFotosExcel,
   enhanceTecnicoPhotoAi,
   fetchCuadrillasFotos,
+  fetchTecnicoFotoDetail,
   reviewTecnicoPhoto,
 } from '../services/fotosTecnicosService';
 import type {
@@ -21,11 +22,12 @@ export function useFotosTecnicos(params: {
 }) {
   const queryClient = useQueryClient();
   const [localSearch, setLocalSearch] = useState('');
-  const [debouncedQ, setDebouncedQ] = useState('');
+  const [debouncedQ, setDebouncedQ] = useState(() => params.globalSearch.trim());
   const [partnerFilter, setPartnerFilter] = useState('TODOS');
   const [estadoFilter, setEstadoFilter] = useState('TODOS');
   const [photoStatus, setPhotoStatus] = useState<PhotoFilterStatus>('TODOS');
   const [page, setPage] = useState(1);
+  const [manualRefreshTick, setManualRefreshTick] = useState(0);
 
   const [enhancingIds, setEnhancingIds] = useState<Record<string, boolean>>({});
   const [reviewingIds, setReviewingIds] = useState<Record<string, boolean>>({});
@@ -36,12 +38,13 @@ export function useFotosTecnicos(params: {
   const combinedSearch = `${params.globalSearch} ${localSearch}`.trim();
 
   useEffect(() => {
+    if (combinedSearch === debouncedQ) return;
     const timer = setTimeout(() => {
       setDebouncedQ(combinedSearch);
       setPage(1);
-    }, 300);
+    }, 280);
     return () => clearTimeout(timer);
-  }, [combinedSearch]);
+  }, [combinedSearch, debouncedQ]);
 
   const queryKey = [
     'cuadrillasFotos',
@@ -51,6 +54,7 @@ export function useFotosTecnicos(params: {
     photoStatus,
     page,
     params.consultTrigger,
+    manualRefreshTick,
   ] as const;
 
   const listQuery = useQuery({
@@ -62,11 +66,13 @@ export function useFotosTecnicos(params: {
         estado: estadoFilter,
         photoStatus,
         page,
-        pageSize: 24,
+        pageSize: 12,
+        refresh: manualRefreshTick > 0,
         signal,
       }),
     placeholderData: (prev) => prev,
-    staleTime: 1000 * 45,
+    staleTime: 1000 * 120,
+    refetchOnWindowFocus: false,
   });
 
   const patchRowInCache = (updatedRow: TecnicoFotoItem) => {
@@ -180,9 +186,23 @@ export function useFotosTecnicos(params: {
         setExporting(false);
       }
     },
+    initialLoading: listQuery.isLoading && !listQuery.data,
+    handleInspectItem: async (item: TecnicoFotoItem) => {
+      setSelectedItem(item);
+      if ((item.tiene_original && !item.foto_original) || (item.tiene_mejorada && !item.img_mejorada)) {
+        try {
+          const detail = await fetchTecnicoFotoDetail(item.row_id);
+          if (detail?.row) {
+            patchRowInCache(detail.row);
+          }
+        } catch {
+          // Mantener la vista previa ya cargada en el modal
+        }
+      }
+    },
     clearFeedback: () => setFeedback(null),
     handleEnhanceAi,
     handleReview,
-    refetch: listQuery.refetch,
+    refetch: () => setManualRefreshTick((t) => t + 1),
   };
 }

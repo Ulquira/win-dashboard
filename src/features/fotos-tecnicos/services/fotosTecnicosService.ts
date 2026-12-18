@@ -16,6 +16,7 @@ export function fetchCuadrillasFotos(params: {
   photoStatus: PhotoFilterStatus;
   page: number;
   pageSize?: number;
+  refresh?: boolean;
   signal?: AbortSignal;
 }): Promise<FotosTecnicosListResponse> {
   const sp = new URLSearchParams({
@@ -24,12 +25,20 @@ export function fetchCuadrillasFotos(params: {
     estado: params.estado,
     photoStatus: params.photoStatus,
     page: String(params.page),
-    pageSize: String(params.pageSize || 24),
+    pageSize: String(params.pageSize || 12),
+    refresh: params.refresh ? 'true' : 'false',
   });
 
   return apiFetch<FotosTecnicosListResponse>(`/api/cuadrillas-fotos?${sp.toString()}`, {
     signal: params.signal,
   });
+}
+
+export function fetchTecnicoFotoDetail(
+  rowId: string,
+  signal?: AbortSignal
+): Promise<{ ok: boolean; row: TecnicoFotoItem }> {
+  return apiFetch(`/api/cuadrillas-fotos/${encodeURIComponent(rowId)}`, { signal });
 }
 
 export function enhanceTecnicoPhotoAi(

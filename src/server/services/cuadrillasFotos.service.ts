@@ -240,11 +240,11 @@ async function getCuadrillasTableMeta(): Promise<ResolvedTableMeta> {
   let prefersRawBase64 = false;
   try {
     const [sampleRows]: any = await pool.query(
-      `SELECT LEFT(TRIM(Img_mejorada), 40) AS sample_mej, LEFT(TRIM(Foto_Img), 40) AS sample_orig
+      `SELECT LEFT(Img_mejorada, 40) AS sample_mej, LEFT(Foto_Img, 40) AS sample_orig
        FROM \`${chosenTable}\`
-       WHERE (Img_mejorada IS NOT NULL AND LENGTH(TRIM(Img_mejorada)) > 30)
-          OR (Foto_Img IS NOT NULL AND LENGTH(TRIM(Foto_Img)) > 30)
-       LIMIT 5`
+       WHERE (Img_mejorada IS NOT NULL AND OCTET_LENGTH(Img_mejorada) > 120)
+          OR (Foto_Img IS NOT NULL AND OCTET_LENGTH(Foto_Img) > 120)
+       LIMIT 3`
     );
     for (const r of sampleRows || []) {
       const probe = String(r.sample_mej || r.sample_orig || '').trim();
@@ -319,13 +319,15 @@ function parseDisapprovalReason(raw: unknown): string | null {
   return clean;
 }
 
-function mapTecnicoRow(r: any, pkCol: string) {
-  const fotoOrig = normalizePhotoSrc(r.Foto_Img);
-  const fotoMej = normalizePhotoSrc(r.Img_mejorada);
-  const hasPhoto = Boolean(fotoOrig || fotoMej);
-  const isApproved = hasPhoto && Number(r.foto_aprobada) === 1;
-  const disReason = !isApproved ? parseDisapprovalReason(r.Desaprueba_img) : null;
-
+function computeRevisionState(
+  tieneOriginal: boolean,
+  tieneMejorada: boolean,
+  rawAprobada: unknown,
+  rawDesaprueba: unknown
+) {
+  const hasPhoto = tieneOriginal || tieneMejorada;
+  const isApproved = hasPhoto && Number(rawAprobada) === 1;
+  const disReason = !isApproved ? parseDisapprovalReason(rawDesaprueba) : null;
   const estadoRevision: 'APROBADA' | 'DESAPROBADA' | 'PENDIENTE' | 'SIN_FOTO' = !hasPhoto
     ? 'SIN_FOTO'
     : isApproved
@@ -335,7 +337,28 @@ function mapTecnicoRow(r: any, pkCol: string) {
         : 'PENDIENTE';
 
   return {
-    row_id: String(r[pkCol] ?? r.my_row_id ?? ''),
+    estadoRevision,
+    foto_aprobada: isApproved ? true : disReason ? false : null,
+    desaprueba_img: disReason,
+  };
+}
+
+function mapTecnicoRow(r: any, pkCol: string) {
+  const fotoOrig = normalizePhotoSrc(r.Foto_Img);
+  const fotoMej = normalizePhotoSrc(r.Img_mejorada);
+  const tieneOriginal =
+    r.has_orig !== undefined ? Boolean(Number(r.has_orig)) : Boolean(fotoOrig);
+  const tieneMejorada =
+    r.has_mej !== undefined ? Boolean(Number(r.has_mej)) : Boolean(fotoMej);
+  const rev = computeRevisionState(
+    tieneOriginal,
+    tieneMejorada,
+    r.foto_aprobada,
+    r.Desaprueba_img
+  );
+
+  return {
+    row_id: String(r[pkCol] ?? r.row_pk ?? r.my_row_id ?? ''),
     empresa: String(r.Empresa || '').trim(),
     cuadrilla: String(r.Cuadrilla || '').trim(),
     nombre_tecnico: String(r.Nombre_Tecnico_Limpio || r.Cuadrilla || 'Sin nombre').trim(),
@@ -345,16 +368,166 @@ function mapTecnicoRow(r: any, pkCol: string) {
     documento: String(r.Documento || '').trim(),
     foto_original: fotoOrig,
     img_mejorada: fotoMej,
-    tiene_original: Boolean(fotoOrig),
-    tiene_mejorada: Boolean(fotoMej),
-    estado_revision: estadoRevision,
-    foto_aprobada: isApproved ? true : disReason ? false : null,
-    desaprueba_img: disReason,
+    tiene_original: tieneOriginal,
+    tiene_mejorada: tieneMejorada,
+    estado_revision: rev.estadoRevision,
+    foto_aprobada: rev.foto_aprobada,
+    desaprueba_img: rev.desaprueba_img,
     estado: String(r.Estado || 'SIN ESTADO').trim(),
   };
 }
 
-// === SEGMENTO: CONSULTA PAGINADA Y 5 KPIS PRINCIPALES DE CONTROL ===
+// === SEGMENTO: ÍNDICE LIVIANO EN MEMORIA (CERO LECTURA DE LONGTEXT EN FILTROS Y KPIS) ===
+interface CuadrillaMetaEntry {
+  row_id: string;
+  empresa: string;
+  cuadrilla: string;
+  nombre_tecnico: string;
+  partner: string;
+  partner_raw: string;
+  telefono: string;
+  documento: string;
+  tiene_original: boolean;
+  tiene_mejorada: boolean;
+  estado_revision: 'APROBADA' | 'DESAPROBADA' | 'PENDIENTE' | 'SIN_FOTO';
+  foto_aprobada: boolean | null;
+  desaprueba_img: string | null;
+  estado: string;
+  estado_upper: string;
+  search_blob: string;
+}
+
+interface CachedCuadrillasIndex {
+  expiresAt: number;
+  tableName: string;
+  pkCol: string;
+  partners: string[];
+  estados: string[];
+  entries: CuadrillaMetaEntry[];
+}
+
+const INDEX_TTL_MS = 5 * 60 * 1000;
+let cachedIndex: CachedCuadrillasIndex | null = null;
+let inFlightIndexPromise: Promise<CachedCuadrillasIndex> | null = null;
+
+function fastHasBlobSql(col: string): string {
+  return `CASE
+    WHEN ${col} IS NULL OR OCTET_LENGTH(${col}) < 12 THEN 0
+    WHEN OCTET_LENGTH(${col}) > 120 THEN 1
+    WHEN UPPER(TRIM(${col})) IN ('NULL', 'SIN FOTO', 'PENDIENTE', 'NONE', '-') THEN 0
+    ELSE 1
+  END`;
+}
+
+async function getCuadrillasLightIndex(forceRefresh = false): Promise<CachedCuadrillasIndex> {
+  if (!forceRefresh && cachedIndex && Date.now() < cachedIndex.expiresAt) {
+    return cachedIndex;
+  }
+  if (!forceRefresh && inFlightIndexPromise) {
+    return inFlightIndexPromise;
+  }
+
+  inFlightIndexPromise = (async () => {
+    const meta = await getCuadrillasTableMeta();
+    const tbl = `\`${meta.tableName}\``;
+    const pk = `\`${meta.pkCol}\``;
+
+    const [rows]: any = await pool.query(`
+      SELECT
+        ${pk} AS row_pk,
+        Empresa,
+        Cuadrilla,
+        Nombre_Tecnico_Limpio,
+        Partner,
+        Telefono,
+        Documento,
+        foto_aprobada,
+        Desaprueba_img,
+        Estado,
+        ${fastHasBlobSql('Foto_Img')} AS has_orig,
+        ${fastHasBlobSql('Img_mejorada')} AS has_mej
+      FROM ${tbl}
+      WHERE UPPER(COALESCE(Cuadrilla, '')) NOT LIKE '%BACKUP%'
+      ORDER BY ${pk} DESC
+    `);
+
+    const partnersSet = new Set<string>();
+    const estadosSet = new Set<string>();
+    const entries: CuadrillaMetaEntry[] = [];
+
+    for (const r of rows || []) {
+      const empresa = String(r.Empresa || '').trim();
+      const cuadrilla = String(r.Cuadrilla || '').trim();
+      const nombre = String(r.Nombre_Tecnico_Limpio || r.Cuadrilla || 'Sin nombre').trim();
+      const partnerRaw = String(r.Partner || '').trim();
+      const partner = cleanPartnerName(partnerRaw || empresa || 'SIN PARTNER');
+      const telefono = String(r.Telefono || '').trim();
+      const documento = String(r.Documento || '').trim();
+      const estado = String(r.Estado || 'SIN ESTADO').trim();
+      const estadoUpper = estado.toUpperCase() || 'SIN ESTADO';
+      const tieneOrig = Number(r.has_orig) === 1;
+      const tieneMej = Number(r.has_mej) === 1;
+      const rev = computeRevisionState(tieneOrig, tieneMej, r.foto_aprobada, r.Desaprueba_img);
+
+      partnersSet.add(partner);
+      estadosSet.add(estadoUpper);
+
+      entries.push({
+        row_id: String(r.row_pk ?? ''),
+        empresa,
+        cuadrilla,
+        nombre_tecnico: nombre,
+        partner,
+        partner_raw: partnerRaw,
+        telefono,
+        documento,
+        tiene_original: tieneOrig,
+        tiene_mejorada: tieneMej,
+        estado_revision: rev.estadoRevision,
+        foto_aprobada: rev.foto_aprobada,
+        desaprueba_img: rev.desaprueba_img,
+        estado,
+        estado_upper: estadoUpper,
+        search_blob: `${nombre} ${cuadrilla} ${documento} ${telefono} ${partner} ${partnerRaw} ${empresa}`.toLowerCase(),
+      });
+    }
+
+    const built: CachedCuadrillasIndex = {
+      expiresAt: Date.now() + INDEX_TTL_MS,
+      tableName: meta.tableName,
+      pkCol: meta.pkCol,
+      partners: Array.from(partnersSet).sort((a, b) => a.localeCompare(b, 'es')),
+      estados: Array.from(estadosSet).sort((a, b) => a.localeCompare(b, 'es')),
+      entries,
+    };
+
+    cachedIndex = built;
+    return built;
+  })();
+
+  try {
+    return await inFlightIndexPromise;
+  } finally {
+    inFlightIndexPromise = null;
+  }
+}
+
+function syncUpdatedRowIntoIndex(updatedRow: ReturnType<typeof mapTecnicoRow>) {
+  if (!cachedIndex) return;
+  const idx = cachedIndex.entries.findIndex((e) => e.row_id === updatedRow.row_id);
+  if (idx === -1) return;
+  const prev = cachedIndex.entries[idx];
+  cachedIndex.entries[idx] = {
+    ...prev,
+    tiene_original: updatedRow.tiene_original,
+    tiene_mejorada: updatedRow.tiene_mejorada,
+    estado_revision: updatedRow.estado_revision,
+    foto_aprobada: updatedRow.foto_aprobada,
+    desaprueba_img: updatedRow.desaprueba_img,
+  };
+}
+
+// === SEGMENTO: CONSULTA ULTRA-RÁPIDA DE GALERÍA (1 FOTO POR TARJETA VÍA PK) ===
 export async function listCuadrillasFotos(params: {
   q?: string;
   partner?: string;
@@ -362,147 +535,160 @@ export async function listCuadrillasFotos(params: {
   photoStatus?: PhotoFilterStatus;
   page?: number;
   pageSize?: number;
+  forceRefresh?: boolean;
 }) {
+  const index = await getCuadrillasLightIndex(Boolean(params.forceRefresh));
+  const tbl = `\`${index.tableName}\``;
+  const pk = `\`${index.pkCol}\``;
+
+  const page = Math.max(1, Number(params.page) || 1);
+  const pageSize = Math.min(24, Math.max(6, Number(params.pageSize) || 12));
+  const qLower = String(params.q || '').trim().toLowerCase();
+  const partnerClean = String(params.partner || 'TODOS').trim().toUpperCase();
+  const estadoClean = String(params.estado || 'TODOS').trim().toUpperCase();
+  const st = params.photoStatus || 'TODOS';
+
+  const baseMatched: CuadrillaMetaEntry[] = [];
+  let pendientesAprobar = 0;
+  let sinFoto = 0;
+  let desaprobadas = 0;
+  let aprobadas = 0;
+
+  for (const item of index.entries) {
+    if (estadoClean && estadoClean !== 'TODOS' && item.estado_upper !== estadoClean) continue;
+    if (partnerClean && partnerClean !== 'TODOS') {
+      const pMatch =
+        item.partner.toUpperCase() === partnerClean ||
+        item.partner.toUpperCase().includes(partnerClean) ||
+        item.partner_raw.toUpperCase().includes(partnerClean);
+      if (!pMatch) continue;
+    }
+    if (qLower && !item.search_blob.includes(qLower)) continue;
+
+    baseMatched.push(item);
+    if (item.estado_revision === 'PENDIENTE') pendientesAprobar++;
+    else if (item.estado_revision === 'SIN_FOTO') sinFoto++;
+    else if (item.estado_revision === 'DESAPROBADA') desaprobadas++;
+    else if (item.estado_revision === 'APROBADA') aprobadas++;
+  }
+
+  const statusFiltered = baseMatched.filter((item) => {
+    if (st === 'PENDIENTES_APROBAR') return item.estado_revision === 'PENDIENTE';
+    if (st === 'SIN_FOTO') return item.estado_revision === 'SIN_FOTO';
+    if (st === 'DESAPROBADAS') return item.estado_revision === 'DESAPROBADA';
+    if (st === 'APROBADAS') return item.estado_revision === 'APROBADA';
+    return true;
+  });
+
+  statusFiltered.sort((a, b) => {
+    const prio = (x: CuadrillaMetaEntry) =>
+      x.estado_revision === 'PENDIENTE' ? 3 : x.estado_revision !== 'SIN_FOTO' ? 2 : 1;
+    return prio(b) - prio(a);
+  });
+
+  const totalFiltered = statusFiltered.length;
+  const totalPages = Math.max(1, Math.ceil(totalFiltered / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const offset = (safePage - 1) * pageSize;
+  const pageSlice = statusFiltered.slice(offset, offset + pageSize);
+
+  const idsWithPhoto = pageSlice
+    .filter((item) => item.tiene_original || item.tiene_mejorada)
+    .map((item) => item.row_id);
+
+  const activePhotoById = new Map<string, { src: string | null; isMejorada: boolean }>();
+
+  if (idsWithPhoto.length > 0) {
+    const placeholders = idsWithPhoto.map(() => '?').join(', ');
+    const hasMejExpr = fastHasBlobSql('Img_mejorada');
+    const [photoRows]: any = await pool.query(
+      `
+      SELECT
+        ${pk} AS row_pk,
+        (${hasMejExpr}) AS use_mej,
+        CASE WHEN (${hasMejExpr}) = 1 THEN Img_mejorada ELSE Foto_Img END AS active_img
+      FROM ${tbl}
+      WHERE ${pk} IN (${placeholders})
+      `,
+      idsWithPhoto
+    );
+
+    for (const pr of photoRows || []) {
+      activePhotoById.set(String(pr.row_pk), {
+        src: normalizePhotoSrc(pr.active_img),
+        isMejorada: Number(pr.use_mej) === 1,
+      });
+    }
+  }
+
+  const rows = pageSlice.map((metaItem) => {
+    const photoEntry = activePhotoById.get(metaItem.row_id);
+    const activeSrc = photoEntry?.src || null;
+    const isMej = Boolean(photoEntry?.isMejorada);
+
+    return {
+      row_id: metaItem.row_id,
+      empresa: metaItem.empresa,
+      cuadrilla: metaItem.cuadrilla,
+      nombre_tecnico: metaItem.nombre_tecnico,
+      partner: metaItem.partner,
+      partner_raw: metaItem.partner_raw,
+      telefono: metaItem.telefono,
+      documento: metaItem.documento,
+      foto_original: !isMej ? activeSrc : null,
+      img_mejorada: isMej ? activeSrc : null,
+      tiene_original: metaItem.tiene_original,
+      tiene_mejorada: metaItem.tiene_mejorada,
+      estado_revision: metaItem.estado_revision,
+      foto_aprobada: metaItem.foto_aprobada,
+      desaprueba_img: metaItem.desaprueba_img,
+      estado: metaItem.estado,
+    };
+  });
+
+  return {
+    ok: true,
+    tableName: index.tableName,
+    kpis: {
+      total_tecnicos: baseMatched.length,
+      pendientes_aprobar: pendientesAprobar,
+      sin_foto: sinFoto,
+      desaprobadas,
+      aprobadas,
+    },
+    catalogs: {
+      partners: index.partners,
+      estados: index.estados,
+    },
+    page: safePage,
+    pageSize,
+    total: totalFiltered,
+    totalPages,
+    rows,
+  };
+}
+
+// === SEGMENTO: DETALLE INDIVIDUAL POR PK (CARGA AMBAS FOTOS EN ~25 MS AL REVISAR) ===
+export async function getCuadrillaFotoDetail(rowId: string) {
   const meta = await getCuadrillasTableMeta();
   const tbl = `\`${meta.tableName}\``;
   const pk = `\`${meta.pkCol}\``;
 
-  const page = Math.max(1, Number(params.page) || 1);
-  const pageSize = Math.min(48, Math.max(12, Number(params.pageSize) || 24));
-  const offset = (page - 1) * pageSize;
+  const [rows]: any = await pool.query(
+    `SELECT ${pk}, Empresa, Cuadrilla, Nombre_Tecnico_Limpio, Partner, Telefono, Documento, Foto_Img, Img_mejorada, foto_aprobada, Desaprueba_img, Estado
+     FROM ${tbl}
+     WHERE ${pk} = ?
+     LIMIT 1`,
+    [rowId]
+  );
 
-  const hasOrigSql = `(Foto_Img IS NOT NULL AND LENGTH(TRIM(Foto_Img)) > 20 AND UPPER(TRIM(Foto_Img)) != 'NULL')`;
-  const hasMejSql = `(Img_mejorada IS NOT NULL AND LENGTH(TRIM(Img_mejorada)) > 20 AND UPPER(TRIM(Img_mejorada)) != 'NULL')`;
-  const hasPhotoSql = `(${hasOrigSql} OR ${hasMejSql})`;
-  const noPhotoSql = `(NOT ${hasOrigSql} AND NOT ${hasMejSql})`;
-  const hasDisReasonSql = `(Desaprueba_img IS NOT NULL AND TRIM(Desaprueba_img) != '' AND UPPER(TRIM(Desaprueba_img)) NOT IN ('NULL', 'NO', '0', 'FALSE', 'NINGUNO', '-'))`;
-
-  const isApprovedSql = `(${hasPhotoSql} AND foto_aprobada = 1)`;
-  const isDisapprovedSql = `(${hasPhotoSql} AND COALESCE(foto_aprobada, 0) != 1 AND ${hasDisReasonSql})`;
-  const isPendingApproveSql = `(${hasPhotoSql} AND COALESCE(foto_aprobada, 0) != 1 AND NOT ${hasDisReasonSql})`;
-
-  // === SEGMENTO: OMITIR CUADRILLAS DE BACKUP EN KPIS Y LISTADO ===
-  const noBackupSql = `UPPER(COALESCE(Cuadrilla, '')) NOT LIKE '%BACKUP%'`;
-  const baseClauses: string[] = [noBackupSql];
-  const baseParams: any[] = [];
-
-  const qClean = String(params.q || '').trim();
-  if (qClean) {
-    const likeQ = `%${qClean}%`;
-    baseClauses.push(`(
-      Nombre_Tecnico_Limpio LIKE ? OR
-      Cuadrilla LIKE ? OR
-      Documento LIKE ? OR
-      Telefono LIKE ? OR
-      Partner LIKE ? OR
-      Empresa LIKE ?
-    )`);
-    baseParams.push(likeQ, likeQ, likeQ, likeQ, likeQ, likeQ);
+  if (!rows?.[0]) {
+    throw new Error(`No se encontró el técnico con ID ${rowId}.`);
   }
-
-  const estadoClean = String(params.estado || 'TODOS').trim();
-  if (estadoClean && estadoClean !== 'TODOS') {
-    baseClauses.push(`UPPER(TRIM(COALESCE(Estado, ''))) = ?`);
-    baseParams.push(estadoClean.toUpperCase());
-  }
-
-  const partnerClean = String(params.partner || 'TODOS').trim();
-  if (partnerClean && partnerClean !== 'TODOS') {
-    const likeP = `%${partnerClean}%`;
-    baseClauses.push(`(Partner LIKE ? OR Empresa LIKE ?)`);
-    baseParams.push(likeP, likeP);
-  }
-
-  const kpiWhereSql = baseClauses.length > 0 ? `WHERE ${baseClauses.join(' AND ')}` : '';
-
-  const listClauses = [...baseClauses];
-  const st = params.photoStatus || 'TODOS';
-  if (st === 'PENDIENTES_APROBAR') listClauses.push(isPendingApproveSql);
-  else if (st === 'SIN_FOTO') listClauses.push(noPhotoSql);
-  else if (st === 'DESAPROBADAS') listClauses.push(isDisapprovedSql);
-  else if (st === 'APROBADAS') listClauses.push(isApprovedSql);
-
-  const listWhereSql = listClauses.length > 0 ? `WHERE ${listClauses.join(' AND ')}` : '';
-
-  const [kpiRes, countRes, catalogRes, rowsRes]: any = await Promise.all([
-    pool.query(
-      `
-      SELECT
-        COUNT(*) AS total_tecnicos,
-        COALESCE(SUM(${isPendingApproveSql}), 0) AS pendientes_aprobar,
-        COALESCE(SUM(${noPhotoSql}), 0) AS sin_foto,
-        COALESCE(SUM(${isDisapprovedSql}), 0) AS desaprobadas,
-        COALESCE(SUM(${isApprovedSql}), 0) AS aprobadas
-      FROM ${tbl}
-      ${kpiWhereSql}
-      `,
-      baseParams
-    ),
-    pool.query(`SELECT COUNT(*) AS cnt FROM ${tbl} ${listWhereSql}`, baseParams),
-    pool.query(
-      `
-      SELECT
-        COALESCE(NULLIF(TRIM(Partner), ''), NULLIF(TRIM(Empresa), ''), 'SIN PARTNER') AS partner_raw,
-        UPPER(COALESCE(NULLIF(TRIM(Estado), ''), 'SIN ESTADO')) AS estado_clean,
-        COUNT(*) AS cnt
-      FROM ${tbl}
-      WHERE ${noBackupSql}
-      GROUP BY partner_raw, estado_clean
-      `
-    ),
-    pool.query(
-      `
-      SELECT
-        ${pk},
-        Empresa,
-        Cuadrilla,
-        Nombre_Tecnico_Limpio,
-        Partner,
-        Telefono,
-        Documento,
-        Foto_Img,
-        Img_mejorada,
-        foto_aprobada,
-        Desaprueba_img,
-        Estado
-      FROM ${tbl}
-      ${listWhereSql}
-      ORDER BY (${isPendingApproveSql}) DESC, (${hasPhotoSql}) DESC, ${pk} DESC
-      LIMIT ? OFFSET ?
-      `,
-      [...baseParams, pageSize, offset]
-    ),
-  ]);
-
-  const partnersSet = new Set<string>();
-  const estadosSet = new Set<string>();
-  for (const c of catalogRes?.[0] || []) {
-    partnersSet.add(cleanPartnerName(c.partner_raw));
-    if (c.estado_clean) estadosSet.add(String(c.estado_clean));
-  }
-
-  const totalFiltered = Number(countRes?.[0]?.[0]?.cnt || 0);
-  const kpiRow = kpiRes?.[0]?.[0] || {};
 
   return {
     ok: true,
-    tableName: meta.tableName,
-    kpis: {
-      total_tecnicos: Number(kpiRow.total_tecnicos || 0),
-      pendientes_aprobar: Number(kpiRow.pendientes_aprobar || 0),
-      sin_foto: Number(kpiRow.sin_foto || 0),
-      desaprobadas: Number(kpiRow.desaprobadas || 0),
-      aprobadas: Number(kpiRow.aprobadas || 0),
-    },
-    catalogs: {
-      partners: Array.from(partnersSet).sort((a, b) => a.localeCompare(b, 'es')),
-      estados: Array.from(estadosSet).sort((a, b) => a.localeCompare(b, 'es')),
-    },
-    page,
-    pageSize,
-    total: totalFiltered,
-    totalPages: Math.max(1, Math.ceil(totalFiltered / pageSize)),
-    rows: (rowsRes?.[0] || []).map((r: any) => mapTecnicoRow(r, meta.pkCol)),
+    row: mapTecnicoRow(rows[0], meta.pkCol),
   };
 }
 
@@ -668,12 +854,14 @@ export async function enhanceCuadrillaPhotoWithAi(
   await pool.query(`UPDATE ${tbl} SET Img_mejorada = ? WHERE ${pk} = ?`, [valueToStore, rowId]);
 
   record.Img_mejorada = valueToStore;
+  const mappedRow = mapTecnicoRow(record, meta.pkCol);
+  syncUpdatedRowIntoIndex(mappedRow);
   return {
     ok: true,
     modelUsed,
     usedTemplate: hasKitLogos,
     modeUsed: activeMode,
-    row: mapTecnicoRow(record, meta.pkCol),
+    row: mappedRow,
   };
 }
 
@@ -716,13 +904,15 @@ export async function updateCuadrillaPhotoReview(
     throw new Error(`Registro ${rowId} no encontrado.`);
   }
 
+  const mappedRow = mapTecnicoRow(rows[0], meta.pkCol);
+  syncUpdatedRowIntoIndex(mappedRow);
   return {
     ok: true,
-    row: mapTecnicoRow(rows[0], meta.pkCol),
+    row: mappedRow,
   };
 }
 
-// === SEGMENTO: REPORTE DE REGULARIZACIÓN (DESAPROBADOS + SIN FOTOS) ===
+// === SEGMENTO: REPORTE DE REGULARIZACIÓN INSTANTÁNEO DESDE ÍNDICE EN MEMORIA ===
 export interface RegularizacionFotoRow {
   partner: string;
   empresa: string;
@@ -741,70 +931,36 @@ export async function listRegularizacionFotosReport(params: {
   partner?: string;
   estado?: string;
 }) {
-  const meta = await getCuadrillasTableMeta();
-  const tbl = `\`${meta.tableName}\``;
+  const index = await getCuadrillasLightIndex(false);
+  const qLower = String(params.q || '').trim().toLowerCase();
+  const partnerClean = String(params.partner || 'TODOS').trim().toUpperCase();
+  const estadoClean = String(params.estado || 'TODOS').trim().toUpperCase();
 
-  const noBackupSql = `UPPER(COALESCE(Cuadrilla, '')) NOT LIKE '%BACKUP%'`;
-  const hasOrigSql = `(Foto_Img IS NOT NULL AND LENGTH(TRIM(Foto_Img)) > 20 AND UPPER(TRIM(Foto_Img)) != 'NULL')`;
-  const hasMejSql = `(Img_mejorada IS NOT NULL AND LENGTH(TRIM(Img_mejorada)) > 20 AND UPPER(TRIM(Img_mejorada)) != 'NULL')`;
-  const hasPhotoSql = `(${hasOrigSql} OR ${hasMejSql})`;
-  const noPhotoSql = `(NOT ${hasOrigSql} AND NOT ${hasMejSql})`;
-  const hasDisReasonSql = `(Desaprueba_img IS NOT NULL AND TRIM(Desaprueba_img) != '' AND UPPER(TRIM(Desaprueba_img)) NOT IN ('NULL', 'NO', '0', 'FALSE', 'NINGUNO', '-'))`;
-  const isDisapprovedSql = `(${hasPhotoSql} AND COALESCE(foto_aprobada, 0) != 1 AND ${hasDisReasonSql})`;
-
-  const clauses: string[] = [noBackupSql, `(${noPhotoSql} OR ${isDisapprovedSql})`];
-  const sqlParams: any[] = [];
-
-  const qClean = String(params.q || '').trim();
-  if (qClean) {
-    const likeQ = `%${qClean}%`;
-    clauses.push(`(
-      Nombre_Tecnico_Limpio LIKE ? OR
-      Cuadrilla LIKE ? OR
-      Documento LIKE ? OR
-      Telefono LIKE ? OR
-      Partner LIKE ? OR
-      Empresa LIKE ?
-    )`);
-    sqlParams.push(likeQ, likeQ, likeQ, likeQ, likeQ, likeQ);
-  }
-
-  const estadoClean = String(params.estado || 'TODOS').trim();
-  if (estadoClean && estadoClean !== 'TODOS') {
-    clauses.push(`UPPER(TRIM(COALESCE(Estado, ''))) = ?`);
-    sqlParams.push(estadoClean.toUpperCase());
-  }
-
-  const partnerClean = String(params.partner || 'TODOS').trim();
-  if (partnerClean && partnerClean !== 'TODOS') {
-    const likeP = `%${partnerClean}%`;
-    clauses.push(`(Partner LIKE ? OR Empresa LIKE ?)`);
-    sqlParams.push(likeP, likeP);
-  }
-
-  const whereSql = `WHERE ${clauses.join(' AND ')}`;
-
-  const [rawRows]: any = await pool.query(
-    `
-    SELECT
-      Empresa,
-      Cuadrilla,
-      Nombre_Tecnico_Limpio,
-      Partner,
-      Telefono,
-      Documento,
-      Desaprueba_img,
-      Estado,
-      CASE WHEN ${isDisapprovedSql} THEN 'DESAPROBADO' ELSE 'SIN FOTO' END AS situacion_foto
-    FROM ${tbl}
-    ${whereSql}
-    ORDER BY
-      (${isDisapprovedSql}) DESC,
-      COALESCE(Partner, Empresa, '') ASC,
-      COALESCE(Nombre_Tecnico_Limpio, Cuadrilla, '') ASC
-    `,
-    sqlParams
-  );
+  const filtered = index.entries
+    .filter((item) => {
+      if (item.estado_revision !== 'DESAPROBADA' && item.estado_revision !== 'SIN_FOTO') {
+        return false;
+      }
+      if (estadoClean && estadoClean !== 'TODOS' && item.estado_upper !== estadoClean) return false;
+      if (partnerClean && partnerClean !== 'TODOS') {
+        const pMatch =
+          item.partner.toUpperCase() === partnerClean ||
+          item.partner.toUpperCase().includes(partnerClean) ||
+          item.partner_raw.toUpperCase().includes(partnerClean);
+        if (!pMatch) return false;
+      }
+      if (qLower && !item.search_blob.includes(qLower)) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      if (a.estado_revision !== b.estado_revision) {
+        return a.estado_revision === 'DESAPROBADA' ? -1 : 1;
+      }
+      return (
+        a.partner.localeCompare(b.partner, 'es') ||
+        a.nombre_tecnico.localeCompare(b.nombre_tecnico, 'es')
+      );
+    });
 
   const items: RegularizacionFotoRow[] = [];
   const summaryByPartner = new Map<
@@ -812,24 +968,22 @@ export async function listRegularizacionFotosReport(params: {
     { partner: string; desaprobados: number; sin_foto: number; total: number }
   >();
 
-  for (const r of rawRows || []) {
-    const partner = cleanPartnerName(r.Partner || r.Empresa || 'SIN PARTNER');
+  for (const r of filtered) {
     const situacion: 'DESAPROBADO' | 'SIN FOTO' =
-      r.situacion_foto === 'DESAPROBADO' ? 'DESAPROBADO' : 'SIN FOTO';
-    const obs = parseDisapprovalReason(r.Desaprueba_img);
+      r.estado_revision === 'DESAPROBADA' ? 'DESAPROBADO' : 'SIN FOTO';
 
     items.push({
-      partner,
-      empresa: String(r.Empresa || '').trim() || '-',
-      cuadrilla: String(r.Cuadrilla || '').trim() || '-',
-      nombre_tecnico: String(r.Nombre_Tecnico_Limpio || r.Cuadrilla || 'Sin nombre').trim(),
-      documento: String(r.Documento || '').trim() || '-',
-      telefono: String(r.Telefono || '').trim() || '-',
-      estado: String(r.Estado || 'SIN ESTADO').trim(),
+      partner: r.partner,
+      empresa: r.empresa || '-',
+      cuadrilla: r.cuadrilla || '-',
+      nombre_tecnico: r.nombre_tecnico,
+      documento: r.documento || '-',
+      telefono: r.telefono || '-',
+      estado: r.estado,
       situacion_foto: situacion,
       observacion:
         situacion === 'DESAPROBADO'
-          ? obs || 'Foto observada'
+          ? r.desaprueba_img || 'Foto observada'
           : 'Sin fotografía registrada en Phoenix',
       accion_requerida:
         situacion === 'DESAPROBADO'
@@ -837,8 +991,8 @@ export async function listRegularizacionFotosReport(params: {
           : 'Cargar foto carnet del técnico en Phoenix',
     });
 
-    const pStat = summaryByPartner.get(partner) || {
-      partner,
+    const pStat = summaryByPartner.get(r.partner) || {
+      partner: r.partner,
       desaprobados: 0,
       sin_foto: 0,
       total: 0,
@@ -846,7 +1000,7 @@ export async function listRegularizacionFotosReport(params: {
     if (situacion === 'DESAPROBADO') pStat.desaprobados += 1;
     else pStat.sin_foto += 1;
     pStat.total += 1;
-    summaryByPartner.set(partner, pStat);
+    summaryByPartner.set(r.partner, pStat);
   }
 
   const byPartner = Array.from(summaryByPartner.values()).sort(

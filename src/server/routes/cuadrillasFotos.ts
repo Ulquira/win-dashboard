@@ -4,6 +4,7 @@ import { requireAuth } from '../auth/middleware';
 import { buildXlsxBuffer } from './cohorts';
 import {
   enhanceCuadrillaPhotoWithAi,
+  getCuadrillaFotoDetail,
   getFotoPlantillaConfig,
   listCuadrillasFotos,
   listRegularizacionFotosReport,
@@ -39,7 +40,8 @@ router.get('/cuadrillas-fotos', async (req: Request, res: Response) => {
       estado: String(req.query.estado || 'TODOS').trim(),
       photoStatus: String(req.query.photoStatus || 'TODOS').trim() as PhotoFilterStatus,
       page: Number(req.query.page) || 1,
-      pageSize: Number(req.query.pageSize) || 24,
+      pageSize: Number(req.query.pageSize) || 12,
+      forceRefresh: req.query.refresh === 'true',
     });
     return res.json(payload);
   } catch (err: any) {
@@ -196,6 +198,25 @@ router.patch('/cuadrillas-fotos/:id/revision', async (req: Request, res: Respons
     return res.json(result);
   } catch (err: any) {
     console.error(`❌ Error actualizando revisión de foto ID ${rowId}:`, err.message);
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// === SEGMENTO: GET /api/cuadrillas-fotos/:id (CARGA AMBAS FOTOS BAJO DEMANDA) ===
+router.get('/cuadrillas-fotos/:id', async (req: Request, res: Response) => {
+  const user = requireAuth(req, res);
+  if (!user) return;
+
+  const rowId = String(req.params.id || '').trim();
+  if (!rowId) {
+    return res.status(400).json({ ok: false, error: 'ID inválido.' });
+  }
+
+  try {
+    const detail = await getCuadrillaFotoDetail(rowId);
+    return res.json(detail);
+  } catch (err: any) {
+    console.error(`❌ Error obteniendo detalle de foto ID ${rowId}:`, err.message);
     return res.status(500).json({ ok: false, error: err.message });
   }
 });

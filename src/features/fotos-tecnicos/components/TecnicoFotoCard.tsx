@@ -10,6 +10,7 @@ import {
   UserCheck,
   XCircle,
 } from 'lucide-react';
+import { fetchTecnicoFotoDetail } from '../services/fotosTecnicosService';
 import type { TecnicoFotoItem } from '../types/fotosTecnicos.types';
 
 // === SEGMENTO: TARJETA VISUAL DE FOTO DEL TÉCNICO (INCLUYE SIN FOTO Y PENDIENTE) ===
@@ -27,11 +28,32 @@ export function TecnicoFotoCard({
   onInspect,
 }: TecnicoFotoCardProps) {
   const [showOriginal, setShowOriginal] = useState(false);
+  const [lazyOriginal, setLazyOriginal] = useState<string | null>(null);
+  const [loadingOrig, setLoadingOrig] = useState(false);
 
+  const resolvedOriginal = item.foto_original || lazyOriginal;
   const activePhoto =
     showOriginal || !item.img_mejorada
-      ? item.foto_original || item.img_mejorada
+      ? resolvedOriginal || item.img_mejorada
       : item.img_mejorada;
+
+  const handleToggleOriginal = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!showOriginal && !resolvedOriginal && item.tiene_original) {
+      setLoadingOrig(true);
+      try {
+        const res = await fetchTecnicoFotoDetail(item.row_id);
+        if (res?.row?.foto_original) {
+          setLazyOriginal(res.row.foto_original);
+        }
+      } catch {
+        // Fallback silencioso
+      } finally {
+        setLoadingOrig(false);
+      }
+    }
+    setShowOriginal((prev) => !prev);
+  };
 
   const isShowingAi = Boolean(item.img_mejorada && !showOriginal);
 
@@ -86,13 +108,11 @@ export function TecnicoFotoCard({
         {item.tiene_original && item.tiene_mejorada && (
           <button
             type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setShowOriginal((prev) => !prev);
-            }}
+            disabled={loadingOrig}
+            onClick={(e) => void handleToggleOriginal(e)}
             className="absolute bottom-2.5 left-2.5 px-2.5 py-1 rounded-lg bg-slate-900/80 hover:bg-slate-900 text-white text-[10px] font-bold backdrop-blur-xs transition cursor-pointer"
           >
-            {showOriginal ? 'Ver Mejorada IA' : 'Ver Original'}
+            {loadingOrig ? 'Cargando...' : showOriginal ? 'Ver Mejorada IA' : 'Ver Original'}
           </button>
         )}
 

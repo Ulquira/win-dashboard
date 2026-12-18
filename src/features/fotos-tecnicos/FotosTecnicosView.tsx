@@ -35,6 +35,7 @@ export function FotosTecnicosView({
   const {
     data,
     loading,
+    initialLoading,
     error,
     localSearch,
     setLocalSearch,
@@ -50,6 +51,7 @@ export function FotosTecnicosView({
     reviewingIds,
     selectedItem,
     setSelectedItem,
+    handleInspectItem,
     feedback,
     exporting,
     handleExportRegularizacion,
@@ -124,7 +126,7 @@ export function FotosTecnicosView({
   ];
 
   return (
-    <div className={`space-y-4 transition-opacity ${loading ? 'opacity-85' : 'opacity-100'}`}>
+    <div className="space-y-4">
       {/* === SEGMENTO: 5 TARJETAS KPI INTERACTIVAS (CLIC PARA FILTRAR) === */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
         {cards.map((c) => {
@@ -265,7 +267,16 @@ export function FotosTecnicosView({
         </div>
 
         {/* === SEGMENTO: GRILLA DE TÉCNICOS === */}
-        {rows.length > 0 ? (
+        {initialLoading ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-3.5 pt-1">
+            {Array.from({ length: 12 }).map((_, idx) => (
+              <div
+                key={idx}
+                className="h-80 rounded-2xl bg-slate-100 animate-pulse border border-slate-200/60"
+              />
+            ))}
+          </div>
+        ) : rows.length > 0 ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-3.5 pt-1">
             {rows.map((item) => (
               <TecnicoFotoCard
@@ -273,7 +284,7 @@ export function FotosTecnicosView({
                 item={item}
                 isEnhancing={Boolean(enhancingIds[item.row_id])}
                 onEnhance={handleEnhanceAi}
-                onInspect={setSelectedItem}
+                onInspect={(it) => void handleInspectItem(it)}
               />
             ))}
           </div>
@@ -283,7 +294,7 @@ export function FotosTecnicosView({
           </div>
         )}
 
-        {/* Paginación */}
+        {/* Paginación sin bloqueo por carga */}
         <div className="flex items-center justify-between pt-3 border-t border-slate-100 text-xs text-slate-600">
           <span>
             Página <strong>{page}</strong> de <strong>{fmt(totalPages)}</strong> ({fmt(data?.total)} técnicos)
@@ -291,7 +302,7 @@ export function FotosTecnicosView({
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              disabled={page <= 1 || loading}
+              disabled={page <= 1}
               onClick={() => setPage((p) => Math.max(1, p - 1))}
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
             >
@@ -299,7 +310,7 @@ export function FotosTecnicosView({
             </button>
             <button
               type="button"
-              disabled={page >= totalPages || loading}
+              disabled={page >= totalPages}
               onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold cursor-pointer"
             >
