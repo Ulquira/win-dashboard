@@ -5,7 +5,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Download,
   ImageOff,
+  Loader2,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -49,11 +51,16 @@ export function FotosTecnicosView({
     selectedItem,
     setSelectedItem,
     feedback,
+    exporting,
+    handleExportRegularizacion,
     clearFeedback,
     handleEnhanceAi,
     handleReview,
     refetch,
   } = useFotosTecnicos({ globalSearch, consultTrigger });
+
+  const totalRegularizar =
+    Number(data?.kpis?.desaprobadas || 0) + Number(data?.kpis?.sin_foto || 0);
 
   const fmt = (n?: number) => Number(n || 0).toLocaleString('es-PE');
   const kpis = data?.kpis;
@@ -221,6 +228,21 @@ export function FotosTecnicosView({
                 </option>
               ))}
             </select>
+
+            <button
+              type="button"
+              disabled={exporting || totalRegularizar === 0}
+              onClick={() => void handleExportRegularizacion()}
+              title="Descargar Excel (.xlsx) con técnicos Desaprobados y Sin Foto para enviar a regularizar"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white font-extrabold text-[11px] shadow-2xs transition cursor-pointer"
+            >
+              {exporting ? (
+                <Loader2 size={13} className="animate-spin" />
+              ) : (
+                <Download size={13} />
+              )}
+              <span>Regularizar ({fmt(totalRegularizar)})</span>
+            </button>
 
             <button
               type="button"

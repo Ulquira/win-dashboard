@@ -1,4 +1,4 @@
-import { apiFetch } from '../../../config/api';
+import { apiFetch, API_BASE_URL, AUTH_TOKEN_KEY } from '../../../config/api';
 import type {
   FotoPlantillaConfig,
   FotosTecnicosListResponse,
@@ -63,6 +63,49 @@ export function saveFotoPlantilla(payload: Partial<FotoPlantillaConfig>): Promis
     method: 'POST',
     body: JSON.stringify(payload),
   });
+}
+
+// === SEGMENTO: DESCARGA BINARIA EXCEL DE TÉCNICOS A REGULARIZAR ===
+export async function downloadRegularizacionFotosExcel(params: {
+  q: string;
+  partner: string;
+  estado: string;
+}): Promise<void> {
+  const sp = new URLSearchParams({
+    q: params.q,
+    partner: params.partner,
+    estado: params.estado,
+  });
+
+  const token = localStorage.getItem(AUTH_TOKEN_KEY);
+  const url = `${API_BASE_URL}/api/cuadrillas-fotos/export-regularizacion?${sp.toString()}`;
+
+  const resp = await fetch(url, {
+    method: 'GET',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+
+  if (!resp.ok) {
+    let errMsg = `HTTP ${resp.status}`;
+    try {
+      const errJson = await resp.json();
+      if (errJson?.error) errMsg = errJson.error;
+    } catch {
+      // Ignorar si no es JSON
+    }
+    throw new Error(errMsg);
+  }
+
+  const blob = await resp.blob();
+  const objUrl = URL.createObjectURL(blob);
+  const stamp = new Date().toLocaleDateString('en-CA');
+  const link = document.createElement('a');
+  link.href = objUrl;
+  link.download = `Regularizacion_Fotos_Tecnicos_${stamp}.xlsx`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(objUrl);
 }
 
 export function reviewTecnicoPhoto(

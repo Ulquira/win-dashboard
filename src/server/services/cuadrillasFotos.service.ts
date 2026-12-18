@@ -721,3 +721,137 @@ export async function updateCuadrillaPhotoReview(
     row: mapTecnicoRow(rows[0], meta.pkCol),
   };
 }
+
+// === SEGMENTO: REPORTE DE REGULARIZACIÓN (DESAPROBADOS + SIN FOTOS) ===
+export interface RegularizacionFotoRow {
+  partner: string;
+  empresa: string;
+  cuadrilla: string;
+  nombre_tecnico: string;
+  documento: string;
+  telefono: string;
+  estado: string;
+  situacion_foto: 'DESAPROBADO' | 'SIN FOTO';
+  observacion: string;
+  accion_requerida: string;
+}
+
+export async function listRegularizacionFotosReport(params: {
+  q?: string;
+  partner?: string;
+  estado?: string;
+}) {
+  const meta = await getCuadrillasTableMeta();
+  const tbl = `\`${meta.tableName}\``;
+
+  const noBackupSql = `UPPER(COALESCE(Cuadrilla, '')) NOT LIKE '%BACKUP%'`;
+  const hasOrigSql = `(Foto_Img IS NOT NULL AND LENGTH(TRIM(Foto_Img)) > 20 AND UPPER(TRIM(Foto_Img)) != 'NULL')`;
+  const hasMejSql = `(Img_mejorada IS NOT NULL AND LENGTH(TRIM(Img_mejorada)) > 20 AND UPPER(TRIM(Img_mejorada)) != 'NULL')`;
+  const hasPhotoSql = `(${hasOrigSql} OR ${hasMejSql})`;
+  const noPhotoSql = `(NOT ${hasOrigSql} AND NOT ${hasMejSql})`;
+  const hasDisReasonSql = `(Desaprueba_img IS NOT NULL AND TRIM(Desaprueba_img) != '' AND UPPER(TRIM(Desaprueba_img)) NOT IN ('NULL', 'NO', '0', 'FALSE', 'NINGUNO', '-'))`;
+  const isDisapprovedSql = `(${hasPhotoSql} AND COALESCE(foto_aprobada, 0) != 1 AND ${hasDisReasonSql})`;
+
+  const clauses: string[] = [noBackupSql, `(${noPhotoSql} OR ${isDisapprovedSql})`];
+  const sqlParams: any[] = [];
+
+  const qClean = String(params.q || '').trim();
+  if (qClean) {
+    const likeQ = `%${qClean}%`;
+    clauses.push(`(
+      Nombre_Tecnico_Limpio LIKE ? OR
+      Cuadrilla LIKE ? OR
+      Documento LIKE ? OR
+      Telefono LIKE ? OR
+      Partner LIKE ? OR
+      Empresa LIKE ?
+    )`);
+    sqlParams.push(likeQ, likeQ, likeQ, likeQ, likeQ, likeQ);
+  }
+
+  const estadoClean = String(params.estado || 'TODOS').trim();
+  if (estadoClean && estadoClean !== 'TODOS') {
+    clauses.push(`UPPER(TRIM(COALESCE(Estado, ''))) = ?`);
+    sqlParams.push(estadoClean.toUpperCase());
+  }
+
+  const partnerClean = String(params.partner || 'TODOS').trim();
+  if (partnerClean && partnerClean !== 'TODOS') {
+    const likeP = `%${partnerClean}%`;
+    clauses.push(`(Partner LIKE ? OR Empresa LIKE ?)`);
+    sqlParams.push(likeP, likeP);
+  }
+
+  const whereSql = `WHERE ${clauses.join(' AND ')}`;
+
+  const [rawRows]: any = await pool.query(
+    `
+    SELECT
+      Empresa,
+      Cuadrilla,
+      Nombre_Tecnico_Limpio,
+      Partner,
+      Telefono,
+      Documento,
+      Desaprueba_img,
+      Estado,
+      CASE WHEN ${isDisapprovedSql} THEN 'DESAPROBADO' ELSE 'SIN FOTO' END AS situacion_foto
+    FROM ${tbl}
+    ${whereSql}
+    ORDER BY
+      (${isDisapprovedSql}) DESC,
+      COALESCE(Partner, Empresa, '') ASC,
+      COALESCE(Nombre_Tecnico_Limpio, Cuadrilla, '') ASC
+    `,
+    sqlParams
+  );
+
+  const items: RegularizacionFotoRow[] = [];
+  const summaryByPartner = new Map<
+    string,
+    { partner: string; desaprobados: number; sin_foto: number; total: number }
+  >();
+
+  for (const r of rawRows || []) {
+    const partner = cleanPartnerName(r.Partner || r.Empresa || 'SIN PARTNER');
+    const situacion: 'DESAPROBADO' | 'SIN FOTO' =
+      r.situacion_foto === 'DESAPROBADO' ? 'DESAPROBADO' : 'SIN FOTO';
+    const obs = parseDisapprovalReason(r.Desaprueba_img);
+
+    items.push({
+      partner,
+      empresa: String(r.Empresa || '').trim() || '-',
+      cuadrilla: String(r.Cuadrilla || '').trim() || '-',
+      nombre_tecnico: String(r.Nombre_Tecnico_Limpio || r.Cuadrilla || 'Sin nombre').trim(),
+      documento: String(r.Documento || '').trim() || '-',
+      telefono: String(r.Telefono || '').trim() || '-',
+      estado: String(r.Estado || 'SIN ESTADO').trim(),
+      situacion_foto: situacion,
+      observacion:
+        situacion === 'DESAPROBADO'
+          ? obs || 'Foto observada'
+          : 'Sin fotografía registrada en Phoenix',
+      accion_requerida:
+        situacion === 'DESAPROBADO'
+          ? 'Tomar nueva foto (pecho arriba, uniforme WIN y fondo blanco)'
+          : 'Cargar foto carnet del técnico en Phoenix',
+    });
+
+    const pStat = summaryByPartner.get(partner) || {
+      partner,
+      desaprobados: 0,
+      sin_foto: 0,
+      total: 0,
+    };
+    if (situacion === 'DESAPROBADO') pStat.desaprobados += 1;
+    else pStat.sin_foto += 1;
+    pStat.total += 1;
+    summaryByPartner.set(partner, pStat);
+  }
+
+  const byPartner = Array.from(summaryByPartner.values()).sort(
+    (a, b) => b.total - a.total || a.partner.localeCompare(b.partner, 'es')
+  );
+
+  return { items, byPartner };
+}

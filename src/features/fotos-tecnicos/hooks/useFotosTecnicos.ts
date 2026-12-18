@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  downloadRegularizacionFotosExcel,
   enhanceTecnicoPhotoAi,
   fetchCuadrillasFotos,
   reviewTecnicoPhoto,
@@ -28,6 +29,7 @@ export function useFotosTecnicos(params: {
 
   const [enhancingIds, setEnhancingIds] = useState<Record<string, boolean>>({});
   const [reviewingIds, setReviewingIds] = useState<Record<string, boolean>>({});
+  const [exporting, setExporting] = useState(false);
   const [selectedItem, setSelectedItem] = useState<TecnicoFotoItem | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -154,6 +156,30 @@ export function useFotosTecnicos(params: {
     selectedItem,
     setSelectedItem,
     feedback,
+    exporting,
+    handleExportRegularizacion: async () => {
+      if (exporting) return;
+      setExporting(true);
+      setFeedback(null);
+      try {
+        await downloadRegularizacionFotosExcel({
+          q: debouncedQ,
+          partner: partnerFilter,
+          estado: estadoFilter,
+        });
+        setFeedback({
+          type: 'ok',
+          text: 'Reporte Excel de técnicos desaprobados y sin foto descargado correctamente.',
+        });
+      } catch (err: any) {
+        setFeedback({
+          type: 'err',
+          text: err?.message || 'No se pudo descargar el reporte de regularización.',
+        });
+      } finally {
+        setExporting(false);
+      }
+    },
     clearFeedback: () => setFeedback(null),
     handleEnhanceAi,
     handleReview,
