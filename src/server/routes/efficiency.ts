@@ -1,8 +1,14 @@
 import { Router, Request, Response } from 'express';
 import { pool } from '../config/db';
+import { cacheFlushAll } from '../config/cache';
 import { buildStrictOrderTypeSql, cleanPartnerName, classifyOrderServiceType } from '../domain/index';
 import { enforceRoleServiceScope } from '../auth/middleware';
-import { getServicioToTipoMap, loadTipoServicioCacheIfNeeded } from '../services/matFunnel.sync';
+import {
+  getServicioToTipoMap,
+  loadTipoServicioCacheIfNeeded,
+  withSingleFlightSwr,
+} from '../services/matFunnel.sync';
+import { ensureLogsChatIndexes } from './liveChat';
 import crypto from 'crypto';
 
 const router = Router();
@@ -178,7 +184,11 @@ function extractCompactTranscript(
 // GET /api/efficiency -> Obtiene KPIs, matriz de ataque, ranking por partner y listado de auditorías IA
 router.get('/efficiency', async (req: Request, res: Response) => {
   try {
-    await Promise.all([loadTipoServicioCacheIfNeeded(), ensureAuditSchema()]);
+    await Promise.all([
+      loadTipoServicioCacheIfNeeded(),
+      ensureAuditSchema(),
+      ensureLogsChatIndexes(),
+    ]);
 
     const todayDefault = new Date().toLocaleDateString('en-CA');
     const {
@@ -188,105 +198,132 @@ router.get('/efficiency', async (req: Request, res: Response) => {
       q = '',
       ignoreDates = 'false',
       soloSos = 'false',
+      refresh = 'false',
     } = req.query as Record<string, string>;
 
     const service = enforceRoleServiceScope(req, rawService);
     const searchQ = String(q || '').trim();
     const isSoloSos = soloSos === 'true';
+    const cacheKey = `eff_v2_${startDate}_${endDate}_${service}_${searchQ}_${ignoreDates}_${isSoloSos}`;
 
-    // Aplicamos exactamente los mismos filtros base sobre mat_funnel_casos_360 (v) tanto para el universo como para los auditados
-    const whereBase: string[] = [];
-    const paramsBase: any[] = [];
+    // === SEGMENTO: CACHÉ SWR + AGREGACIÓN COMPLETA SIN SESGO DE LIMIT 500 ===
+    const payload = await withSingleFlightSwr(cacheKey, 90, refresh === 'true', async () => {
+      const hasLogsChatSql = `EXISTS (SELECT 1 FROM logs_chat lc_ex WHERE lc_ex.orden_id = v.orden_id)`;
+      const whereBase: string[] = [];
+      const paramsBase: any[] = [];
 
-    if (ignoreDates !== 'true') {
-      whereBase.push(`v.fecha_solicitud_dia >= ? AND v.fecha_solicitud_dia <= ?`);
-      paramsBase.push(startDate, endDate);
-    }
+      if (ignoreDates !== 'true') {
+        whereBase.push(`v.fecha_solicitud_dia >= ? AND v.fecha_solicitud_dia <= ?`);
+        paramsBase.push(startDate, endDate);
+      }
 
-    const srvFilter = buildStrictOrderTypeSql(service, getServicioToTipoMap(), 'v.tipo_operacion');
-    if (srvFilter.params.length > 0) {
-      whereBase.push(srvFilter.sql);
-      paramsBase.push(...srvFilter.params);
-    }
+      const srvFilter = buildStrictOrderTypeSql(service, getServicioToTipoMap(), 'v.tipo_operacion');
+      if (srvFilter.params.length > 0) {
+        whereBase.push(srvFilter.sql);
+        paramsBase.push(...srvFilter.params);
+      }
 
-    if (isSoloSos) {
-      whereBase.push(`(
-        UPPER(TRIM(COALESCE(v.pulso_soporte, 'NO'))) IN ('SI', 'SÍ', '1', 'TRUE')
-        OR lc.orden_id IS NOT NULL
-      )`);
-    }
+      if (isSoloSos) {
+        whereBase.push(`(
+          UPPER(TRIM(COALESCE(v.pulso_soporte, 'NO'))) IN ('SI', 'SÍ', '1', 'TRUE')
+          OR ${hasLogsChatSql}
+        )`);
+      }
 
-    if (searchQ) {
-      const likeQ = `%${searchQ}%`;
-      whereBase.push(`(
-        CAST(v.orden_id AS CHAR) LIKE ? OR
-        v.ticket LIKE ? OR
-        v.cliente LIKE ? OR
-        v.telefono LIKE ? OR
-        v.partner LIKE ? OR
-        v.ops_partner LIKE ?
-      )`);
-      paramsBase.push(likeQ, likeQ, likeQ, likeQ, likeQ, likeQ);
-    }
+      if (searchQ) {
+        const likeQ = `%${searchQ}%`;
+        whereBase.push(`(
+          CAST(v.orden_id AS CHAR) LIKE ? OR
+          v.ticket LIKE ? OR
+          v.cliente LIKE ? OR
+          v.telefono LIKE ? OR
+          v.partner LIKE ? OR
+          v.ops_partner LIKE ?
+        )`);
+        paramsBase.push(likeQ, likeQ, likeQ, likeQ, likeQ, likeQ);
+      }
 
-    const whereBaseSql = whereBase.length > 0 ? `WHERE ${whereBase.join(' AND ')}` : '';
+      const whereBaseSql = whereBase.length > 0 ? `WHERE ${whereBase.join(' AND ')}` : '';
 
-    const [universeRes, auditRowsRes]: any = await Promise.all([
-      pool.query(
-        `
-        SELECT
-          COUNT(DISTINCT v.orden_id) AS total_chats_rango
-        FROM mat_funnel_casos_360 v
-        LEFT JOIN historial_chats_mantra h ON h.orden_id = v.orden_id
-        LEFT JOIN (SELECT DISTINCT orden_id FROM logs_chat) lc ON lc.orden_id = v.orden_id
-        ${whereBaseSql ? `${whereBaseSql} AND` : 'WHERE'} (
-          JSON_LENGTH(h.ultimos_mensajes_json) > 1
-          OR lc.orden_id IS NOT NULL
-          OR UPPER(TRIM(COALESCE(v.pulso_soporte, 'NO'))) IN ('SI', 'SÍ', '1', 'TRUE')
-        )
-        `,
-        paramsBase
-      ),
-      pool.query(
-        `
-        SELECT
-          a.*,
-          DATE_FORMAT(v.fecha_solicitud_dia, '%d/%m/%Y') AS fecha_fmt,
-          DATE_FORMAT(a.analyzed_at, '%d/%m %H:%i') AS analyzed_fmt,
-          COALESCE(NULLIF(TRIM(v.cliente), ''), 'Cliente WIN') AS cliente,
-          v.telefono,
-          v.pulso_soporte,
-          COALESCE(NULLIF(TRIM(v.tipo_operacion), ''), a.tipo_operacion, 'OTROS') AS tipo_operacion_real,
-          COALESCE(NULLIF(TRIM(v.ops_partner), ''), NULLIF(TRIM(v.partner), ''), a.partner, 'SIN PARTNER') AS partner_real,
-          COALESCE(NULLIF(TRIM(v.ops_estado), ''), v.estado_ot, 'Sin estado') AS estado_ot,
-          COALESCE(NULLIF(TRIM(v.ops_cuadrilla), ''), v.cuadrilla, 'SIN CUADRILLA') AS cuadrilla,
-          h.estado_chat AS mantra_estado_chat,
-          h.semaforo_sla AS mantra_sla,
-          h.quien_tiene_la_palabra AS mantra_turno,
-          h.ultimos_mensajes_json AS chat_json_mantra,
-          lc.orden_id AS lc_orden_id,
-          lc.motivo AS log_motivo_sos,
-          lc.mensajes_json AS log_mensajes_json
-        FROM chat_ai_audits a
-        INNER JOIN mat_funnel_casos_360 v ON v.orden_id = a.orden_id
-        LEFT JOIN historial_chats_mantra h ON h.orden_id = v.orden_id
-        LEFT JOIN (
-          SELECT l1.orden_id, l1.motivo, l1.mensajes_json
-          FROM logs_chat l1
-          INNER JOIN (SELECT orden_id, MAX(id) AS max_id FROM logs_chat GROUP BY orden_id) l2
-            ON l1.id = l2.max_id
-        ) lc ON lc.orden_id = v.orden_id
-        ${whereBaseSql}
-        ORDER BY a.severidad_score DESC, a.orden_id DESC
-        LIMIT 500
-        `,
-        paramsBase
-      ),
-    ]);
+      const [universeRes, allAuditMetaRes, auditRowsRes]: any = await Promise.all([
+        pool.query(
+          `
+          SELECT
+            COUNT(DISTINCT v.orden_id) AS total_chats_rango
+          FROM mat_funnel_casos_360 v
+          LEFT JOIN historial_chats_mantra h ON h.orden_id = v.orden_id
+          ${whereBaseSql ? `${whereBaseSql} AND` : 'WHERE'} (
+            OCTET_LENGTH(h.ultimos_mensajes_json) > 25
+            OR ${hasLogsChatSql}
+            OR UPPER(TRIM(COALESCE(v.pulso_soporte, 'NO'))) IN ('SI', 'SÍ', '1', 'TRUE')
+          )
+          `,
+          paramsBase
+        ),
+        pool.query(
+          `
+          SELECT
+            a.gravedad,
+            a.estado_resolucion,
+            a.desempeno_asesor,
+            a.tipo_solicitud,
+            a.motivo_homologado,
+            a.responsable_quiebre,
+            a.accion_recomendada,
+            a.severidad_score,
+            a.nota_asesor,
+            COALESCE(NULLIF(TRIM(v.ops_partner), ''), NULLIF(TRIM(v.partner), ''), a.partner, 'SIN PARTNER') AS partner_real
+          FROM chat_ai_audits a
+          INNER JOIN mat_funnel_casos_360 v ON v.orden_id = a.orden_id
+          ${whereBaseSql}
+          `,
+          paramsBase
+        ),
+        pool.query(
+          `
+          SELECT
+            a.*,
+            DATE_FORMAT(v.fecha_solicitud_dia, '%d/%m/%Y') AS fecha_fmt,
+            DATE_FORMAT(a.analyzed_at, '%d/%m %H:%i') AS analyzed_fmt,
+            COALESCE(NULLIF(TRIM(v.cliente), ''), 'Cliente WIN') AS cliente,
+            v.telefono,
+            v.pulso_soporte,
+            COALESCE(NULLIF(TRIM(v.tipo_operacion), ''), a.tipo_operacion, 'OTROS') AS tipo_operacion_real,
+            COALESCE(NULLIF(TRIM(v.ops_partner), ''), NULLIF(TRIM(v.partner), ''), a.partner, 'SIN PARTNER') AS partner_real,
+            COALESCE(NULLIF(TRIM(v.ops_estado), ''), v.estado_ot, 'Sin estado') AS estado_ot,
+            COALESCE(NULLIF(TRIM(v.ops_cuadrilla), ''), v.cuadrilla, 'SIN CUADRILLA') AS cuadrilla,
+            h.estado_chat AS mantra_estado_chat,
+            h.semaforo_sla AS mantra_sla,
+            h.quien_tiene_la_palabra AS mantra_turno,
+            h.ultimos_mensajes_json AS chat_json_mantra,
+            lc.orden_id AS lc_orden_id,
+            lc.motivo AS log_motivo_sos,
+            lc.mensajes_json AS log_mensajes_json
+          FROM chat_ai_audits a
+          INNER JOIN mat_funnel_casos_360 v ON v.orden_id = a.orden_id
+          LEFT JOIN historial_chats_mantra h ON h.orden_id = v.orden_id
+          LEFT JOIN (
+            SELECT l1.orden_id, l1.motivo, l1.mensajes_json
+            FROM logs_chat l1
+            INNER JOIN (
+              SELECT orden_id, MAX(id) AS max_id
+              FROM logs_chat
+              WHERE orden_id IN (SELECT orden_id FROM chat_ai_audits)
+              GROUP BY orden_id
+            ) l2 ON l1.id = l2.max_id
+          ) lc ON lc.orden_id = v.orden_id
+          ${whereBaseSql}
+          ORDER BY a.severidad_score DESC, a.orden_id DESC
+          LIMIT 500
+          `,
+          paramsBase
+        ),
+      ]);
 
-    const totalChatsUniverse = Number(universeRes?.[0]?.[0]?.total_chats_rango || 0);
-    const rawAudits: any[] = auditRowsRes?.[0] || [];
-    const totalAudited = rawAudits.length;
+      const totalChatsUniverse = Number(universeRes?.[0]?.[0]?.total_chats_rango || 0);
+      const allAuditMeta: any[] = allAuditMetaRes?.[0] || [];
+      const rawAudits: any[] = auditRowsRes?.[0] || [];
+      const totalAudited = allAuditMeta.length;
 
     let resueltos = 0;
     let criticosOAltos = 0;
@@ -328,78 +365,90 @@ router.get('/efficiency', async (req: Request, res: Response) => {
       SOLO_BOT: 0,
     };
 
-    const audits = rawAudits.map((a) => {
-      const grav = String(a.gravedad || 'BAJA').toUpperCase();
-      const resEst = String(a.estado_resolucion || '').toUpperCase();
-      const des = String(a.desempeno_asesor || 'SOLO_BOT').toUpperCase();
-      const tipoSol = String(a.tipo_solicitud || 'CONSULTA').toUpperCase();
-      const mot = String(a.motivo_homologado || 'OTRO').toUpperCase();
-      const respQuiebre = String(a.responsable_quiebre || 'NINGUNO').toUpperCase();
-      const accionRec = String(a.accion_recomendada || 'NO_ACCIONAR').toUpperCase();
-      const partnerClean = cleanPartnerName(a.partner_real || a.partner);
-      const sev = Number(a.severidad_score || 1);
-      const nota = Number(a.nota_asesor || 0);
+      for (const m of allAuditMeta) {
+        const grav = String(m.gravedad || 'BAJA').toUpperCase();
+        const resEst = String(m.estado_resolucion || '').toUpperCase();
+        const des = String(m.desempeno_asesor || 'SOLO_BOT').toUpperCase();
+        const tipoSol = String(m.tipo_solicitud || 'CONSULTA').toUpperCase();
+        const mot = String(m.motivo_homologado || 'OTRO').toUpperCase();
+        const respQuiebre = String(m.responsable_quiebre || 'NINGUNO').toUpperCase();
+        const accionRec = String(m.accion_recomendada || 'NO_ACCIONAR').toUpperCase();
+        const partnerClean = cleanPartnerName(m.partner_real);
+        const sev = Number(m.severidad_score || 1);
+        const nota = Number(m.nota_asesor || 0);
 
-      const isCritOrHigh = grav === 'CRITICA' || grav === 'ALTA';
-      const isFieldBreach =
-        mot === 'DEMORA_TECNICO' || mot === 'TECNICO_NO_LLEGO' || mot === 'PROBLEMA_INSTALACION';
+        const isCritOrHigh = grav === 'CRITICA' || grav === 'ALTA';
+        const isFieldBreach =
+          mot === 'DEMORA_TECNICO' || mot === 'TECNICO_NO_LLEGO' || mot === 'PROBLEMA_INSTALACION';
 
-      if (resEst === 'RESUELTO') resueltos++;
-      if (isCritOrHigh) criticosOAltos++;
-      if (accionRec !== 'NO_ACCIONAR' && resEst !== 'RESUELTO') accionablesUrgentes++;
-      sumSeveridad += sev;
+        if (resEst === 'RESUELTO') resueltos++;
+        if (isCritOrHigh) criticosOAltos++;
+        if (accionRec !== 'NO_ACCIONAR' && resEst !== 'RESUELTO') accionablesUrgentes++;
+        sumSeveridad += sev;
 
-      if (nota >= 1 && nota <= 5 && des !== 'SOLO_BOT') {
-        sumNotaAsesor += nota;
-        countNotaAsesor++;
+        if (nota >= 1 && nota <= 5 && des !== 'SOLO_BOT') {
+          sumNotaAsesor += nota;
+          countNotaAsesor++;
+        }
+
+        byTipoSolicitudMap.set(tipoSol, (byTipoSolicitudMap.get(tipoSol) || 0) + 1);
+        if (byGravedadMap[grav] !== undefined) byGravedadMap[grav]++;
+        if (byDesempenoMap[des] !== undefined) byDesempenoMap[des]++;
+
+        const mNode = byMotivoMap.get(mot) || { motivo: mot, count: 0, resueltos: 0, criticos: 0 };
+        mNode.count++;
+        if (resEst === 'RESUELTO') mNode.resueltos++;
+        if (isCritOrHigh) mNode.criticos++;
+        byMotivoMap.set(mot, mNode);
+
+        const accNode = byAccionMap.get(accionRec) || {
+          accion: accionRec,
+          count: 0,
+          criticos: 0,
+          pendientes: 0,
+        };
+        accNode.count++;
+        if (isCritOrHigh) accNode.criticos++;
+        if (resEst !== 'RESUELTO') accNode.pendientes++;
+        byAccionMap.set(accionRec, accNode);
+
+        const respNode = byResponsableMap.get(respQuiebre) || {
+          responsable: respQuiebre,
+          count: 0,
+          criticos: 0,
+        };
+        respNode.count++;
+        if (isCritOrHigh) respNode.criticos++;
+        byResponsableMap.set(respQuiebre, respNode);
+
+        const pNode = byPartnerMap.get(partnerClean) || {
+          partner: partnerClean,
+          total: 0,
+          criticos: 0,
+          incumplimiento_campo: 0,
+          resueltos: 0,
+          sumSeveridad: 0,
+        };
+        pNode.total++;
+        if (isCritOrHigh) pNode.criticos++;
+        if (isFieldBreach) pNode.incumplimiento_campo++;
+        if (resEst === 'RESUELTO') pNode.resueltos++;
+        pNode.sumSeveridad += sev;
+        byPartnerMap.set(partnerClean, pNode);
       }
 
-      byTipoSolicitudMap.set(tipoSol, (byTipoSolicitudMap.get(tipoSol) || 0) + 1);
-      if (byGravedadMap[grav] !== undefined) byGravedadMap[grav]++;
-      if (byDesempenoMap[des] !== undefined) byDesempenoMap[des]++;
+      const audits = rawAudits.map((a) => {
+        const grav = String(a.gravedad || 'BAJA').toUpperCase();
+        const resEst = String(a.estado_resolucion || '').toUpperCase();
+        const des = String(a.desempeno_asesor || 'SOLO_BOT').toUpperCase();
+        const tipoSol = String(a.tipo_solicitud || 'CONSULTA').toUpperCase();
+        const mot = String(a.motivo_homologado || 'OTRO').toUpperCase();
+        const respQuiebre = String(a.responsable_quiebre || 'NINGUNO').toUpperCase();
+        const accionRec = String(a.accion_recomendada || 'NO_ACCIONAR').toUpperCase();
+        const partnerClean = cleanPartnerName(a.partner_real || a.partner);
+        const sev = Number(a.severidad_score || 1);
 
-      const mNode = byMotivoMap.get(mot) || { motivo: mot, count: 0, resueltos: 0, criticos: 0 };
-      mNode.count++;
-      if (resEst === 'RESUELTO') mNode.resueltos++;
-      if (isCritOrHigh) mNode.criticos++;
-      byMotivoMap.set(mot, mNode);
-
-      const accNode = byAccionMap.get(accionRec) || {
-        accion: accionRec,
-        count: 0,
-        criticos: 0,
-        pendientes: 0,
-      };
-      accNode.count++;
-      if (isCritOrHigh) accNode.criticos++;
-      if (resEst !== 'RESUELTO') accNode.pendientes++;
-      byAccionMap.set(accionRec, accNode);
-
-      const respNode = byResponsableMap.get(respQuiebre) || {
-        responsable: respQuiebre,
-        count: 0,
-        criticos: 0,
-      };
-      respNode.count++;
-      if (isCritOrHigh) respNode.criticos++;
-      byResponsableMap.set(respQuiebre, respNode);
-
-      const pNode = byPartnerMap.get(partnerClean) || {
-        partner: partnerClean,
-        total: 0,
-        criticos: 0,
-        incumplimiento_campo: 0,
-        resueltos: 0,
-        sumSeveridad: 0,
-      };
-      pNode.total++;
-      if (isCritOrHigh) pNode.criticos++;
-      if (isFieldBreach) pNode.incumplimiento_campo++;
-      if (resEst === 'RESUELTO') pNode.resueltos++;
-      pNode.sumSeveridad += sev;
-      byPartnerMap.set(partnerClean, pNode);
-
-      const { messages } = parseChronologicalMessages(a.chat_json_mantra, a.log_mensajes_json);
+        const { messages } = parseChronologicalMessages(a.chat_json_mantra, a.log_mensajes_json);
 
       return {
         orden_id: a.orden_id,
@@ -439,9 +488,9 @@ router.get('/efficiency', async (req: Request, res: Response) => {
       };
     });
 
-    return res.json({
-      ok: true,
-      hasApiKey: Boolean(GEMINI_API_KEY),
+      return {
+        ok: true,
+        hasApiKey: Boolean(GEMINI_API_KEY),
       model: GEMINI_MODEL,
       coverage: {
         total_chats_rango: Math.max(totalChatsUniverse, totalAudited),
@@ -518,7 +567,10 @@ router.get('/efficiency', async (req: Request, res: Response) => {
         pct: totalAudited > 0 ? Number(((count / totalAudited) * 100).toFixed(1)) : 0,
       })),
       audits,
+      };
     });
+
+    return res.json(payload);
   } catch (err: any) {
     console.error('❌ Error en /api/efficiency:', err.message);
     return res.status(500).json({ ok: false, error: err.message });
@@ -718,6 +770,9 @@ router.post('/efficiency/analyze-batch', async (req: Request, res: Response) => 
       );
     }
 
+    if (processed > 0) {
+      cacheFlushAll();
+    }
     return res.json({ ok: true, processed, batchTotal: rows.length });
   } catch (err: any) {
     console.error('❌ Error en /api/efficiency/analyze-batch:', err.message);

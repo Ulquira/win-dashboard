@@ -731,21 +731,26 @@ export async function rebuildMatAtcLlamadas360(
       }
 
       if (wSelects.length > 1) {
-        const ID_CHUNK = 1000;
+        const idSlices: number[][] = Array.from(chunked(matchedOrderIds, 1500));
         let scheduleRowsLoaded = 0;
-        for (const idSlice of chunked(matchedOrderIds, ID_CHUNK)) {
-          const ph = idSlice.map(() => '?').join(',');
-          const [wRows]: any = await pool.query(
-            `SELECT ${wSelects.join(', ')} FROM vw_winordetraba w WHERE w.OrdenId IN (${ph})`,
-            idSlice
+        for (let w = 0; w < idSlices.length; w += 3) {
+          const wave = idSlices.slice(w, w + 3);
+          await Promise.all(
+            wave.map(async (idSlice: number[]) => {
+              const ph = idSlice.map(() => '?').join(',');
+              const [wRows]: any = await pool.query(
+                `SELECT ${wSelects.join(', ')} FROM vw_winordetraba w WHERE w.OrdenId IN (${ph})`,
+                idSlice
+              );
+              for (const wr of wRows || []) {
+                const oid = Number(wr._orden_id);
+                if (!winScheduleMap.has(oid)) {
+                  winScheduleMap.set(oid, wr);
+                }
+              }
+              scheduleRowsLoaded += idSlice.length;
+            })
           );
-          for (const wr of wRows || []) {
-            const oid = Number(wr._orden_id);
-            if (!winScheduleMap.has(oid)) {
-              winScheduleMap.set(oid, wr);
-            }
-          }
-          scheduleRowsLoaded += idSlice.length;
           await reportProgress(
             'loading_schedule',
             60 + (scheduleRowsLoaded / matchedOrderIds.length) * 15,
@@ -759,7 +764,9 @@ export async function rebuildMatAtcLlamadas360(
     }
   }
 
-  await pool.query(`TRUNCATE TABLE mat_atc_llamadas_360`);
+  // === SEGMENTO: TABLA SOMBRA CON SWAP ATÓMICO (CERO CAÍDA EN VIVO) ===
+  await pool.query(`DROP TABLE IF EXISTS mat_atc_llamadas_360_shadow, mat_atc_llamadas_360_prev`);
+  await pool.query(`CREATE TABLE mat_atc_llamadas_360_shadow LIKE mat_atc_llamadas_360`);
 
   let matchedInWindow = 0;
   let matchedOutWindow = 0;
@@ -856,7 +863,7 @@ export async function rebuildMatAtcLlamadas360(
 
     await pool.query(
       `
-      INSERT INTO mat_atc_llamadas_360 (
+      INSERT INTO mat_atc_llamadas_360_shadow (
         id, id_reg, fecha_llamada, hora_llamada, telf_cliente, dni_cliente,
         dni_asesor, nom_ape_asesor, medio, tipo_llamada, motivo_llamada, comentario_llamada,
         tiene_orden, en_ventana_operativa, tipo_match, dias_diferencia,
@@ -912,6 +919,13 @@ export async function rebuildMatAtcLlamadas360(
       matchedCalls.length
     );
   }
+
+  await pool.query(`
+    RENAME TABLE
+      mat_atc_llamadas_360 TO mat_atc_llamadas_360_prev,
+      mat_atc_llamadas_360_shadow TO mat_atc_llamadas_360
+  `);
+  await pool.query(`DROP TABLE IF EXISTS mat_atc_llamadas_360_prev`);
 
   cacheFlushAll();
   await reportProgress('completed', 100, matchedCalls.length, matchedCalls.length);

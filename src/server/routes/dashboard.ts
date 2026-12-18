@@ -14,6 +14,7 @@ import {
   withSingleFlightSwr,
   resolveProductosFromServiceFilter,
 } from '../services/matFunnel.sync';
+import { ensureEncuestaOrdenIdBackfill } from './csat';
 
 const router = Router();
 
@@ -39,7 +40,7 @@ router.get('/dashboard', async (req: Request, res: Response) => {
       120,
       refresh === 'true',
       async () => {
-        await loadTipoServicioCacheIfNeeded();
+        await Promise.all([loadTipoServicioCacheIfNeeded(), ensureEncuestaOrdenIdBackfill()]);
         if (refresh === 'true') {
           await syncMatFunnelIncremental(startDate, endDate);
         }
@@ -173,9 +174,7 @@ router.get('/dashboard', async (req: Request, res: Response) => {
               FROM encuesta_app ea
               LEFT JOIN mat_funnel_casos_360 v ON v.orden_id = COALESCE(
                 NULLIF(ea.orden_id_num, 0),
-                CAST(NULLIF(TRIM(ea.orden_id), '') AS UNSIGNED),
-                (SELECT m2.orden_id FROM mat_funnel_casos_360 m2 WHERE m2.token_tracking = ea.token AND ea.token IS NOT NULL AND ea.token != '' LIMIT 1),
-                (SELECT m3.orden_id FROM mat_funnel_casos_360 m3 WHERE m3.ticket = ea.codisegui AND ea.codisegui IS NOT NULL AND ea.codisegui != '' LIMIT 1)
+                CAST(NULLIF(TRIM(ea.orden_id), '') AS UNSIGNED)
               )
               WHERE ea.fecha_registro >= CONCAT(?, ' 00:00:00')
                 AND ea.fecha_registro <= CONCAT(?, ' 23:59:59')

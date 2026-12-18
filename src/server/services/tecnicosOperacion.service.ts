@@ -424,45 +424,63 @@ export async function queryTecnicosOperacion(
     if (meta.wHistCol) wSelects.push(`CAST(w.\`${meta.wHistCol.replace(/`/g, '``')}\` AS CHAR) AS _whist`);
     if (meta.wObsCol) wSelects.push(`CAST(w.\`${meta.wObsCol.replace(/`/g, '``')}\` AS CHAR) AS _wobs`);
 
-    const CHUNK = 800;
+    // === SEGMENTO: ENRIQUECIMIENTO EN OLEADAS PARALELAS ACOTADAS (CONCURRENCIA 3) ===
+    const CHUNK = 1500;
+    const CONCURRENCY = 3;
+    const slices: number[][] = [];
     for (let i = 0; i < orderIds.length; i += CHUNK) {
-      const slice = orderIds.slice(i, i + CHUNK);
-      const ph = slice.map(() => '?').join(',');
+      slices.push(orderIds.slice(i, i + CHUNK));
+    }
 
-      if (wSelects.length > 1) {
-        try {
-          const [wRows]: any = await pool.query(
-            `SELECT ${wSelects.join(', ')} FROM vw_winordetraba w WHERE w.OrdenId IN (${ph})`,
-            slice
-          );
-          for (const wr of wRows || []) {
-            const oid = Number(wr._oid);
-            if (!winMap.has(oid)) winMap.set(oid, wr);
-          }
-        } catch {
-          // Continuar si vista externa omite algún campo opcional
-        }
-      }
-
-      try {
-        const [tRows]: any = await pool.query(
-          `
-          SELECT
-            OrdenId AS oid,
-            TIME_FORMAT(MIN(updated_at), '%H:%i') AS min_hm,
-            TIME_FORMAT(MAX(updated_at), '%H:%i') AS max_hm
-          FROM orden_tareas_fotos
-          WHERE OrdenId IN (${ph})
-          GROUP BY OrdenId
-          `,
-          slice
-        );
-        for (const tr of tRows || []) {
-          mobileLogMap.set(Number(tr.oid), { minHm: tr.min_hm || null, maxHm: tr.max_hm || null });
-        }
-      } catch {
-        // Tabla opcional
-      }
+    for (let w = 0; w < slices.length; w += CONCURRENCY) {
+      const wave = slices.slice(w, w + CONCURRENCY);
+      await Promise.all(
+        wave.map(async (slice) => {
+          const ph = slice.map(() => '?').join(',');
+          await Promise.all([
+            wSelects.length > 1
+              ? pool
+                  .query(
+                    `SELECT ${wSelects.join(', ')} FROM vw_winordetraba w WHERE w.OrdenId IN (${ph})`,
+                    slice
+                  )
+                  .then(([wRows]: any) => {
+                    for (const wr of wRows || []) {
+                      const oid = Number(wr._oid);
+                      if (!winMap.has(oid)) winMap.set(oid, wr);
+                    }
+                  })
+                  .catch(() => {
+                    // Continuar si vista externa omite algún campo opcional
+                  })
+              : Promise.resolve(),
+            pool
+              .query(
+                `
+                SELECT
+                  OrdenId AS oid,
+                  TIME_FORMAT(MIN(updated_at), '%H:%i') AS min_hm,
+                  TIME_FORMAT(MAX(updated_at), '%H:%i') AS max_hm
+                FROM orden_tareas_fotos
+                WHERE OrdenId IN (${ph})
+                GROUP BY OrdenId
+                `,
+                slice
+              )
+              .then(([tRows]: any) => {
+                for (const tr of tRows || []) {
+                  mobileLogMap.set(Number(tr.oid), {
+                    minHm: tr.min_hm || null,
+                    maxHm: tr.max_hm || null,
+                  });
+                }
+              })
+              .catch(() => {
+                // Tabla opcional
+              }),
+          ]);
+        })
+      );
     }
   }
 
