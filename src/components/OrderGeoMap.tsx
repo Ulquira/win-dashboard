@@ -299,15 +299,10 @@ export function OrderGeoMap({ order }: { order: RealOrder }) {
   return (
     <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3 shadow-xs">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
-        <div>
-          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-900 flex items-center gap-2">
-            <MapPin size={15} className="text-[#FF5500]" />
-            Mapa de Georreferencia (Cliente, Técnico y CTOs)
-          </h4>
-          <p className="text-[11px] text-slate-500 mt-0.5">
-            Ubicación espacial de cajas terminales ópticas (CTO), domicilio y técnico asignado
-          </p>
-        </div>
+        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-900 flex items-center gap-2">
+          <MapPin size={15} className="text-[#FF5500]" />
+          Georreferencia
+        </h4>
         <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 text-[10px]">
           <button
             onClick={() => setMapStyle('google_streets')}

@@ -664,23 +664,20 @@ export function CohortComparisonView({
           </div>
         </div>
 
-        {/* Subtítulo contextual según pestaña activa */}
+        {/* Resumen compacto de muestras y controles */}
         {subTab === 'CAMPO' ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs">
-            <span className="text-slate-600 font-medium">
-              <strong>Estudio en Campo:</strong> Compara tasas de finalización, cancelación y ausencias entre clientes que abrieron WIN en Ruta ({fmt(globalSi.orders)}) vs. no abrieron ({fmt(globalNo.orders)}).
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs tabular-nums">
+            <span className="text-slate-600 font-semibold">
+              Con Tracking: <strong className="text-slate-900">{fmt(globalSi.orders)}</strong> • Sin Tracking:{' '}
+              <strong className="text-slate-900">{fmt(globalNo.orders)}</strong>
             </span>
             <span className="font-bold text-slate-700">
-              Adopción sobre WSP notificados: <span className="text-[#FF5500]">{fmtPct(adoptionRateWsp)}</span>
+              Adopción WSP: <span className="text-[#FF5500]">{fmtPct(adoptionRateWsp)}</span>
             </span>
           </div>
         ) : (
           <div className="space-y-3 pt-3 border-t border-slate-100 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="text-slate-600 font-medium">
-                <strong>Cruce Órdenes × ATC Llamadas (DNI o Celular):</strong> Evalúa si enviar el link y lograr que el cliente ingrese reduce las llamadas entrantes al Call Center.
-              </div>
-
+            <div className="flex flex-wrap items-center justify-end gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 text-[11px] font-bold">
                   Alcance: Solo Visitas Técnicas, Garantías y Reiteradas
@@ -1494,14 +1491,9 @@ export function CohortComparisonView({
               {/* 2. ESCALERA DE 3 COHORTES: SIN WSP vs WSP SIN INGRESO vs INGRESÓ AL TRACKING */}
               <div className="bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-4 mb-5">
-                  <div>
-                    <h3 className="font-bold text-sm text-slate-900">
-                      Escalera de Deflexión en 3 Niveles: Efecto Notificación WhatsApp vs. Efecto Uso del Tracking Web
-                    </h3>
-                    <p className="text-[11px] text-slate-400">
-                      Separa cuánto reduce llamadas el simple mensaje proactivo de WhatsApp frente a cuando el cliente abre e interactúa con el link de seguimiento
-                    </p>
-                  </div>
+                  <h3 className="font-bold text-sm text-slate-900">
+                    Deflexión de Llamadas por Cohorte
+                  </h3>
                   <span className="text-[11px] font-bold text-slate-600 bg-orange-50 border border-orange-200 px-3 py-1 rounded-full">
                     Periodo ATC: {atcImpactData?.atcCoverageRange?.effStart} al {atcImpactData?.atcCoverageRange?.effEnd} • {fmt(atcComputed.totalAtcInPeriod)} llamadas (solo VT / Garantía / Reiterada)
                   </span>
@@ -1590,14 +1582,9 @@ export function CohortComparisonView({
                 {/* Matriz por Servicio (7 segmentos incluidos GARANTIA y REITERADA) */}
                 <div className="lg:col-span-7 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6">
                   <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-4">
-                    <div>
-                      <h3 className="font-bold text-sm text-slate-900">
-                        Contactabilidad ATC por Servicio (Ingresó vs. No Ingresó)
-                      </h3>
-                      <p className="text-[11px] text-slate-400">
-                        Identifica en qué tipo de orden el tracking ahorra más llamadas (valores negativos = reducción de llamadas)
-                      </p>
-                    </div>
+                    <h3 className="font-bold text-sm text-slate-900">
+                      Contactabilidad ATC por Servicio
+                    </h3>
                   </div>
 
                   <div className="overflow-x-auto">
@@ -1663,11 +1650,8 @@ export function CohortComparisonView({
                 <div className="lg:col-span-5 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6">
                   <div className="border-b border-slate-100 pb-3 mb-4">
                     <h3 className="font-bold text-sm text-slate-900">
-                      Top Motivos de Llamada ATC (Tasa por 100 OTs)
+                      Motivos de Llamada ATC (por 100 OTs)
                     </h3>
-                    <p className="text-[11px] text-slate-400">
-                      Qué consultas disminuyen cuando el cliente ve su orden en línea
-                    </p>
                   </div>
 
                   <div className="overflow-x-auto max-h-80">

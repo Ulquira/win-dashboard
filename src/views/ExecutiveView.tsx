@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import {
-  Filter, Info, ClipboardList, Send, CheckCheck, MapPin,
+  Filter, ClipboardList, Send, CheckCheck, MapPin,
   TrendingUp, Settings, Laptop, Crown, Gem, Award,
-  AlertTriangle, CheckCircle, LifeBuoy
+  AlertTriangle, Target, LifeBuoy
 } from 'lucide-react';
 import { CalculatedMetrics, EvolutionPoint, PartnerRankItem } from '../types/dashboard';
 import { ExpandableCard } from '../components/ExpandableCard';
@@ -116,10 +116,8 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
               <div className="p-1.5 rounded-lg bg-orange-50 text-[#FF5500]">
                 <Filter size={15} />
               </div>
-              <h3 className="font-bold text-sm text-slate-900">Embudo de Interacción del Cliente</h3>
-              <Info size={13} className="text-slate-400" />
+              <h3 className="font-bold text-sm text-slate-900">Embudo de Interacción</h3>
             </div>
-            <p className="text-[11px] text-slate-500 mt-1">Desde la orden hasta el ingreso a tracking</p>
           </div>
 
           <div className="space-y-3 my-auto py-2 max-w-4xl mx-auto w-full">
@@ -488,12 +486,12 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
             </div>
           </div>
 
-          <div className="bg-emerald-50/60 border border-emerald-100 rounded-xl p-2.5 flex items-center justify-between">
+          <div className="bg-emerald-50/60 border border-emerald-100 rounded-xl p-3 flex items-center justify-between">
             <div className="flex items-center gap-2.5">
               <div className="p-1.5 rounded-lg bg-emerald-100 text-emerald-700">
                 <Settings size={14} />
               </div>
-              <div className="text-[11px] font-medium text-slate-600">Órdenes sin envío WSP</div>
+              <div className="text-[11px] font-medium text-slate-600">Sin envío WhatsApp</div>
             </div>
             <div className="flex items-center gap-1.5 tabular-nums">
               <span className="text-sm font-extrabold text-slate-900">{calc.noEnviado}</span>
@@ -502,48 +500,92 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
               </span>
             </div>
           </div>
-
-          <div className="bg-slate-50 rounded-xl p-2.5 flex items-start gap-2 text-[10.5px] text-slate-500 leading-snug">
-            <Info size={13} className="text-[#FF5500] shrink-0 mt-0.5" />
-            <span>
-              <strong>SOS:</strong> clientes con <code>pulso_soporte = 'SI'</code>.{' '}
-              <strong>Autogestión:</strong> ingresaron al tracking sin requerir soporte.
-            </span>
-          </div>
         </ExpandableCard>
       </div>
 
       {/* FILA 2: DISTRIBUCIÓN ESTADO + SEGMENTOS + RANKING PARTNERS */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-6">
         <ExpandableCard className="lg:col-span-4 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6 overflow-hidden">
-          <div className="flex items-center gap-2 border-b border-slate-100 pb-3 mb-4 pr-8">
-            <div className="p-1.5 rounded-lg bg-orange-50 text-[#FF5500]">
-              <Send size={15} />
-            </div>
-            <h3 className="font-bold text-sm text-slate-900">Distribución por Estado del Mensaje</h3>
-          </div>
-          <div className="flex items-center gap-6 my-auto">
-            <div className="relative w-32 h-32 flex items-center justify-center shrink-0">
-              <svg viewBox="0 0 36 36" className="w-full h-full -rotate-90">
-                <circle cx="18" cy="18" r="14" fill="none" stroke="#10B981" strokeWidth="4.5" strokeDasharray="45 100" />
-                <circle cx="18" cy="18" r="14" fill="none" stroke="#0284C7" strokeWidth="4.5" strokeDasharray="21 100" strokeDashoffset="-45" />
-                <circle cx="18" cy="18" r="14" fill="none" stroke="#38BDF8" strokeWidth="4.5" strokeDasharray="14 100" strokeDashoffset="-66" />
-                <circle cx="18" cy="18" r="14" fill="none" stroke="#94A3B8" strokeWidth="4.5" strokeDasharray="13 100" strokeDashoffset="-80" />
-                <circle cx="18" cy="18" r="14" fill="none" stroke="#EF4444" strokeWidth="4.5" strokeDasharray="7 100" strokeDashoffset="-93" />
-              </svg>
-              <div className="absolute text-center leading-tight">
-                <div className="font-extrabold text-base text-slate-900">{calc.whsEnviados}</div>
-                <div className="text-[10px] text-slate-400">Enviados</div>
-              </div>
-            </div>
-            <div className="flex-1 space-y-2 text-xs">
-              <StatusRow color="bg-emerald-500" label="Leído (read)" count={calc.leidos} pct={`${calc.readPct}%`} />
-              <StatusRow color="bg-sky-600" label="Enviado (sent)" count={calc.sent} pct={`${calc.sentPct}%`} />
-              <StatusRow color="bg-blue-400" label="Entregado (deliv.)" count={calc.delivered} pct={`${calc.deliveredPct}%`} />
-              <StatusRow color="bg-slate-400" label="No enviado" count={calc.noEnviado} pct={`${calc.noEnviadoPct}%`} />
-              <StatusRow color="bg-rose-500" label="Fallido (failed)" count={calc.failed} pct={`${calc.failedPct}%`} />
-            </div>
-          </div>
+          {(() => {
+            // === SEGMENTO: DONA DINÁMICA PROPORCIONAL SOBRE UNIVERSO DE MENSAJES ===
+            const toInt = (v?: string) => Number(String(v || '0').replace(/[^0-9]/g, '')) || 0;
+            const nRead = toInt(calc.leidos);
+            const nSent = toInt(calc.sent);
+            const nDeliv = toInt(calc.delivered);
+            const nNoEnv = toInt(calc.noEnviado);
+            const nFail = toInt(calc.failed);
+            const sumAll = nRead + nSent + nDeliv + nNoEnv + nFail;
+
+            const slices = [
+              { label: 'Leído', count: calc.leidos, raw: nRead, stroke: '#10B981', dot: 'bg-emerald-500' },
+              { label: 'Enviado', count: calc.sent, raw: nSent, stroke: '#0284C7', dot: 'bg-sky-600' },
+              { label: 'Entregado', count: calc.delivered, raw: nDeliv, stroke: '#38BDF8', dot: 'bg-sky-400' },
+              { label: 'No enviado', count: calc.noEnviado, raw: nNoEnv, stroke: '#94A3B8', dot: 'bg-slate-400' },
+              { label: 'Fallido', count: calc.failed, raw: nFail, stroke: '#EF4444', dot: 'bg-rose-500' },
+            ];
+
+            let accOffset = 0;
+            const arcs = slices.map((s) => {
+              const pctNum = sumAll > 0 ? (s.raw / sumAll) * 100 : 0;
+              const offset = accOffset;
+              accOffset += pctNum;
+              return {
+                ...s,
+                pctNum,
+                offset,
+                pctFmt: `${pctNum.toFixed(1).replace('.', ',')}%`,
+              };
+            });
+
+            return (
+              <>
+                <div className="flex items-center gap-2 border-b border-slate-100 pb-3 mb-4 pr-8">
+                  <div className="p-1.5 rounded-lg bg-orange-50 text-[#FF5500]">
+                    <Send size={15} />
+                  </div>
+                  <h3 className="font-bold text-sm text-slate-900">Estado de Mensajes WhatsApp</h3>
+                </div>
+                <div className="flex items-center gap-6 my-auto">
+                  <div className="relative w-32 h-32 flex items-center justify-center shrink-0">
+                    <svg viewBox="0 0 36 36" className="w-full h-full -rotate-90">
+                      <circle cx="18" cy="18" r="14" fill="none" stroke="#F1F5F9" strokeWidth="4.5" />
+                      {arcs.map((a) =>
+                        a.pctNum > 0 ? (
+                          <circle
+                            key={a.label}
+                            cx="18"
+                            cy="18"
+                            r="14"
+                            fill="none"
+                            pathLength={100}
+                            stroke={a.stroke}
+                            strokeWidth="4.5"
+                            strokeDasharray={`${a.pctNum} ${Math.max(0, 100 - a.pctNum)}`}
+                            strokeDashoffset={-a.offset}
+                          />
+                        ) : null
+                      )}
+                    </svg>
+                    <div className="absolute text-center leading-tight">
+                      <div className="font-extrabold text-base text-slate-900 tabular-nums">{calc.ordenes}</div>
+                      <div className="text-[10px] text-slate-400">Órdenes</div>
+                    </div>
+                  </div>
+                  <div className="flex-1 space-y-2 text-xs tabular-nums">
+                    {arcs.map((a) => (
+                      <StatusRow
+                        key={a.label}
+                        color={a.dot}
+                        label={a.label}
+                        count={a.count}
+                        pct={a.pctFmt}
+                      />
+                    ))}
+                  </div>
+                </div>
+              </>
+            );
+          })()}
         </ExpandableCard>
 
         <ExpandableCard className="lg:col-span-4 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6 flex flex-col justify-between overflow-hidden">
@@ -552,9 +594,8 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
               <div className="p-1.5 rounded-lg bg-orange-50 text-[#FF5500]">
                 <MapPin size={15} />
               </div>
-              <h3 className="font-bold text-sm text-slate-900">Ingreso a Tracking por Segmento</h3>
+              <h3 className="font-bold text-sm text-slate-900">Adopción por Segmento</h3>
             </div>
-            <span className="text-[11px] font-medium text-slate-400">Por distrito</span>
           </div>
 
           <div className="space-y-4 my-auto py-2">
@@ -646,76 +687,176 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
         </ExpandableCard>
       </div>
 
-      {/* FILA 3: ALERTAS OPERATIVAS & OPORTUNIDADES */}
+      {/* === SEGMENTO: BRECHAS DEL EMBUDO Y CUMPLIMIENTO DINÁMICO DE METAS === */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <ExpandableCard className="lg:col-span-8 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6 overflow-hidden">
-          <div className="flex items-center gap-2 border-b border-slate-100 pb-3 mb-3 pr-8">
-            <div className="p-1.5 rounded-lg bg-rose-50 text-rose-600">
-              <AlertTriangle size={15} />
-            </div>
-            <h3 className="font-bold text-sm text-slate-900">Alertas Operativas</h3>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs min-w-[380px]">
-              <thead>
-                <tr className="text-slate-400 border-b border-slate-100 text-[10px] font-bold uppercase tracking-wider">
-                  <th className="py-2 text-left">Motivo</th>
-                  <th className="py-2 text-center">Cantidad</th>
-                  <th className="py-2 text-center">% sobre base</th>
-                  <th className="py-2 text-left">Detalle</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                <tr className="hover:bg-slate-50/70 transition">
-                  <td className="py-2.5 flex items-center gap-2 font-semibold text-slate-900">
-                    <span className="w-2 h-2 rounded-full bg-rose-500"></span> Mensajes no enviados
-                  </td>
-                  <td className="py-2.5 text-center font-bold text-slate-900">{calc.noEnviado}</td>
-                  <td className="py-2.5 text-center">
-                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800">
-                      {calc.noEnviadoPct}%
-                    </span>
-                  </td>
-                  <td className="py-2.5 text-slate-500 text-[11px]">Órdenes con se_envio_wsp = 'NO' o estado_wsp = 'NO ENVIADO'.</td>
-                </tr>
-                <tr className="hover:bg-slate-50/70 transition">
-                  <td className="py-2.5 flex items-center gap-2 font-semibold text-slate-900">
-                    <span className="w-2 h-2 rounded-full bg-amber-500"></span> Leídos sin ingreso a tracking
-                  </td>
-                  <td className="py-2.5 text-center font-bold text-slate-900">{calc.leidosSinIngreso}</td>
-                  <td className="py-2.5 text-center">
-                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800">
-                      {calc.leidosSinIngresoPct}%
-                    </span>
-                  </td>
-                  <td className="py-2.5 text-slate-500 text-[11px]">Clientes que leyeron WhatsApp pero no interactuaron con el link.</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+        <ExpandableCard className="lg:col-span-7 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6 overflow-hidden">
+          {(() => {
+            const toPctNum = (s?: string) => Number(String(s || '0').replace(',', '.')) || 0;
+            const breachRows = [
+              {
+                label: 'Sin envío WhatsApp',
+                count: calc.noEnviado,
+                pct: `${calc.noEnviadoPct}%`,
+                pctVal: toPctNum(calc.noEnviadoPct),
+                baseLabel: 's/órdenes',
+                dot: 'bg-slate-400',
+                badge: 'bg-slate-100 text-slate-700',
+                bar: 'bg-slate-400',
+              },
+              {
+                label: 'Entrega fallida',
+                count: calc.failed,
+                pct: `${calc.failedPct}%`,
+                pctVal: toPctNum(calc.failedPct),
+                baseLabel: 's/órdenes',
+                dot: 'bg-rose-500',
+                badge: 'bg-rose-100 text-rose-800',
+                bar: 'bg-rose-500',
+              },
+              {
+                label: 'Leídos sin ingreso a Tracking',
+                count: calc.leidosSinIngreso,
+                pct: `${calc.leidosSinIngresoPct}%`,
+                pctVal: toPctNum(calc.leidosSinIngresoPct),
+                baseLabel: 's/enviados',
+                dot: 'bg-amber-500',
+                badge: 'bg-amber-100 text-amber-800',
+                bar: 'bg-amber-500',
+              },
+              {
+                label: 'Derivación SOS',
+                count: calc.sosCount || '0',
+                pct: `${calc.sosOverTrackPct || '0,0'}%`,
+                pctVal: toPctNum(calc.sosOverTrackPct),
+                baseLabel: 's/tracking',
+                dot: 'bg-[#FF5500]',
+                badge: 'bg-orange-100 text-[#FF5500]',
+                bar: 'bg-[#FF5500]',
+              },
+            ];
+
+            return (
+              <>
+                <div className="flex items-center gap-2 border-b border-slate-100 pb-3 mb-3 pr-8">
+                  <div className="p-1.5 rounded-lg bg-rose-50 text-rose-600">
+                    <AlertTriangle size={15} />
+                  </div>
+                  <h3 className="font-bold text-sm text-slate-900">Brechas Operativas</h3>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs tabular-nums min-w-[340px]">
+                    <thead>
+                      <tr className="text-slate-400 border-b border-slate-100 text-[10px] font-bold uppercase tracking-wider">
+                        <th className="py-2 text-left">Indicador</th>
+                        <th className="py-2 text-right">Casos</th>
+                        <th className="py-2 text-right">Tasa</th>
+                        <th className="py-2 pl-4 text-left w-36">Peso</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {breachRows.map((b) => (
+                        <tr key={b.label} className="hover:bg-slate-50/70 transition">
+                          <td className="py-2.5 flex items-center gap-2 font-semibold text-slate-800">
+                            <span className={`w-2 h-2 rounded-full shrink-0 ${b.dot}`} />
+                            <span>{b.label}</span>
+                          </td>
+                          <td className="py-2.5 text-right font-bold text-slate-900">{b.count}</td>
+                          <td className="py-2.5 text-right">
+                            <span className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold ${b.badge}`}>
+                              {b.pct}
+                            </span>
+                            <span className="ml-1 text-[10px] text-slate-400">{b.baseLabel}</span>
+                          </td>
+                          <td className="py-2.5 pl-4">
+                            <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${b.bar}`}
+                                style={{ width: `${Math.min(100, Math.max(b.pctVal > 0 ? 4 : 0, b.pctVal))}%` }}
+                              />
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            );
+          })()}
         </ExpandableCard>
 
-        <ExpandableCard className="lg:col-span-4 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6 flex flex-col justify-between overflow-hidden">
-          <div className="flex items-center gap-2 border-b border-slate-100 pb-3 mb-3 pr-8">
-            <div className="p-1.5 rounded-lg bg-emerald-50 text-emerald-600">
-              <CheckCircle size={15} />
-            </div>
-            <h3 className="font-bold text-sm text-slate-900">Oportunidades de Mejora</h3>
-          </div>
-          <ul className="space-y-3 text-xs text-slate-700">
-            <li className="flex items-start gap-2.5">
-              <CheckCircle size={16} className="text-emerald-600 shrink-0 mt-0.5" />
-              <span>Incrementar el ingreso a tracking en segmento Preferente (+2,5 pp).</span>
-            </li>
-            <li className="flex items-start gap-2.5">
-              <CheckCircle size={16} className="text-emerald-600 shrink-0 mt-0.5" />
-              <span>Elevar la tasa de autogestión web ≥ 80%.</span>
-            </li>
-            <li className="flex items-start gap-2.5">
-              <CheckCircle size={16} className="text-emerald-600 shrink-0 mt-0.5" />
-              <span>Mantener la satisfacción de partners ≥ 4,5 (≥ 92% CSAT).</span>
-            </li>
-          </ul>
+        <ExpandableCard className="lg:col-span-5 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6 flex flex-col justify-between overflow-hidden">
+          {(() => {
+            const toPct = (s?: string) => Number(String(s || '0').replace(',', '.')) || 0;
+            const whsActual = toPct(calc.whsPct);
+            const trkReadActual = toPct(calc.trackOverReadPct);
+            const autoActual = toPct(calc.autogestionPct);
+
+            let weightedCsatSum = 0;
+            let totalPartnerSurveys = 0;
+            for (const p of partners) {
+              const sc = Number(String(p.score || '0').replace(',', '.')) || 0;
+              weightedCsatSum += (sc / 5) * 100 * p.surveys;
+              totalPartnerSurveys += p.surveys;
+            }
+            const csatActual = totalPartnerSurveys > 0 ? weightedCsatSum / totalPartnerSurveys : 0;
+
+            const goals = [
+              { label: 'Cobertura WSP', actual: whsActual, target: 95 },
+              { label: 'Conversión s/Leído', actual: trkReadActual, target: 50 },
+              { label: 'Autogestión Tracking', actual: autoActual, target: 85 },
+              ...(totalPartnerSurveys > 0 ? [{ label: 'CSAT General', actual: csatActual, target: 90 }] : []),
+            ];
+
+            return (
+              <>
+                <div className="flex items-center gap-2 border-b border-slate-100 pb-3 mb-3 pr-8">
+                  <div className="p-1.5 rounded-lg bg-orange-50 text-[#FF5500]">
+                    <Target size={15} />
+                  </div>
+                  <h3 className="font-bold text-sm text-slate-900">Cumplimiento de Metas</h3>
+                </div>
+                <div className="space-y-3 my-auto tabular-nums">
+                  {goals.map((g) => {
+                    const diff = g.actual - g.target;
+                    const ok = diff >= 0;
+                    const fillPct = Math.min(100, Math.max(0, (g.actual / g.target) * 100));
+                    return (
+                      <div key={g.label} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-slate-700">{g.label}</span>
+                          <div className="flex items-center gap-2">
+                            <span className="font-extrabold text-slate-900">
+                              {g.actual.toFixed(1).replace('.', ',')}%
+                            </span>
+                            <span className="text-[10px] text-slate-400">
+                              / {g.target}%
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
+                                ok ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                              }`}
+                            >
+                              {diff >= 0 ? '+' : ''}
+                              {diff.toFixed(1).replace('.', ',')} pp
+                            </span>
+                          </div>
+                        </div>
+                        <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all ${
+                              ok ? 'bg-emerald-500' : 'bg-[#FF5500]'
+                            }`}
+                            style={{ width: `${fillPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            );
+          })()}
         </ExpandableCard>
       </div>
     </div>

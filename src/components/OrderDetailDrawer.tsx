@@ -119,7 +119,7 @@ export function OrderDetailDrawer({
 
         <div className="bg-slate-50 border border-slate-200/80 rounded-2xl p-4">
           <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 mb-3 border-b border-slate-200 pb-2">
-            Ficha Completa de Campos (vw_reporte_funnel_casos_360)
+            Detalle Completo del Registro
           </h4>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
             {Object.entries(selectedOrder)

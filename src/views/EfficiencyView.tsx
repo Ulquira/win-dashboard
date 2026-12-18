@@ -336,7 +336,6 @@ export function EfficiencyView({
               {fmt(kpis?.total_auditados)}
             </div>
             <div className="text-xs font-bold text-slate-700 mt-1">Conversaciones Auditadas</div>
-            <div className="text-[11px] text-slate-400">Lectura cronológica Mantra + Bot SOS</div>
           </div>
         </div>
 
@@ -374,7 +373,6 @@ export function EfficiencyView({
               {kpis?.tasa_resolucion_pct ?? 0}%
             </div>
             <div className="text-xs font-bold text-slate-700 mt-1">Tasa de Solución en Chat</div>
-            <div className="text-[11px] text-slate-400">Clientes atendidos con solución efectiva</div>
           </div>
         </div>
 
@@ -395,7 +393,6 @@ export function EfficiencyView({
               <span className="text-xs font-bold text-slate-400">/ 5,00</span>
             </div>
             <div className="text-xs font-bold text-slate-700 mt-1">Calidad de Gestión Asesor</div>
-            <div className="text-[11px] text-slate-400">Evaluación de resolución y tiempos</div>
           </div>
         </div>
       </div>
@@ -407,14 +404,7 @@ export function EfficiencyView({
           <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-4">
             <div className="flex items-center gap-2">
               <PhoneCall size={16} className="text-[#FF5500]" />
-              <div>
-                <h3 className="font-bold text-sm text-slate-900">
-                  Plan de Acción
-                </h3>
-                <p className="text-[11px] text-slate-400">
-                  Haz clic en una acción para filtrar las órdenes que debes gestionar ahora
-                </p>
-              </div>
+              <h3 className="font-bold text-sm text-slate-900">Plan de Acción</h3>
             </div>
             {filterAccion !== 'Todos' && (
               <button
@@ -484,14 +474,7 @@ export function EfficiencyView({
             <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-4">
               <div className="flex items-center gap-2">
                 <Wrench size={16} className="text-[#FF5500]" />
-                <div>
-                  <h3 className="font-bold text-sm text-slate-900">
-                    Origen del Quiebre
-                  </h3>
-                  <p className="text-[11px] text-slate-400">
-                    Identifica si el fallo viene de Campo, Mantra, Bot o Cliente
-                  </p>
-                </div>
+                <h3 className="font-bold text-sm text-slate-900">Origen del Quiebre</h3>
               </div>
               {filterResponsable !== 'Todos' && (
                 <button
@@ -643,14 +626,7 @@ export function EfficiencyView({
           <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-4">
             <div className="flex items-center gap-2">
               <Building2 size={16} className="text-[#FF5500]" />
-              <div>
-                <h3 className="font-bold text-sm text-slate-900">
-                  Quiebres por Partner
-                </h3>
-                <p className="text-[11px] text-slate-400">
-                  Demoras, incumplimientos de visita y casos críticos por contrata
-                </p>
-              </div>
+              <h3 className="font-bold text-sm text-slate-900">Quiebres por Partner</h3>
             </div>
             {filterPartner !== 'Todos' && (
               <button

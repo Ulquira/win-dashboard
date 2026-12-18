@@ -465,7 +465,7 @@ export function AtcLlamadasView({
         ? ` (${finalStats.matchedInWindow} cruzadas con ticket y ${finalStats.unmatched} sin ticket).`
         : '.';
       setUploadResult(
-        `${totalInserted.toLocaleString('es-PE')} llamadas importadas y materializadas en mat_atc_llamadas_360${detailMsg}`
+        `${totalInserted.toLocaleString('es-PE')} llamadas procesadas${detailMsg}`
       );
       setStagedRows([]);
       if (onEnableHistory && !ignoreDates) {
@@ -487,7 +487,7 @@ export function AtcLlamadasView({
     try {
       const res = await apiFetch<any>('/api/atc-llamadas/sync', { method: 'POST' });
       setUploadResult(
-        `Vista mat_atc_llamadas_360 actualizada con tramos: ${res.matchedInWindow} cruzadas con ticket y ${res.unmatched} sin ticket.`
+        `Cruce actualizado: ${res.matchedInWindow} con orden y ${res.unmatched} sin orden.`
       );
       await refetch();
     } catch (err: any) {
@@ -549,7 +549,7 @@ export function AtcLlamadasView({
   };
 
   const handleClearTable = async () => {
-    if (!window.confirm('¿Vaciar todos los registros de atc_llamadas y mat_atc_llamadas_360?')) return;
+    if (!window.confirm('¿Vaciar todos los registros cargados de llamadas ATC?')) return;
     try {
       await apiFetch('/api/atc-llamadas', { method: 'DELETE' });
       setUploadResult('Tablas vaciadas correctamente.');
@@ -576,14 +576,7 @@ export function AtcLlamadasView({
             <div className="p-2 rounded-xl bg-orange-50 text-[#FF5500]">
               <UploadCloud size={18} />
             </div>
-            <div>
-              <h3 className="font-bold text-sm text-slate-900">
-                Vista Materializada <code className="text-[#FF5500]">mat_atc_llamadas_360</code>
-              </h3>
-              <p className="text-[11px] text-slate-400">
-                Cruza cada llamada con Cliente, Ticket, N° Orden, Tramo Horario, Estado OT, WhatsApp y Tracking
-              </p>
-            </div>
+            <h3 className="font-bold text-sm text-slate-900">Carga y Cruce ATC 360°</h3>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -932,8 +925,8 @@ export function AtcLlamadasView({
       {/* === SEGMENTO 4: SÁBANA DE AUDITORÍA FILA POR FILA CON COLUMNA TRAMO === */}
       <div className="bg-white border border-slate-100 rounded-2xl p-5 sm:p-6 shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] space-y-4">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-          <span className="text-xs font-bold text-slate-800">
-            Detalle Cruzado <code className="text-[#FF5500]">mat_atc_llamadas_360</code> ({fmt(totalRecords)} registros)
+          <span className="text-xs font-bold text-slate-800 tabular-nums">
+            Registros ATC ({fmt(totalRecords)})
           </span>
 
           <div className="flex items-center gap-2 text-xs">

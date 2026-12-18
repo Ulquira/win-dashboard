@@ -271,15 +271,6 @@ export function Sidebar({
                       <span>Operación Técnicos</span>
                     </button>
                   )}
-                  {canSeeView('ATC Llamadas') && (
-            <NavItem
-              icon={<PhoneCall size={16} />}
-              label="ATC Llamadas"
-              collapsed={collapsed}
-              active={activeNav === 'ATC Llamadas'}
-              onClick={() => handleSelectNav('ATC Llamadas')}
-            />
-          )}
                   {canSeeSubview('impacto') && (
                     <button
                       type="button"
