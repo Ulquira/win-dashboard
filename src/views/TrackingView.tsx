@@ -280,10 +280,10 @@ export function TrackingView({
     refetchOnWindowFocus: false,
   });
 
-  // 1b. Short Polling cada 3 segundos hacia /api/chat-log/activos?scope=todos para actualizar chats web en vivo al instante
+  // === SEGMENTO: POLLING LIGERO CADA 3S EN MODO SUMMARY (SIN LONGTEXT HISTÓRICO) ===
   const { data: liveLogsResponse } = useQuery<any>({
     queryKey: ['liveChatLogsPolling', consultTrigger],
-    queryFn: ({ signal }) => apiFetch('/api/chat-log/activos?scope=todos', { signal }),
+    queryFn: ({ signal }) => apiFetch('/api/chat-log/activos?scope=todos&summary=1', { signal }),
     refetchInterval: 3000,
     refetchIntervalInBackground: false,
     staleTime: 1500,
@@ -346,9 +346,9 @@ export function TrackingView({
     for (const item of liveLogsList) {
       const ordKey = String(item.orden_id || item.id);
       const msgs = Array.isArray(item.mensajes) ? item.mensajes : [];
-      const msgCount = msgs.length;
+      const msgCount = typeof item.msg_count === 'number' ? item.msg_count : msgs.length;
       const estado = normalizeLogEstado(item.estado_chat);
-      const lastMsg = msgCount > 0 ? msgs[msgCount - 1] : null;
+      const lastMsg = msgs.length > 0 ? msgs[msgs.length - 1] : null;
       const lastSender = String(
         item.ultimo_mensaje_por || lastMsg?.sender || ''
       ).toLowerCase();
@@ -372,7 +372,7 @@ export function TrackingView({
           shouldAlert = true;
           alertTitle = `🔔 Nuevo mensaje Web • ${item.cliente || `OT #${ordKey}`}`;
           alertBody = String(
-            lastMsg?.text || item.motivo || 'El cliente solicita atención en Tracking Web'
+            item.last_text || lastMsg?.text || item.motivo || 'El cliente solicita atención en Tracking Web'
           ).slice(0, 120);
         }
       }
@@ -554,6 +554,18 @@ export function TrackingView({
   const selectedRow: RealOrder | null =
     serverOrders[selectedIndex] || serverOrders[0] || null;
   const selectedOrderId = selectedRow?.orden_id ?? null;
+  const selectedLogChatId = selectedRow?.log_chat_id ? Number(selectedRow.log_chat_id) : null;
+  const hasInlineWebMessages =
+    Array.isArray(selectedRow?.log_mensajes_json) && selectedRow.log_mensajes_json.length > 0;
+
+  // === SEGMENTO: HIDRATACIÓN POR PK DEL HILO WEB HISTÓRICO SELECCIONADO ===
+  const { data: webChatDetailData } = useQuery<any>({
+    queryKey: ['webChatDetail', selectedLogChatId, consultTrigger],
+    enabled: Boolean(selectedLogChatId && !hasInlineWebMessages),
+    staleTime: 1000 * 60,
+    queryFn: ({ signal }) =>
+      apiFetch(`/api/chat-log/${selectedLogChatId}/mensajes`, { signal }),
+  });
 
   // 2. Consulta del Hilo de Chat en Vivo Mantra gestionada por React Query (cacheada por orden_id)
   const {
@@ -627,12 +639,13 @@ export function TrackingView({
     }
 
     let logChatList: RawChatMessage[] = [];
-    if (selectedRow.log_mensajes_json) {
+    const rawWebMessages = webChatDetailData?.mensajes ?? selectedRow.log_mensajes_json;
+    if (rawWebMessages) {
       try {
         const parsedLog =
-          typeof selectedRow.log_mensajes_json === 'string'
-            ? JSON.parse(selectedRow.log_mensajes_json)
-            : selectedRow.log_mensajes_json;
+          typeof rawWebMessages === 'string'
+            ? JSON.parse(rawWebMessages)
+            : rawWebMessages;
         if (Array.isArray(parsedLog)) {
           logChatList = parsedLog.map((m: any, i: number) => ({
             ...m,
@@ -684,7 +697,7 @@ export function TrackingView({
       if (tA !== tB) return tA - tB;
       return Number(a.orden || 0) - Number(b.orden || 0);
     });
-  }, [selectedRow, liveMessages]);
+  }, [selectedRow, liveMessages, webChatDetailData?.mensajes]);
 
   const scrollToBottom = useCallback((smooth = false) => {
     const el = chatContainerRef.current;
@@ -739,10 +752,17 @@ export function TrackingView({
         reopen,
       };
 
-      await apiFetch(`/api/chat-log/${selectedRow.log_chat_id}/mensaje`, {
+      const replyRes: any = await apiFetch(`/api/chat-log/${selectedRow.log_chat_id}/mensaje`, {
         method: 'POST',
         body: JSON.stringify(payload),
       });
+
+      if (replyRes?.ok && Array.isArray(replyRes.mensajes)) {
+        queryClient.setQueryData(
+          ['webChatDetail', Number(selectedRow.log_chat_id), consultTrigger],
+          replyRes
+        );
+      }
 
       if (customText === undefined) {
         setReplyText('');

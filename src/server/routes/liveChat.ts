@@ -1,24 +1,56 @@
 import { Router, Request, Response } from 'express';
 import { pool } from '../config/db';
+import { swrDelete } from '../config/cache';
 import { asyncHandler } from '../middleware/errorHandler';
 import { requireAuth } from '../auth/middleware';
+import { withSingleFlightSwr } from '../services/matFunnel.sync';
 
 const router = Router();
 
+// === SEGMENTO: VERIFICACIÓN IDEMPOTENTE DE ÍNDICES EN LOGS_CHAT ===
 let indexChecked = false;
-async function ensureLogsChatMultiSessionIndex(): Promise<void> {
+export async function ensureLogsChatIndexes(): Promise<void> {
   if (indexChecked) return;
   indexChecked = true;
   try {
-    const [idxRows]: any = await pool.query(
+    const [ukRows]: any = await pool.query(
       `SHOW INDEX FROM logs_chat WHERE Key_name = 'uk_token'`
     );
-    if (Array.isArray(idxRows) && idxRows.length > 0) {
+    if (Array.isArray(ukRows) && ukRows.length > 0) {
       await pool.query(`ALTER TABLE logs_chat DROP INDEX uk_token, ADD INDEX idx_token (token)`);
     }
   } catch {
     // Ignorar si ya fue migrado
   }
+
+  try {
+    const [ordIdx]: any = await pool.query(
+      `SHOW INDEX FROM logs_chat WHERE Key_name = 'idx_logs_chat_orden_id'`
+    );
+    if (!Array.isArray(ordIdx) || ordIdx.length === 0) {
+      await pool.query(`ALTER TABLE logs_chat ADD INDEX idx_logs_chat_orden_id (orden_id, id)`);
+    }
+  } catch {
+    // Ignorar si no tiene privilegios DDL o ya existe
+  }
+
+  try {
+    const [updIdx]: any = await pool.query(
+      `SHOW INDEX FROM logs_chat WHERE Key_name = 'idx_logs_chat_updated'`
+    );
+    if (!Array.isArray(updIdx) || updIdx.length === 0) {
+      await pool.query(`ALTER TABLE logs_chat ADD INDEX idx_logs_chat_updated (updated_at)`);
+    }
+  } catch {
+    // Ignorar si ya existe
+  }
+}
+
+function invalidateLiveChatPollingCache(): void {
+  swrDelete('live_chat_activos_todos_s1');
+  swrDelete('live_chat_activos_todos_s0');
+  swrDelete('live_chat_activos_activos_s1');
+  swrDelete('live_chat_activos_activos_s0');
 }
 
 export interface NormalizedChatMessage {
@@ -44,7 +76,6 @@ function normalizeEstadoChat(raw: any, mensajes?: NormalizedChatMessage[]): stri
     for (let i = mensajes.length - 1; i >= 0; i--) {
       const m = mensajes[i];
       const t = m.text.toLowerCase();
-      // Si el cliente volvió a escribir después de un cierre previo, prevalece el estado activo
       if (m.sender === 'user') break;
       if (
         t.includes('actualizado tu ticket a resuelto') ||
@@ -120,141 +151,168 @@ function extractClientNameFromGreeting(mensajes: NormalizedChatMessage[]): strin
   return null;
 }
 
-/**
- * GET /api/chat-log/activos
- * Devuelve las sesiones más recientes por orden_id de logs_chat enriquecidas con Ficha Técnica y Mantra.
- */
+// === SEGMENTO: POLLING LIGERO COMPARTIDO (DEFERRED PK JOIN + MODO SUMMARY) ===
 router.get(
   '/chat-log/activos',
   asyncHandler(async (req: Request, res: Response) => {
     const authUser = requireAuth(req, res);
     if (!authUser) return;
-    await ensureLogsChatMultiSessionIndex();
+    await ensureLogsChatIndexes();
 
-    const scope = String(req.query.scope || 'activos').toLowerCase();
+    const scope = String(req.query.scope || 'activos').toLowerCase() === 'todos' ? 'todos' : 'activos';
+    const isSummary = req.query.summary === '1' || req.query.summary === 'true';
+    const forceRefresh = req.query.refresh === 'true';
+    const cacheKey = `live_chat_activos_${scope}_${isSummary ? 's1' : 's0'}`;
 
-    const whereClause =
-      scope === 'todos'
-        ? '1=1'
-        : `LOWER(TRIM(lc.estado_chat)) IN ('esperando_asesor', 'derivado a asesor', 'en_atencion', 'en atención', 'en_curso', 'en curso')`;
+    const data = await withSingleFlightSwr(cacheKey, 2, forceRefresh, async () => {
+      const whereClause =
+        scope === 'todos'
+          ? '1=1'
+          : `LOWER(TRIM(lc.estado_chat)) IN ('esperando_asesor', 'derivado a asesor', 'en_atencion', 'en atención', 'en_curso', 'en curso')`;
 
-    const [rows]: any = await pool.query(
-      `SELECT
-         lc.id,
-         lc.token,
-         lc.orden_id,
-         lc.codisegui,
-         lc.phone,
-         lc.grupo_servicio,
-         lc.motivo,
-         lc.estado_chat,
-         lc.asesor_nombre,
-         lc.ultimo_mensaje_por,
-         lc.mensajes_json,
-         lc.created_at,
-         lc.updated_at,
-         v.cliente,
-         v.ticket,
-         v.telefono,
-         v.producto,
-         v.tipo_operacion,
-         v.estado_ot,
-         DATE_FORMAT(v.fecha_solicitud_dia, '%d/%m/%Y') AS fecha_solicitud_fmt,
-         v.sector_operativo,
-         v.distrito,
-         v.partner,
-         v.cuadrilla,
-         v.se_envio_wsp,
-         v.estado_wsp,
-         v.ingreso_tracking,
-         v.link_tracking,
-         v.pulso_soporte,
-         v.ops_num_doc AS numero_documento,
-         v.ops_codi_segui_clien AS codi_segui_clien,
-         v.ops_cuadrilla AS cuadrilla_completa,
-         h.phone AS mantra_phone,
-         h.estado_chat AS mantra_estado_chat,
-         h.semaforo_sla,
-         h.quien_tiene_la_palabra,
-         h.ultimos_mensajes_json AS chat_json_mantra
-       FROM logs_chat lc
-       INNER JOIN (
-         SELECT orden_id, MAX(id) AS max_id
-         FROM logs_chat
-         GROUP BY orden_id
-       ) latest ON lc.id = latest.max_id
-       LEFT JOIN mat_funnel_casos_360 v ON v.orden_id = lc.orden_id
-       LEFT JOIN historial_chats_mantra h ON h.orden_id = lc.orden_id
-       WHERE ${whereClause}
-       ORDER BY
-         CASE
-           WHEN LOWER(TRIM(lc.estado_chat)) IN ('esperando_asesor', 'derivado a asesor') THEN 0
-           WHEN LOWER(TRIM(lc.estado_chat)) IN ('en_atencion', 'en atención') THEN 1
-           WHEN LOWER(TRIM(lc.estado_chat)) IN ('en_curso', 'en curso') THEN 2
-           ELSE 3
-         END ASC,
-         lc.updated_at DESC
-       LIMIT 100`
-    );
+      // Fase 1: resolver únicamente los <=100 IDs ganadores sobre logs_chat sin cruzar vistas pesadas
+      const [idRows]: any = await pool.query(
+        `SELECT lc.id
+         FROM logs_chat lc
+         INNER JOIN (
+           SELECT orden_id, MAX(id) AS max_id
+           FROM logs_chat
+           WHERE orden_id IS NOT NULL
+           GROUP BY orden_id
+         ) latest ON lc.id = latest.max_id
+         WHERE ${whereClause}
+         ORDER BY
+           CASE
+             WHEN LOWER(TRIM(lc.estado_chat)) IN ('esperando_asesor', 'derivado a asesor') THEN 0
+             WHEN LOWER(TRIM(lc.estado_chat)) IN ('en_atencion', 'en atención') THEN 1
+             WHEN LOWER(TRIM(lc.estado_chat)) IN ('en_curso', 'en curso') THEN 2
+             ELSE 3
+           END ASC,
+           lc.updated_at DESC
+         LIMIT 100`
+      );
 
-    const data = (rows || []).map((r: any) => {
-      const mensajes = normalizeMessages(r.mensajes_json);
-      const estadoNorm = normalizeEstadoChat(r.estado_chat, mensajes);
-      const lastMsg = mensajes.length > 0 ? mensajes[mensajes.length - 1] : null;
-      const ultimoPor =
-        r.ultimo_mensaje_por ||
-        (lastMsg?.sender === 'user'
-          ? 'cliente'
-          : lastMsg?.sender === 'agent'
-            ? 'asesor'
-            : 'bot');
+      const winnerIds: number[] = (idRows || [])
+        .map((r: any) => Number(r.id))
+        .filter((n: number) => Number.isFinite(n) && n > 0);
 
-      const inferredName = extractClientNameFromGreeting(mensajes);
+      if (winnerIds.length === 0) return [];
 
-      return {
-        id: Number(r.id),
-        token: r.token || '',
-        orden_id: String(r.orden_id || ''),
-        codisegui: String(r.codisegui || r.ticket || ''),
-        phone: String(r.phone || r.telefono || ''),
-        grupo_servicio: String(r.grupo_servicio || r.tipo_operacion || 'General'),
-        motivo: String(r.motivo || 'Consulta en Tracking'),
-        estado_chat: estadoNorm,
-        estado_original: r.estado_chat,
-        asesor_nombre: r.asesor_nombre || null,
-        ultimo_mensaje_por: String(ultimoPor).toLowerCase(),
-        mensajes,
-        created_at: r.created_at,
-        updated_at: r.updated_at,
-        cliente: r.cliente || (inferredName ? `${inferredName} (Tracking Web)` : `Cliente OT #${r.orden_id}`),
-        numero_documento: r.numero_documento || r.codisegui || '-',
-        codi_segui_ot: r.codisegui || r.ticket || '-',
-        distrito: r.distrito || '-',
-        sector_operativo: r.sector_operativo || r.grupo_servicio || 'LIMA',
-        partner: r.partner || '-',
-        cuadrilla: r.cuadrilla_completa || r.cuadrilla || 'En asignación',
-        estado_ot: r.estado_ot || 'En Proceso',
-        fecha_solicitud_fmt: r.fecha_solicitud_fmt || 'Hoy',
-        producto: r.producto || r.grupo_servicio || 'Servicio WIN',
-        servicio_tipo: r.tipo_operacion || r.grupo_servicio || 'INSTA - LIMA',
-        se_envio_wsp: r.se_envio_wsp || 'SI',
-        estado_wsp: r.estado_wsp || 'READ',
-        ingreso_tracking: 'SI',
-        pulso_soporte: r.pulso_soporte || (estadoNorm === 'esperando_asesor' ? 'SI' : 'NO'),
-        semaforo_sla:
-          estadoNorm === 'esperando_asesor'
-            ? 'ROJO'
-            : estadoNorm === 'en_atencion'
-              ? 'AMARILLO'
-              : r.semaforo_sla || 'VERDE',
-        quien_tiene_la_palabra:
-          String(ultimoPor).toLowerCase() === 'cliente'
-            ? 'CLIENTE'
-            : String(ultimoPor).toLowerCase() === 'asesor'
-              ? 'ASESOR'
-              : r.quien_tiene_la_palabra || 'BOT',
-        chat_json_mantra: r.chat_json_mantra || null,
-      };
+      const ph = winnerIds.map(() => '?').join(',');
+
+      // Fase 2: hidratar solo los <=100 IDs por PK omitiendo h.ultimos_mensajes_json (LONGTEXT)
+      const [rows]: any = await pool.query(
+        `SELECT
+           lc.id,
+           lc.token,
+           lc.orden_id,
+           lc.codisegui,
+           lc.phone,
+           lc.grupo_servicio,
+           lc.motivo,
+           lc.estado_chat,
+           lc.asesor_nombre,
+           lc.ultimo_mensaje_por,
+           lc.mensajes_json,
+           lc.created_at,
+           lc.updated_at,
+           v.cliente,
+           v.ticket,
+           v.telefono,
+           v.producto,
+           v.tipo_operacion,
+           v.estado_ot,
+           DATE_FORMAT(v.fecha_solicitud_dia, '%d/%m/%Y') AS fecha_solicitud_fmt,
+           v.sector_operativo,
+           v.distrito,
+           v.partner,
+           v.cuadrilla,
+           v.se_envio_wsp,
+           v.estado_wsp,
+           v.ingreso_tracking,
+           v.link_tracking,
+           v.pulso_soporte,
+           v.ops_num_doc AS numero_documento,
+           v.ops_codi_segui_clien AS codi_segui_clien,
+           v.ops_cuadrilla AS cuadrilla_completa,
+           h.phone AS mantra_phone,
+           h.estado_chat AS mantra_estado_chat,
+           h.semaforo_sla,
+           h.quien_tiene_la_palabra
+         FROM logs_chat lc
+         LEFT JOIN mat_funnel_casos_360 v ON v.orden_id = lc.orden_id
+         LEFT JOIN historial_chats_mantra h ON h.orden_id = lc.orden_id
+         WHERE lc.id IN (${ph})
+         ORDER BY FIELD(lc.id, ${ph})`,
+        [...winnerIds, ...winnerIds]
+      );
+
+      return (rows || []).map((r: any) => {
+        const mensajes = normalizeMessages(r.mensajes_json);
+        const estadoNorm = normalizeEstadoChat(r.estado_chat, mensajes);
+        const lastMsg = mensajes.length > 0 ? mensajes[mensajes.length - 1] : null;
+        const ultimoPor =
+          r.ultimo_mensaje_por ||
+          (lastMsg?.sender === 'user'
+            ? 'cliente'
+            : lastMsg?.sender === 'agent'
+              ? 'asesor'
+              : 'bot');
+
+        const inferredName = r.cliente ? null : extractClientNameFromGreeting(mensajes);
+        const isActiveSession =
+          estadoNorm === 'esperando_asesor' ||
+          estadoNorm === 'en_atencion' ||
+          estadoNorm === 'en_curso';
+
+        return {
+          id: Number(r.id),
+          token: r.token || '',
+          orden_id: String(r.orden_id || ''),
+          codisegui: String(r.codisegui || r.ticket || ''),
+          phone: String(r.phone || r.telefono || ''),
+          grupo_servicio: String(r.grupo_servicio || r.tipo_operacion || 'General'),
+          motivo: String(r.motivo || 'Consulta en Tracking'),
+          estado_chat: estadoNorm,
+          estado_original: r.estado_chat,
+          asesor_nombre: r.asesor_nombre || null,
+          ultimo_mensaje_por: String(ultimoPor).toLowerCase(),
+          msg_count: mensajes.length,
+          last_text: lastMsg ? lastMsg.text.slice(0, 140) : '',
+          mensajes: !isSummary || isActiveSession ? mensajes : undefined,
+          created_at: r.created_at,
+          updated_at: r.updated_at,
+          cliente:
+            r.cliente ||
+            (inferredName ? `${inferredName} (Tracking Web)` : `Cliente OT #${r.orden_id}`),
+          numero_documento: r.numero_documento || r.codisegui || '-',
+          codi_segui_ot: r.codisegui || r.ticket || '-',
+          distrito: r.distrito || '-',
+          sector_operativo: r.sector_operativo || r.grupo_servicio || 'LIMA',
+          partner: r.partner || '-',
+          cuadrilla: r.cuadrilla_completa || r.cuadrilla || 'En asignación',
+          estado_ot: r.estado_ot || 'En Proceso',
+          fecha_solicitud_fmt: r.fecha_solicitud_fmt || 'Hoy',
+          producto: r.producto || r.grupo_servicio || 'Servicio WIN',
+          servicio_tipo: r.tipo_operacion || r.grupo_servicio || 'INSTA - LIMA',
+          se_envio_wsp: r.se_envio_wsp || 'SI',
+          estado_wsp: r.estado_wsp || 'READ',
+          ingreso_tracking: 'SI',
+          pulso_soporte: r.pulso_soporte || (estadoNorm === 'esperando_asesor' ? 'SI' : 'NO'),
+          semaforo_sla:
+            estadoNorm === 'esperando_asesor'
+              ? 'ROJO'
+              : estadoNorm === 'en_atencion'
+                ? 'AMARILLO'
+                : r.semaforo_sla || 'VERDE',
+          quien_tiene_la_palabra:
+            String(ultimoPor).toLowerCase() === 'cliente'
+              ? 'CLIENTE'
+              : String(ultimoPor).toLowerCase() === 'asesor'
+                ? 'ASESOR'
+                : r.quien_tiene_la_palabra || 'BOT',
+        };
+      });
     });
 
     res.json({
@@ -265,10 +323,50 @@ router.get(
   })
 );
 
-/**
- * POST /api/chat-log/:id/mensaje
- * Permite al asesor enviar un mensaje al cliente o marcar el chat como resuelto (sin reapertura manual).
- */
+// === SEGMENTO: HIDRATACIÓN BAJO DEMANDA POR CLAVE PRIMARIA DE UN HILO WEB ===
+router.get(
+  '/chat-log/:id/mensajes',
+  asyncHandler(async (req: Request, res: Response) => {
+    const authUser = requireAuth(req, res);
+    if (!authUser) return;
+
+    const chatId = Number(req.params.id);
+    if (!Number.isFinite(chatId) || chatId <= 0) {
+      res.status(400).json({ ok: false, error: 'ID de sesión inválido' });
+      return;
+    }
+
+    const [rows]: any = await pool.query(
+      `SELECT id, orden_id, estado_chat, asesor_nombre, ultimo_mensaje_por, mensajes_json, updated_at
+       FROM logs_chat
+       WHERE id = ?
+       LIMIT 1`,
+      [chatId]
+    );
+
+    if (!rows || rows.length === 0) {
+      res.status(404).json({ ok: false, error: 'Sesión de chat no encontrada' });
+      return;
+    }
+
+    const row = rows[0];
+    const mensajes = normalizeMessages(row.mensajes_json);
+    const estadoNorm = normalizeEstadoChat(row.estado_chat, mensajes);
+
+    res.json({
+      ok: true,
+      id: Number(row.id),
+      orden_id: String(row.orden_id || ''),
+      estado_chat: estadoNorm,
+      asesor_nombre: row.asesor_nombre || null,
+      ultimo_mensaje_por: row.ultimo_mensaje_por || null,
+      mensajes,
+      updated_at: row.updated_at,
+    });
+  })
+);
+
+// === SEGMENTO: ENVÍO DE MENSAJE O CIERRE DE SESIÓN CON INVALIDACIÓN INMEDIATA ===
 router.post(
   '/chat-log/:id/mensaje',
   asyncHandler(async (req: Request, res: Response) => {
@@ -355,6 +453,8 @@ router.post(
         chatId,
       ]
     );
+
+    invalidateLiveChatPollingCache();
 
     res.json({
       ok: true,

@@ -3,15 +3,19 @@ import { pool } from '../config/db';
 import { cacheGet, cacheSet, queryCache } from '../config/cache';
 import { buildStrictOrderTypeSql, homologarTipoServicio } from '../domain/index';
 import { requireAuth, enforceRoleServiceScope } from '../auth/middleware';
-import { getServicioToTipoMap } from '../services/matFunnel.sync';
-import { loadTipoServicioCacheIfNeeded } from '../services/matFunnel.sync';
+import {
+  getServicioToTipoMap,
+  loadTipoServicioCacheIfNeeded,
+  syncMatFunnelIncremental,
+} from '../services/matFunnel.sync';
+import { ensureLogsChatIndexes } from './liveChat';
 
 const router = Router();
 
 // GET /api/tracking/search -> Endpoint de Búsqueda Paginada para Seguimiento
 router.get('/tracking/search', async (req: Request, res: Response) => {
   try {
-    await loadTipoServicioCacheIfNeeded();
+    await Promise.all([loadTipoServicioCacheIfNeeded(), ensureLogsChatIndexes()]);
 
     const todayIso = new Date().toLocaleDateString('en-CA');
     const rawStart = String(req.query.startDate || '').trim();
@@ -42,7 +46,7 @@ router.get('/tracking/search', async (req: Request, res: Response) => {
     const pageSize = Math.min(100, Math.max(10, Number(req.query.pageSize) || 50));
     const offset = (page - 1) * pageSize;
 
-    const cacheKey = `trk_${startDate}_${endDate}_${service}_${zone}_${q}_${ignoreDates}_${fEstadoChat}_${fSla}_${fTurno}_${fSoloConChat}_${fSoloSos}_${fSoloLogChat}_${page}_${pageSize}`;
+    const cacheKey = `trk_v2_${startDate}_${endDate}_${service}_${zone}_${q}_${ignoreDates}_${fEstadoChat}_${fSla}_${fTurno}_${fSoloConChat}_${fSoloSos}_${fSoloLogChat}_${page}_${pageSize}`;
     if (!refresh) {
       const cached = await cacheGet(cacheKey);
       if (cached) return res.json(cached);
@@ -69,12 +73,15 @@ router.get('/tracking/search', async (req: Request, res: Response) => {
       params.push(zone, zone);
     }
 
+    // === SEGMENTO: SEMI-JOIN INDEXADO SOBRE LOGS_CHAT (SIN GROUP BY GLOBAL) ===
+    const hasLogsChatSql = 'EXISTS (SELECT 1 FROM logs_chat lc WHERE lc.orden_id = v.orden_id)';
+
     if (fSoloLogChat) {
-      whereClauses.push('lc.orden_id IS NOT NULL');
+      whereClauses.push(hasLogsChatSql);
     } else if (fSoloSos) {
-      whereClauses.push("(UPPER(TRIM(COALESCE(v.pulso_soporte, 'NO'))) IN ('SI', 'SÍ', '1', 'TRUE') OR lc.orden_id IS NOT NULL)");
+      whereClauses.push(`(UPPER(TRIM(COALESCE(v.pulso_soporte, 'NO'))) IN ('SI', 'SÍ', '1', 'TRUE') OR ${hasLogsChatSql})`);
     } else if (fSoloConChat) {
-      whereClauses.push('(h.orden_id IS NOT NULL OR h.phone IS NOT NULL OR lc.orden_id IS NOT NULL)');
+      whereClauses.push(`(h.orden_id IS NOT NULL OR h.phone IS NOT NULL OR ${hasLogsChatSql})`);
     }
 
     if (fEstadoChat !== 'Todos') {
@@ -90,7 +97,7 @@ router.get('/tracking/search', async (req: Request, res: Response) => {
     if (fTurno !== 'Todos') {
       const tUpper = fTurno.toUpperCase();
       if (tUpper === 'BOT') {
-        whereClauses.push("(UPPER(COALESCE(h.quien_tiene_la_palabra, 'BOT')) LIKE '%BOT%' OR lc.orden_id IS NOT NULL)");
+        whereClauses.push(`(UPPER(COALESCE(h.quien_tiene_la_palabra, 'BOT')) LIKE '%BOT%' OR ${hasLogsChatSql})`);
       } else {
         whereClauses.push("UPPER(COALESCE(h.quien_tiene_la_palabra, '')) LIKE ?");
         params.push(`%${tUpper}%`);
@@ -115,17 +122,7 @@ router.get('/tracking/search', async (req: Request, res: Response) => {
 
     const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
 
-    const logsChatLightJoin = `
-      LEFT JOIN (
-        SELECT orden_id, MAX(id) AS max_id
-        FROM logs_chat
-        GROUP BY orden_id
-      ) lc ON lc.orden_id = v.orden_id
-    `;
-
-    const needsLogsChatInCount = fSoloLogChat || fSoloSos || fSoloConChat || fTurno.toUpperCase() === 'BOT';
-    const countLogsChatJoin = needsLogsChatInCount ? logsChatLightJoin : '';
-    const countCacheKey = `trk_cnt_${startDate}_${endDate}_${service}_${zone}_${q}_${ignoreDates}_${fEstadoChat}_${fSla}_${fTurno}_${fSoloConChat}_${fSoloSos}_${fSoloLogChat}`;
+    const countCacheKey = `trk_cnt_v2_${startDate}_${endDate}_${service}_${zone}_${q}_${ignoreDates}_${fEstadoChat}_${fSla}_${fTurno}_${fSoloConChat}_${fSoloSos}_${fSoloLogChat}`;
     const cachedTotal = !refresh ? queryCache.get<number>(countCacheKey) : undefined;
 
     const [total, pageIdsResult]: [number, any] = await Promise.all([
@@ -137,7 +134,6 @@ router.get('/tracking/search', async (req: Request, res: Response) => {
               SELECT COUNT(*) AS total
               FROM mat_funnel_casos_360 v
               LEFT JOIN historial_chats_mantra h ON h.orden_id = v.orden_id
-              ${countLogsChatJoin}
               ${whereSql}
               `,
               params
@@ -149,12 +145,11 @@ router.get('/tracking/search', async (req: Request, res: Response) => {
             }),
       pool.query(
         `
-        SELECT v.orden_id, lc.max_id AS log_chat_id
+        SELECT v.orden_id
         FROM mat_funnel_casos_360 v
         LEFT JOIN historial_chats_mantra h ON h.orden_id = v.orden_id
-        ${logsChatLightJoin}
         ${whereSql}
-        ORDER BY (lc.max_id IS NOT NULL) DESC, (h.orden_id IS NOT NULL) DESC, v.orden_id DESC
+        ORDER BY (${hasLogsChatSql}) DESC, (h.orden_id IS NOT NULL) DESC, v.orden_id DESC
         LIMIT ? OFFSET ?
         `,
         [...params, pageSize, offset]
@@ -189,7 +184,6 @@ router.get('/tracking/search', async (req: Request, res: Response) => {
           h.estado_chat,
           h.semaforo_sla,
           h.quien_tiene_la_palabra,
-          h.ultimos_mensajes_json AS chat_json_mantra,
           lc.id AS log_chat_id,
           lc.token AS log_chat_token,
           lc.grupo_servicio AS log_grupo_servicio,
@@ -197,13 +191,12 @@ router.get('/tracking/search', async (req: Request, res: Response) => {
           lc.estado_chat AS log_estado_chat,
           lc.asesor_nombre AS log_asesor_nombre,
           lc.ultimo_mensaje_por AS log_ultimo_mensaje_por,
-          lc.mensajes_json AS log_mensajes_json,
           lc.updated_at AS log_updated_at
         FROM mat_funnel_casos_360 v
         LEFT JOIN historial_chats_mantra h ON h.orden_id = v.orden_id
         LEFT JOIN vw_winordetraba w ON w.OrdenId = v.orden_id
         LEFT JOIN (
-          SELECT l1.id, l1.orden_id, l1.token, l1.grupo_servicio, l1.motivo, l1.estado_chat, l1.asesor_nombre, l1.ultimo_mensaje_por, l1.mensajes_json, l1.updated_at
+          SELECT l1.id, l1.orden_id, l1.token, l1.grupo_servicio, l1.motivo, l1.estado_chat, l1.asesor_nombre, l1.ultimo_mensaje_por, l1.updated_at
           FROM logs_chat l1
           INNER JOIN (
             SELECT orden_id, MAX(id) AS max_id
@@ -225,7 +218,7 @@ router.get('/tracking/search', async (req: Request, res: Response) => {
         getServicioToTipoMap().get(String(r.producto || '').trim().toUpperCase()) ||
         homologarTipoServicio(String(r.servicio_tipo || '')) ||
         r.servicio_tipo,
-      ultimos_mensajes_json: r.chat_json_mantra || r.ultimos_mensajes_json || null,
+      ultimos_mensajes_json: null,
     }));
 
     const payload = {
@@ -244,10 +237,5 @@ router.get('/tracking/search', async (req: Request, res: Response) => {
     return res.status(500).json({ ok: false, error: error.message });
   }
 });
-
-async function syncMatFunnelIncremental(startDate: string, endDate: string): Promise<void> {
-  const { syncMatFunnelIncremental } = await import('../services/matFunnel.sync');
-  await syncMatFunnelIncremental(startDate, endDate);
-}
 
 export default router;
