@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -54,6 +55,7 @@ export function FotosTecnicosView({
     handleInspectItem,
     feedback,
     exporting,
+    exportSuccess,
     handleExportRegularizacion,
     clearFeedback,
     handleEnhanceAi,
@@ -235,24 +237,27 @@ export function FotosTecnicosView({
               type="button"
               disabled={exporting || totalRegularizar === 0}
               onClick={() => void handleExportRegularizacion()}
-              title="Descargar Excel (.xlsx) con técnicos Desaprobados y Sin Foto para enviar a regularizar"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white font-extrabold text-[11px] shadow-2xs transition cursor-pointer"
+              title={`Descargar regularización (${fmt(totalRegularizar)})`}
+              aria-label="Descargar regularización"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white shadow-2xs transition cursor-pointer"
             >
               {exporting ? (
-                <Loader2 size={13} className="animate-spin" />
+                <Loader2 size={15} className="animate-spin" />
+              ) : exportSuccess ? (
+                <Check size={16} strokeWidth={2.75} />
               ) : (
-                <Download size={13} />
+                <Download size={15} />
               )}
-              <span>Regularizar ({fmt(totalRegularizar)})</span>
             </button>
 
             <button
               type="button"
               onClick={() => setPlantillaOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FFF0E5] hover:bg-orange-100 text-[#FF5500] border border-orange-200 font-extrabold text-[11px] cursor-pointer"
+              title="Plantilla Guía IA"
+              aria-label="Plantilla Guía IA"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-[#FFF0E5] hover:bg-orange-100 text-[#FF5500] border border-orange-200 transition cursor-pointer"
             >
-              <ShieldCheck size={13} />
-              <span>Plantilla Guía IA</span>
+              <ShieldCheck size={15} />
             </button>
 
             <button

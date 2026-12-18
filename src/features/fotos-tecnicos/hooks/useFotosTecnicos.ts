@@ -32,6 +32,7 @@ export function useFotosTecnicos(params: {
   const [enhancingIds, setEnhancingIds] = useState<Record<string, boolean>>({});
   const [reviewingIds, setReviewingIds] = useState<Record<string, boolean>>({});
   const [exporting, setExporting] = useState(false);
+  const [exportSuccess, setExportSuccess] = useState(false);
   const [selectedItem, setSelectedItem] = useState<TecnicoFotoItem | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -163,9 +164,11 @@ export function useFotosTecnicos(params: {
     setSelectedItem,
     feedback,
     exporting,
+    exportSuccess,
     handleExportRegularizacion: async () => {
       if (exporting) return;
       setExporting(true);
+      setExportSuccess(false);
       setFeedback(null);
       try {
         await downloadRegularizacionFotosExcel({
@@ -173,14 +176,12 @@ export function useFotosTecnicos(params: {
           partner: partnerFilter,
           estado: estadoFilter,
         });
-        setFeedback({
-          type: 'ok',
-          text: 'Reporte Excel de técnicos desaprobados y sin foto descargado correctamente.',
-        });
+        setExportSuccess(true);
+        setTimeout(() => setExportSuccess(false), 2200);
       } catch (err: any) {
         setFeedback({
           type: 'err',
-          text: err?.message || 'No se pudo descargar el reporte de regularización.',
+          text: err?.message || 'No se pudo descargar el reporte.',
         });
       } finally {
         setExporting(false);
