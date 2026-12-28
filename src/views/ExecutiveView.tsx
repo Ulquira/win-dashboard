@@ -503,11 +503,10 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
         </ExpandableCard>
       </div>
 
-      {/* FILA 2: ESTADO DE MENSAJES WHATSAPP + ADOPCIÓN POR SEGMENTO */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-6">
-        <ExpandableCard className="lg:col-span-6 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6 overflow-hidden">
+      {/* FILA 2 COMPACTA: WHATSAPP + SEGMENTO + PRIMER INGRESO + INGRESOS TOTALES */}
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-12 gap-4">
+        <ExpandableCard className="xl:col-span-3 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-4 flex flex-col justify-between overflow-hidden">
           {(() => {
-            // === SEGMENTO: DONA DINÁMICA PROPORCIONAL SOBRE UNIVERSO DE MENSAJES ===
             const toInt = (v?: string) => Number(String(v || '0').replace(/[^0-9]/g, '')) || 0;
             const nRead = toInt(calc.leidos);
             const nSent = toInt(calc.sent);
@@ -539,14 +538,14 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
 
             return (
               <>
-                <div className="flex items-center gap-2 border-b border-slate-100 pb-3 mb-4 pr-8">
-                  <div className="p-1.5 rounded-lg bg-orange-50 text-[#FF5500]">
-                    <Send size={15} />
+                <div className="flex items-center gap-2 border-b border-slate-100 pb-2.5 mb-2.5 pr-8">
+                  <div className="p-1.5 rounded-lg bg-orange-50 text-[#FF5500] shrink-0">
+                    <Send size={14} />
                   </div>
-                  <h3 className="font-bold text-sm text-slate-900">Estado de Mensajes WhatsApp</h3>
+                  <h3 className="font-bold text-[13px] text-slate-900 truncate">Estado de Mensajes WhatsApp</h3>
                 </div>
-                <div className="flex items-center gap-6 my-auto">
-                  <div className="relative w-32 h-32 flex items-center justify-center shrink-0">
+                <div className="flex items-center gap-3 2xl:gap-4 my-auto">
+                  <div className="relative w-20 h-20 2xl:w-24 2xl:h-24 flex items-center justify-center shrink-0">
                     <svg viewBox="0 0 36 36" className="w-full h-full -rotate-90">
                       <circle cx="18" cy="18" r="14" fill="none" stroke="#F1F5F9" strokeWidth="4.5" />
                       {arcs.map((a) =>
@@ -567,11 +566,11 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
                       )}
                     </svg>
                     <div className="absolute text-center leading-tight">
-                      <div className="font-extrabold text-base text-slate-900 tabular-nums">{calc.ordenes}</div>
-                      <div className="text-[10px] text-slate-400">Órdenes</div>
+                      <div className="font-extrabold text-xs 2xl:text-sm text-slate-900 tabular-nums">{calc.ordenes}</div>
+                      <div className="text-[9px] text-slate-400">Órdenes</div>
                     </div>
                   </div>
-                  <div className="flex-1 space-y-2 text-xs tabular-nums">
+                  <div className="flex-1 min-w-0 space-y-1.5 text-[11px] tabular-nums">
                     {arcs.map((a) => (
                       <StatusRow
                         key={a.label}
@@ -588,34 +587,32 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
           })()}
         </ExpandableCard>
 
-        <ExpandableCard className="lg:col-span-6 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6 flex flex-col justify-between overflow-hidden">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3 pr-8">
-            <div className="flex items-center gap-2">
-              <div className="p-1.5 rounded-lg bg-orange-50 text-[#FF5500]">
-                <MapPin size={15} />
-              </div>
-              <h3 className="font-bold text-sm text-slate-900">Adopción por Segmento</h3>
+        <ExpandableCard className="xl:col-span-3 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-4 flex flex-col justify-between overflow-hidden">
+          <div className="flex items-center gap-2 border-b border-slate-100 pb-2.5 mb-2.5 pr-8">
+            <div className="p-1.5 rounded-lg bg-orange-50 text-[#FF5500] shrink-0">
+              <MapPin size={14} />
             </div>
+            <h3 className="font-bold text-[13px] text-slate-900 truncate">Adopción por Segmento</h3>
           </div>
 
-          <div className="space-y-4 my-auto py-2">
+          <div className="space-y-3 my-auto tabular-nums">
             <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <div className="flex items-center gap-2">
-                  <div className="p-1 rounded-lg bg-amber-50 text-amber-600">
-                    <Crown size={15} />
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <div className="p-1 rounded-md bg-amber-50 text-amber-600 shrink-0">
+                    <Crown size={13} />
                   </div>
-                  <div>
-                    <div className="text-xs font-bold text-slate-900">Alto Valor</div>
+                  <div className="leading-tight min-w-0">
+                    <div className="text-[11.5px] font-bold text-slate-900 truncate">Alto Valor</div>
                     <div className="text-[10px] text-slate-500">{calc.avTotalFmt} casos</div>
                   </div>
                 </div>
-                <div className="text-right">
-                  <div className="font-extrabold text-xs text-amber-700">{calc.avPct}%</div>
-                  <div className="text-[10px] text-slate-400">{calc.avTrackingFmt} ing. / {calc.avEnviadosFmt} env.</div>
+                <div className="text-right leading-tight shrink-0">
+                  <div className="font-extrabold text-[11.5px] text-amber-700">{calc.avPct}%</div>
+                  <div className="text-[10px] text-slate-400">{calc.avTrackingFmt} / {calc.avEnviadosFmt} env.</div>
                 </div>
               </div>
-              <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
+              <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
                 <div
                   className="h-full bg-gradient-to-r from-amber-400 to-amber-500 rounded-full transition-all duration-500"
                   style={{ width: `${calc.avBarWidth}%` }}
@@ -624,22 +621,22 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
             </div>
 
             <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <div className="flex items-center gap-2">
-                  <div className="p-1 rounded-lg bg-orange-50 text-[#FF5500]">
-                    <Gem size={15} />
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <div className="p-1 rounded-md bg-orange-50 text-[#FF5500] shrink-0">
+                    <Gem size={13} />
                   </div>
-                  <div>
-                    <div className="text-xs font-bold text-slate-900">Preferente</div>
+                  <div className="leading-tight min-w-0">
+                    <div className="text-[11.5px] font-bold text-slate-900 truncate">Preferente</div>
                     <div className="text-[10px] text-slate-500">{calc.prefTotalFmt} casos</div>
                   </div>
                 </div>
-                <div className="text-right">
-                  <div className="font-extrabold text-xs text-[#FF5500]">{calc.prefPct}%</div>
-                  <div className="text-[10px] text-slate-400">{calc.prefTrackingFmt} ing. / {calc.prefEnviadosFmt} env.</div>
+                <div className="text-right leading-tight shrink-0">
+                  <div className="font-extrabold text-[11.5px] text-[#FF5500]">{calc.prefPct}%</div>
+                  <div className="text-[10px] text-slate-400">{calc.prefTrackingFmt} / {calc.prefEnviadosFmt} env.</div>
                 </div>
               </div>
-              <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
+              <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
                 <div
                   className="h-full bg-gradient-to-r from-orange-400 to-[#FF5500] rounded-full transition-all duration-500"
                   style={{ width: `${calc.prefBarWidth}%` }}
@@ -648,11 +645,8 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
             </div>
           </div>
         </ExpandableCard>
-      </div>
 
-      {/* === SEGMENTO: COMPARATIVA DE CANALES (PRIMER INGRESO VS INGRESOS TOTALES) === */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-6">
-        <ExpandableCard className="lg:col-span-6 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6 flex flex-col justify-between overflow-hidden">
+        <ExpandableCard className="xl:col-span-3 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-4 flex flex-col justify-between overflow-hidden">
           {(() => {
             const rawSeg = calc.origenSeguimientoRaw ?? 0;
             const rawApp = calc.origenAppRaw ?? 0;
@@ -667,7 +661,7 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
                 count: calc.origenSeguimiento ?? '0',
                 pct: `${calc.origenSeguimientoPct ?? '0,0'}%`,
                 width: pctNum(rawSeg),
-                icon: <Link2 size={14} />,
+                icon: <Link2 size={13} />,
                 iconBox: 'bg-orange-50 text-[#FF5500]',
                 bar: 'bg-[#FF5500]',
                 badge: 'bg-orange-50 text-[#FF5500]',
@@ -678,7 +672,7 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
                 count: calc.origenApp ?? '0',
                 pct: `${calc.origenAppPct ?? '0,0'}%`,
                 width: pctNum(rawApp),
-                icon: <Smartphone size={14} />,
+                icon: <Smartphone size={13} />,
                 iconBox: 'bg-sky-50 text-sky-600',
                 bar: 'bg-sky-600',
                 badge: 'bg-sky-50 text-sky-700',
@@ -689,7 +683,7 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
                 count: calc.origenInvitado ?? '0',
                 pct: `${calc.origenInvitadoPct ?? '0,0'}%`,
                 width: pctNum(rawInv),
-                icon: <UserCheck size={14} />,
+                icon: <UserCheck size={13} />,
                 iconBox: 'bg-violet-50 text-violet-600',
                 bar: 'bg-violet-600',
                 badge: 'bg-violet-50 text-violet-700',
@@ -698,20 +692,20 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
 
             return (
               <>
-                <div className="flex items-center justify-between border-b border-slate-100 pb-3 pr-8">
-                  <div className="flex items-center gap-2">
-                    <div className="p-1.5 rounded-lg bg-orange-50 text-[#FF5500]">
-                      <LogIn size={15} />
+                <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5 mb-2.5 pr-8">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="p-1.5 rounded-lg bg-orange-50 text-[#FF5500] shrink-0">
+                      <LogIn size={14} />
                     </div>
-                    <h3 className="font-bold text-sm text-slate-900">Primer Ingreso por Canal</h3>
+                    <h3 className="font-bold text-[13px] text-slate-900 truncate">Primer Ingreso por Canal</h3>
                   </div>
-                  <span className="text-[11px] font-bold text-slate-500 tabular-nums">
-                    {calc.tracking} efectivos
+                  <span className="text-[10.5px] font-bold text-slate-500 tabular-nums shrink-0">
+                    {calc.tracking} <span className="hidden 2xl:inline">efectivos</span><span className="2xl:hidden">efec.</span>
                   </span>
                 </div>
 
-                <div className="space-y-3 my-auto py-2 tabular-nums">
-                  <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden flex">
+                <div className="space-y-2.5 my-auto tabular-nums">
+                  <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden flex">
                     {channels.map((ch) =>
                       ch.width > 0 ? (
                         <div
@@ -724,16 +718,16 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
                     )}
                   </div>
 
-                  <div className="space-y-2.5 pt-0.5">
+                  <div className="space-y-1.5">
                     {channels.map((ch) => (
-                      <div key={ch.key} className="flex items-center justify-between text-xs">
-                        <div className="flex items-center gap-2.5">
-                          <div className={`p-1.5 rounded-lg ${ch.iconBox}`}>{ch.icon}</div>
-                          <span className="font-semibold text-slate-800">{ch.label}</span>
+                      <div key={ch.key} className="flex items-center justify-between gap-2 text-[11.5px]">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div className={`p-1 rounded-md shrink-0 ${ch.iconBox}`}>{ch.icon}</div>
+                          <span className="font-semibold text-slate-800 truncate">{ch.label}</span>
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1.5 shrink-0">
                           <span className="font-extrabold text-slate-900">{ch.count}</span>
-                          <span className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold w-14 text-center ${ch.badge}`}>
+                          <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold w-12 text-center ${ch.badge}`}>
                             {ch.pct}
                           </span>
                         </div>
@@ -746,7 +740,7 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
           })()}
         </ExpandableCard>
 
-        <ExpandableCard className="lg:col-span-6 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6 flex flex-col justify-between overflow-hidden">
+        <ExpandableCard className="xl:col-span-3 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-4 flex flex-col justify-between overflow-hidden">
           {(() => {
             const reachSeg = calc.alcanceSeguimientoRaw ?? calc.origenSeguimientoRaw ?? 0;
             const reachApp = calc.alcanceAppRaw ?? calc.origenAppRaw ?? 0;
@@ -762,40 +756,37 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
             const bars = [
               {
                 key: 'seguimiento',
-                label: 'Link Seguimiento',
+                shortLabel: 'Seguimiento',
+                fullLabel: 'Link Seguimiento',
                 count: calc.alcanceSeguimiento ?? calc.origenSeguimiento ?? '0',
                 pct: `${calc.alcanceSeguimientoPct ?? calc.origenSeguimientoPct ?? '0,0'}%`,
-                raw: reachSeg,
                 extra: Math.max(0, reachSeg - firstSeg),
-                heightPct: reachSeg > 0 ? Math.max(12, Math.round((reachSeg / maxReach) * 100)) : 0,
-                icon: <Link2 size={13} />,
-                iconBox: 'bg-orange-50 text-[#FF5500]',
+                heightPct: reachSeg > 0 ? Math.max(14, Math.round((reachSeg / maxReach) * 100)) : 0,
+                dot: 'bg-[#FF5500]',
                 fill: 'bg-gradient-to-t from-[#FF5500] to-amber-400',
                 pctColor: 'text-[#FF5500]',
               },
               {
                 key: 'app',
-                label: 'App MiWIN',
+                shortLabel: 'App MiWIN',
+                fullLabel: 'App MiWIN',
                 count: calc.alcanceApp ?? calc.origenApp ?? '0',
                 pct: `${calc.alcanceAppPct ?? calc.origenAppPct ?? '0,0'}%`,
-                raw: reachApp,
                 extra: Math.max(0, reachApp - firstApp),
-                heightPct: reachApp > 0 ? Math.max(12, Math.round((reachApp / maxReach) * 100)) : 0,
-                icon: <Smartphone size={13} />,
-                iconBox: 'bg-sky-50 text-sky-600',
+                heightPct: reachApp > 0 ? Math.max(14, Math.round((reachApp / maxReach) * 100)) : 0,
+                dot: 'bg-sky-600',
                 fill: 'bg-gradient-to-t from-sky-600 to-cyan-400',
                 pctColor: 'text-sky-700',
               },
               {
                 key: 'invitado',
-                label: 'Modo Invitado',
+                shortLabel: 'Invitado',
+                fullLabel: 'Modo Invitado',
                 count: calc.alcanceInvitado ?? calc.origenInvitado ?? '0',
                 pct: `${calc.alcanceInvitadoPct ?? calc.origenInvitadoPct ?? '0,0'}%`,
-                raw: reachInv,
                 extra: Math.max(0, reachInv - firstInv),
-                heightPct: reachInv > 0 ? Math.max(12, Math.round((reachInv / maxReach) * 100)) : 0,
-                icon: <UserCheck size={13} />,
-                iconBox: 'bg-violet-50 text-violet-600',
+                heightPct: reachInv > 0 ? Math.max(14, Math.round((reachInv / maxReach) * 100)) : 0,
+                dot: 'bg-violet-600',
                 fill: 'bg-gradient-to-t from-violet-600 to-purple-400',
                 pctColor: 'text-violet-700',
               },
@@ -803,50 +794,46 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
 
             return (
               <>
-                <div className="flex items-center justify-between border-b border-slate-100 pb-3 pr-8">
-                  <div className="flex items-center gap-2">
-                    <div className="p-1.5 rounded-lg bg-orange-50 text-[#FF5500]">
-                      <BarChart3 size={15} />
+                <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5 mb-2.5 pr-8">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="p-1.5 rounded-lg bg-orange-50 text-[#FF5500] shrink-0">
+                      <BarChart3 size={14} />
                     </div>
-                    <h3 className="font-bold text-sm text-slate-900">Ingresos Totales por Canal</h3>
+                    <h3 className="font-bold text-[13px] text-slate-900 truncate">Ingresos Totales por Canal</h3>
                   </div>
-                  {multicanalRaw > 0 ? (
-                    <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[10.5px] font-bold tabular-nums">
+                  {multicanalRaw > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[10px] font-bold tabular-nums shrink-0">
                       {calc.ordenesMulticanal} multicanal
-                    </span>
-                  ) : (
-                    <span className="text-[11px] font-bold text-slate-500 tabular-nums">
-                      s/ingreso efectivo
                     </span>
                   )}
                 </div>
 
-                <div className="grid grid-cols-3 gap-3 sm:gap-5 pt-3 pb-1 my-auto tabular-nums">
+                <div className="grid grid-cols-3 gap-2 my-auto tabular-nums">
                   {bars.map((b) => (
-                    <div key={b.key} className="flex flex-col items-center text-center">
-                      <div className="leading-tight mb-2">
-                        <div className="text-sm font-extrabold text-slate-900">{b.count}</div>
-                        <div className={`text-[10.5px] font-bold ${b.pctColor}`}>{b.pct}</div>
+                    <div key={b.key} className="flex flex-col items-center text-center min-w-0">
+                      <div className="leading-tight mb-1.5">
+                        <div className="text-xs font-extrabold text-slate-900">{b.count}</div>
+                        <div className={`text-[10px] font-bold ${b.pctColor}`}>{b.pct}</div>
                       </div>
 
-                      <div className="w-full max-w-[68px] h-20 bg-slate-100/90 rounded-xl p-1 flex items-end overflow-hidden">
+                      <div className="w-full max-w-[48px] h-14 bg-slate-100/90 rounded-lg p-1 flex items-end overflow-hidden">
                         {b.heightPct > 0 && (
                           <div
-                            className={`w-full rounded-lg ${b.fill} transition-all duration-500`}
+                            className={`w-full rounded-md ${b.fill} transition-all duration-500`}
                             style={{ height: `${b.heightPct}%` }}
-                            title={`${b.label}: ${b.count} (${b.pct})`}
+                            title={`${b.fullLabel}: ${b.count} (${b.pct})`}
                           />
                         )}
                       </div>
 
-                      <div className="mt-2 flex items-center justify-center gap-1.5">
-                        <span className={`p-1 rounded-md ${b.iconBox}`}>{b.icon}</span>
-                        <span className="text-[11px] font-semibold text-slate-700 leading-tight">
-                          {b.label}
+                      <div className="mt-1.5 flex items-center justify-center gap-1 min-w-0">
+                        <span className={`w-2 h-2 rounded-full shrink-0 ${b.dot}`} />
+                        <span className="text-[10.5px] font-semibold text-slate-700 truncate" title={b.fullLabel}>
+                          {b.shortLabel}
                         </span>
                       </div>
 
-                      <div className="mt-0.5 text-[10px] font-medium text-slate-400">
+                      <div className="text-[9.5px] font-medium text-slate-400">
                         {b.extra > 0 ? `+${b.extra.toLocaleString('es-PE')} post-1er` : '0 post-1er'}
                       </div>
                     </div>
