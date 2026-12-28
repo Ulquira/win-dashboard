@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Filter, ClipboardList, Send, CheckCheck, MapPin,
   TrendingUp, Settings, Laptop, Crown, Gem, Award,
-  AlertTriangle, Target, LifeBuoy
+  AlertTriangle, Target, LifeBuoy, LogIn, Link2, Smartphone, UserCheck
 } from 'lucide-react';
 import { CalculatedMetrics, EvolutionPoint, PartnerRankItem } from '../types/dashboard';
 import { ExpandableCard } from '../components/ExpandableCard';
@@ -588,7 +588,102 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
           })()}
         </ExpandableCard>
 
+        {/* === SEGMENTO: PRIMER INGRESO EFECTIVO POR CANAL (SEGUIMIENTO / APP / INVITADO) === */}
         <ExpandableCard className="lg:col-span-4 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6 flex flex-col justify-between overflow-hidden">
+          {(() => {
+            const rawSeg = calc.origenSeguimientoRaw ?? 0;
+            const rawApp = calc.origenAppRaw ?? 0;
+            const rawInv = calc.origenInvitadoRaw ?? 0;
+            const rawTot = rawSeg + rawApp + rawInv;
+
+            const pctNum = (n: number) => (rawTot > 0 ? (n / rawTot) * 100 : 0);
+            const channels = [
+              {
+                key: 'seguimiento',
+                label: 'Link Seguimiento',
+                count: calc.origenSeguimiento ?? '0',
+                pct: `${calc.origenSeguimientoPct ?? '0,0'}%`,
+                width: pctNum(rawSeg),
+                icon: <Link2 size={14} />,
+                iconBox: 'bg-orange-50 text-[#FF5500]',
+                bar: 'bg-[#FF5500]',
+                badge: 'bg-orange-50 text-[#FF5500]',
+              },
+              {
+                key: 'app',
+                label: 'App MiWIN',
+                count: calc.origenApp ?? '0',
+                pct: `${calc.origenAppPct ?? '0,0'}%`,
+                width: pctNum(rawApp),
+                icon: <Smartphone size={14} />,
+                iconBox: 'bg-sky-50 text-sky-600',
+                bar: 'bg-sky-600',
+                badge: 'bg-sky-50 text-sky-700',
+              },
+              {
+                key: 'invitado',
+                label: 'Modo Invitado',
+                count: calc.origenInvitado ?? '0',
+                pct: `${calc.origenInvitadoPct ?? '0,0'}%`,
+                width: pctNum(rawInv),
+                icon: <UserCheck size={14} />,
+                iconBox: 'bg-violet-50 text-violet-600',
+                bar: 'bg-violet-600',
+                badge: 'bg-violet-50 text-violet-700',
+              },
+            ];
+
+            return (
+              <>
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3 pr-8">
+                  <div className="flex items-center gap-2">
+                    <div className="p-1.5 rounded-lg bg-orange-50 text-[#FF5500]">
+                      <LogIn size={15} />
+                    </div>
+                    <h3 className="font-bold text-sm text-slate-900">Primer Ingreso por Canal</h3>
+                  </div>
+                  <span className="text-[11px] font-bold text-slate-500 tabular-nums">
+                    {calc.tracking} efectivos
+                  </span>
+                </div>
+
+                <div className="space-y-3 my-auto py-2 tabular-nums">
+                  <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden flex">
+                    {channels.map((ch) =>
+                      ch.width > 0 ? (
+                        <div
+                          key={ch.key}
+                          className={`h-full ${ch.bar} transition-all duration-500`}
+                          style={{ width: `${ch.width}%` }}
+                          title={`${ch.label}: ${ch.count} (${ch.pct})`}
+                        />
+                      ) : null
+                    )}
+                  </div>
+
+                  <div className="space-y-2.5 pt-0.5">
+                    {channels.map((ch) => (
+                      <div key={ch.key} className="flex items-center justify-between text-xs">
+                        <div className="flex items-center gap-2.5">
+                          <div className={`p-1.5 rounded-lg ${ch.iconBox}`}>{ch.icon}</div>
+                          <span className="font-semibold text-slate-800">{ch.label}</span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-extrabold text-slate-900">{ch.count}</span>
+                          <span className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold w-14 text-center ${ch.badge}`}>
+                            {ch.pct}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </>
+            );
+          })()}
+        </ExpandableCard>
+
+        <ExpandableCard className="md:col-span-2 lg:col-span-4 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6 flex flex-col justify-between overflow-hidden">
           <div className="flex items-center justify-between border-b border-slate-100 pb-3 pr-8">
             <div className="flex items-center gap-2">
               <div className="p-1.5 rounded-lg bg-orange-50 text-[#FF5500]">
@@ -648,48 +743,11 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
             </div>
           </div>
         </ExpandableCard>
-
-        <ExpandableCard className="md:col-span-2 lg:col-span-4 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6 overflow-hidden">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-3 pr-8">
-            <div className="flex items-center gap-2">
-              <div className="p-1.5 rounded-lg bg-orange-50 text-[#FF5500]">
-                <Award size={15} />
-              </div>
-              <h3 className="font-bold text-sm text-slate-900">Ranking de Partners (CSAT)</h3>
-            </div>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs min-w-[280px]">
-              <thead>
-                <tr className="text-slate-400 border-b border-slate-100 text-[10px] font-bold uppercase tracking-wider">
-                  <th className="py-2 text-left">#</th>
-                  <th className="py-2 text-left">Partner</th>
-                  <th className="py-2 text-center">Encuestas</th>
-                  <th className="py-2 text-center">Nota (1–5)</th>
-                  <th className="py-2 text-right">CSAT</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {partners.length > 0 ? (
-                  partners.map((p) => (
-                    <PartnerRow key={p.name} rank={p.rank} name={p.name} surveys={p.surveys} score={p.score} csat={p.csat} />
-                  ))
-                ) : (
-                  <tr>
-                    <td colSpan={5} className="py-6 text-center text-slate-400 text-xs">
-                      Sin encuestas en este rango
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </ExpandableCard>
       </div>
 
-      {/* === SEGMENTO: BRECHAS DEL EMBUDO Y CUMPLIMIENTO DINÁMICO DE METAS === */}
+      {/* === SEGMENTO: BRECHAS OPERATIVAS, METAS Y RANKING CSAT === */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <ExpandableCard className="lg:col-span-7 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6 overflow-hidden">
+        <ExpandableCard className="lg:col-span-4 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6 overflow-hidden">
           {(() => {
             const toPctNum = (s?: string) => Number(String(s || '0').replace(',', '.')) || 0;
             const breachRows = [
@@ -744,13 +802,12 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
                   <h3 className="font-bold text-sm text-slate-900">Brechas Operativas</h3>
                 </div>
                 <div className="overflow-x-auto">
-                  <table className="w-full text-xs tabular-nums min-w-[340px]">
+                  <table className="w-full text-xs tabular-nums min-w-[260px]">
                     <thead>
                       <tr className="text-slate-400 border-b border-slate-100 text-[10px] font-bold uppercase tracking-wider">
                         <th className="py-2 text-left">Indicador</th>
                         <th className="py-2 text-right">Casos</th>
                         <th className="py-2 text-right">Tasa</th>
-                        <th className="py-2 pl-4 text-left w-36">Peso</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -767,14 +824,6 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
                             </span>
                             <span className="ml-1 text-[10px] text-slate-400">{b.baseLabel}</span>
                           </td>
-                          <td className="py-2.5 pl-4">
-                            <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-                              <div
-                                className={`h-full rounded-full ${b.bar}`}
-                                style={{ width: `${Math.min(100, Math.max(b.pctVal > 0 ? 4 : 0, b.pctVal))}%` }}
-                              />
-                            </div>
-                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -785,7 +834,7 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
           })()}
         </ExpandableCard>
 
-        <ExpandableCard className="lg:col-span-5 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6 flex flex-col justify-between overflow-hidden">
+        <ExpandableCard className="lg:col-span-4 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6 flex flex-col justify-between overflow-hidden">
           {(() => {
             const toPct = (s?: string) => Number(String(s || '0').replace(',', '.')) || 0;
             const whsActual = toPct(calc.whsPct);
@@ -857,6 +906,43 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
               </>
             );
           })()}
+        </ExpandableCard>
+
+        <ExpandableCard className="lg:col-span-4 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6 overflow-hidden">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-3 pr-8">
+            <div className="flex items-center gap-2">
+              <div className="p-1.5 rounded-lg bg-orange-50 text-[#FF5500]">
+                <Award size={15} />
+              </div>
+              <h3 className="font-bold text-sm text-slate-900">Ranking de Partners (CSAT)</h3>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs min-w-[260px]">
+              <thead>
+                <tr className="text-slate-400 border-b border-slate-100 text-[10px] font-bold uppercase tracking-wider">
+                  <th className="py-2 text-left">#</th>
+                  <th className="py-2 text-left">Partner</th>
+                  <th className="py-2 text-center">Encuestas</th>
+                  <th className="py-2 text-center">Nota (1–5)</th>
+                  <th className="py-2 text-right">CSAT</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {partners.length > 0 ? (
+                  partners.map((p) => (
+                    <PartnerRow key={p.name} rank={p.rank} name={p.name} surveys={p.surveys} score={p.score} csat={p.csat} />
+                  ))
+                ) : (
+                  <tr>
+                    <td colSpan={5} className="py-6 text-center text-slate-400 text-xs">
+                      Sin encuestas en este rango
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         </ExpandableCard>
       </div>
     </div>

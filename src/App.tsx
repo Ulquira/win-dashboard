@@ -712,6 +712,9 @@ export default function App() {
         failed: 0,
         no_enviado: 0,
         tracking: 0,
+        origen_seguimiento: 0,
+        origen_app: 0,
+        origen_invitado: 0,
         sos_soporte: 0,
         autogestionados: 0,
         reprogramaciones: 0,
@@ -734,6 +737,9 @@ export default function App() {
       day.failed += Number(r.failed || 0);
       day.no_enviado += Number(r.no_enviado || 0);
       day.tracking += trk;
+      day.origen_seguimiento += Number(r.origen_seguimiento || 0);
+      day.origen_app += Number(r.origen_app || 0);
+      day.origen_invitado += Number(r.origen_invitado || 0);
       day.sos_soporte += Number(r.sos_soporte || 0);
       day.autogestionados += Number(r.autogestionados || 0);
       day.reprogramaciones += Number(r.reprogramaciones || 0);
@@ -795,6 +801,9 @@ export default function App() {
         whs_failed: acc.whs_failed + Number(row.failed || 0),
         whs_no_enviado: acc.whs_no_enviado + Number(row.no_enviado || 0),
         ingreso_tracking: acc.ingreso_tracking + Number(row.tracking || 0),
+        origen_seguimiento: (acc.origen_seguimiento || 0) + Number(row.origen_seguimiento || 0),
+        origen_app: (acc.origen_app || 0) + Number(row.origen_app || 0),
+        origen_invitado: (acc.origen_invitado || 0) + Number(row.origen_invitado || 0),
         sos_soporte: acc.sos_soporte + Number(row.sos_soporte || 0),
         autogestionados: acc.autogestionados + Number(row.autogestionados || 0),
         reprogramaciones: acc.reprogramaciones + Number(row.reprogramaciones || 0),
@@ -819,6 +828,9 @@ export default function App() {
         whs_failed: 0,
         whs_no_enviado: 0,
         ingreso_tracking: 0,
+        origen_seguimiento: 0,
+        origen_app: 0,
+        origen_invitado: 0,
         sos_soporte: 0,
         autogestionados: 0,
         reprogramaciones: 0,
@@ -836,7 +848,17 @@ export default function App() {
       }
     );
 
-    const encuestasByService: any[] = dashData.encuestasByService || [];
+    const hasOrigenBreakdown = activeRows.some(
+      (r) =>
+        r.origen_seguimiento !== undefined ||
+        r.origen_app !== undefined ||
+        r.origen_invitado !== undefined
+    );
+    if (!hasOrigenBreakdown && computedKpis.ingreso_tracking > 0) {
+      computedKpis.origen_seguimiento = computedKpis.ingreso_tracking;
+    }
+
+    const encuestasByService: any[] = dashData.encuestasByService || [];4
     let filteredPartners: PartnerRankItem[] = allPartners;
 
     if (!isFiltering && dashData.kpis) {
@@ -926,6 +948,10 @@ export default function App() {
     const failed = Number(kpis?.whs_failed || 0);
     const noEnviado = Number(kpis?.whs_no_enviado || 0);
     const tracking = Number(kpis?.ingreso_tracking || 0);
+    const origenSeg = Number(kpis?.origen_seguimiento || 0);
+    const origenApp = Number(kpis?.origen_app || 0);
+    const origenInv = Number(kpis?.origen_invitado || 0);
+    const totalOrigen = origenSeg + origenApp + origenInv;
     const sos = Number(kpis?.sos_soporte || 0);
     const autogestion =
       kpis?.autogestionados !== undefined
@@ -961,6 +987,15 @@ export default function App() {
       tracking: fmt(tracking),
       trackPct: pct(tracking, enviados),
       trackOverReadPct: pct(tracking, leidos),
+      origenSeguimiento: fmt(origenSeg),
+      origenSeguimientoPct: pct(origenSeg, totalOrigen),
+      origenSeguimientoRaw: origenSeg,
+      origenApp: fmt(origenApp),
+      origenAppPct: pct(origenApp, totalOrigen),
+      origenAppRaw: origenApp,
+      origenInvitado: fmt(origenInv),
+      origenInvitadoPct: pct(origenInv, totalOrigen),
+      origenInvitadoRaw: origenInv,
       sosCount: fmt(sos),
       sosOverEnvPct: pct(sos, enviados),
       sosOverTrackPct: pct(sos, tracking),

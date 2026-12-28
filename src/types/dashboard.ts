@@ -73,6 +73,9 @@ export interface KpiData {
   whs_failed: number;
   whs_no_enviado: number;
   ingreso_tracking: number;
+  origen_seguimiento?: number;  
+  origen_app?: number;
+  origen_invitado?: number;
   sos_soporte?: number;
   autogestionados?: number;
   reprogramaciones: number;
@@ -146,6 +149,15 @@ export interface CalculatedMetrics {
   tracking: string;
   trackPct: string;
   trackOverReadPct: string;
+  origenSeguimiento?: string;
+  origenSeguimientoPct?: string;
+  origenSeguimientoRaw?: number;
+  origenApp?: string;
+  origenAppPct?: string;
+  origenAppRaw?: number;
+  origenInvitado?: string;
+  origenInvitadoPct?: string;
+  origenInvitadoRaw?: number;
   sosCount: string;
   sosOverEnvPct: string;
   sosOverTrackPct: string;
