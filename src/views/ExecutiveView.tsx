@@ -650,6 +650,214 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
         </ExpandableCard>
       </div>
 
+      {/* === SEGMENTO: COMPARATIVA DE CANALES (PRIMER INGRESO VS INGRESOS TOTALES) === */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-6">
+        <ExpandableCard className="lg:col-span-6 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6 flex flex-col justify-between overflow-hidden">
+          {(() => {
+            const rawSeg = calc.origenSeguimientoRaw ?? 0;
+            const rawApp = calc.origenAppRaw ?? 0;
+            const rawInv = calc.origenInvitadoRaw ?? 0;
+            const rawTot = rawSeg + rawApp + rawInv;
+
+            const pctNum = (n: number) => (rawTot > 0 ? (n / rawTot) * 100 : 0);
+            const channels = [
+              {
+                key: 'seguimiento',
+                label: 'Link Seguimiento',
+                count: calc.origenSeguimiento ?? '0',
+                pct: `${calc.origenSeguimientoPct ?? '0,0'}%`,
+                width: pctNum(rawSeg),
+                icon: <Link2 size={14} />,
+                iconBox: 'bg-orange-50 text-[#FF5500]',
+                bar: 'bg-[#FF5500]',
+                badge: 'bg-orange-50 text-[#FF5500]',
+              },
+              {
+                key: 'app',
+                label: 'App MiWIN',
+                count: calc.origenApp ?? '0',
+                pct: `${calc.origenAppPct ?? '0,0'}%`,
+                width: pctNum(rawApp),
+                icon: <Smartphone size={14} />,
+                iconBox: 'bg-sky-50 text-sky-600',
+                bar: 'bg-sky-600',
+                badge: 'bg-sky-50 text-sky-700',
+              },
+              {
+                key: 'invitado',
+                label: 'Modo Invitado',
+                count: calc.origenInvitado ?? '0',
+                pct: `${calc.origenInvitadoPct ?? '0,0'}%`,
+                width: pctNum(rawInv),
+                icon: <UserCheck size={14} />,
+                iconBox: 'bg-violet-50 text-violet-600',
+                bar: 'bg-violet-600',
+                badge: 'bg-violet-50 text-violet-700',
+              },
+            ];
+
+            return (
+              <>
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3 pr-8">
+                  <div className="flex items-center gap-2">
+                    <div className="p-1.5 rounded-lg bg-orange-50 text-[#FF5500]">
+                      <LogIn size={15} />
+                    </div>
+                    <h3 className="font-bold text-sm text-slate-900">Primer Ingreso por Canal</h3>
+                  </div>
+                  <span className="text-[11px] font-bold text-slate-500 tabular-nums">
+                    {calc.tracking} efectivos
+                  </span>
+                </div>
+
+                <div className="space-y-3 my-auto py-2 tabular-nums">
+                  <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden flex">
+                    {channels.map((ch) =>
+                      ch.width > 0 ? (
+                        <div
+                          key={ch.key}
+                          className={`h-full ${ch.bar} transition-all duration-500`}
+                          style={{ width: `${ch.width}%` }}
+                          title={`${ch.label}: ${ch.count} (${ch.pct})`}
+                        />
+                      ) : null
+                    )}
+                  </div>
+
+                  <div className="space-y-2.5 pt-0.5">
+                    {channels.map((ch) => (
+                      <div key={ch.key} className="flex items-center justify-between text-xs">
+                        <div className="flex items-center gap-2.5">
+                          <div className={`p-1.5 rounded-lg ${ch.iconBox}`}>{ch.icon}</div>
+                          <span className="font-semibold text-slate-800">{ch.label}</span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-extrabold text-slate-900">{ch.count}</span>
+                          <span className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold w-14 text-center ${ch.badge}`}>
+                            {ch.pct}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </>
+            );
+          })()}
+        </ExpandableCard>
+
+        <ExpandableCard className="lg:col-span-6 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6 flex flex-col justify-between overflow-hidden">
+          {(() => {
+            const reachSeg = calc.alcanceSeguimientoRaw ?? calc.origenSeguimientoRaw ?? 0;
+            const reachApp = calc.alcanceAppRaw ?? calc.origenAppRaw ?? 0;
+            const reachInv = calc.alcanceInvitadoRaw ?? calc.origenInvitadoRaw ?? 0;
+
+            const firstSeg = calc.origenSeguimientoRaw ?? 0;
+            const firstApp = calc.origenAppRaw ?? 0;
+            const firstInv = calc.origenInvitadoRaw ?? 0;
+
+            const maxReach = Math.max(1, reachSeg, reachApp, reachInv);
+            const multicanalRaw = calc.ordenesMulticanalRaw ?? 0;
+
+            const bars = [
+              {
+                key: 'seguimiento',
+                label: 'Link Seguimiento',
+                count: calc.alcanceSeguimiento ?? calc.origenSeguimiento ?? '0',
+                pct: `${calc.alcanceSeguimientoPct ?? calc.origenSeguimientoPct ?? '0,0'}%`,
+                raw: reachSeg,
+                extra: Math.max(0, reachSeg - firstSeg),
+                heightPct: reachSeg > 0 ? Math.max(12, Math.round((reachSeg / maxReach) * 100)) : 0,
+                icon: <Link2 size={13} />,
+                iconBox: 'bg-orange-50 text-[#FF5500]',
+                fill: 'bg-gradient-to-t from-[#FF5500] to-amber-400',
+                pctColor: 'text-[#FF5500]',
+              },
+              {
+                key: 'app',
+                label: 'App MiWIN',
+                count: calc.alcanceApp ?? calc.origenApp ?? '0',
+                pct: `${calc.alcanceAppPct ?? calc.origenAppPct ?? '0,0'}%`,
+                raw: reachApp,
+                extra: Math.max(0, reachApp - firstApp),
+                heightPct: reachApp > 0 ? Math.max(12, Math.round((reachApp / maxReach) * 100)) : 0,
+                icon: <Smartphone size={13} />,
+                iconBox: 'bg-sky-50 text-sky-600',
+                fill: 'bg-gradient-to-t from-sky-600 to-cyan-400',
+                pctColor: 'text-sky-700',
+              },
+              {
+                key: 'invitado',
+                label: 'Modo Invitado',
+                count: calc.alcanceInvitado ?? calc.origenInvitado ?? '0',
+                pct: `${calc.alcanceInvitadoPct ?? calc.origenInvitadoPct ?? '0,0'}%`,
+                raw: reachInv,
+                extra: Math.max(0, reachInv - firstInv),
+                heightPct: reachInv > 0 ? Math.max(12, Math.round((reachInv / maxReach) * 100)) : 0,
+                icon: <UserCheck size={13} />,
+                iconBox: 'bg-violet-50 text-violet-600',
+                fill: 'bg-gradient-to-t from-violet-600 to-purple-400',
+                pctColor: 'text-violet-700',
+              },
+            ];
+
+            return (
+              <>
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3 pr-8">
+                  <div className="flex items-center gap-2">
+                    <div className="p-1.5 rounded-lg bg-orange-50 text-[#FF5500]">
+                      <BarChart3 size={15} />
+                    </div>
+                    <h3 className="font-bold text-sm text-slate-900">Ingresos Totales por Canal</h3>
+                  </div>
+                  {multicanalRaw > 0 ? (
+                    <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[10.5px] font-bold tabular-nums">
+                      {calc.ordenesMulticanal} multicanal
+                    </span>
+                  ) : (
+                    <span className="text-[11px] font-bold text-slate-500 tabular-nums">
+                      s/ingreso efectivo
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-3 gap-3 sm:gap-5 pt-3 pb-1 my-auto tabular-nums">
+                  {bars.map((b) => (
+                    <div key={b.key} className="flex flex-col items-center text-center">
+                      <div className="leading-tight mb-2">
+                        <div className="text-sm font-extrabold text-slate-900">{b.count}</div>
+                        <div className={`text-[10.5px] font-bold ${b.pctColor}`}>{b.pct}</div>
+                      </div>
+
+                      <div className="w-full max-w-[68px] h-20 bg-slate-100/90 rounded-xl p-1 flex items-end overflow-hidden">
+                        {b.heightPct > 0 && (
+                          <div
+                            className={`w-full rounded-lg ${b.fill} transition-all duration-500`}
+                            style={{ height: `${b.heightPct}%` }}
+                            title={`${b.label}: ${b.count} (${b.pct})`}
+                          />
+                        )}
+                      </div>
+
+                      <div className="mt-2 flex items-center justify-center gap-1.5">
+                        <span className={`p-1 rounded-md ${b.iconBox}`}>{b.icon}</span>
+                        <span className="text-[11px] font-semibold text-slate-700 leading-tight">
+                          {b.label}
+                        </span>
+                      </div>
+
+                      <div className="mt-0.5 text-[10px] font-medium text-slate-400">
+                        {b.extra > 0 ? `+${b.extra.toLocaleString('es-PE')} post-1er` : '0 post-1er'}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </>
+            );
+          })()}
+        </ExpandableCard>
+      </div>
+
       {/* === SEGMENTO: BRECHAS OPERATIVAS, METAS Y RANKING CSAT === */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <ExpandableCard className="lg:col-span-4 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6 overflow-hidden">
