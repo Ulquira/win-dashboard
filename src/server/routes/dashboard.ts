@@ -95,8 +95,8 @@ router.get('/dashboard', async (req: Request, res: Response) => {
   } = req.query as Record<string, string>;
   const service = enforceRoleServiceScope(req, rawService);
 
-  // Clave v5 con atribución de primer ingreso efectivo por canal (seguimiento / app / invitado)
-  const cacheKey = `dash_v5_${startDate}_${endDate}_${service}_${zone}`;
+  // Clave v6 con primer ingreso + ingresos totales por canal (seguimiento / app / invitado)
+  const cacheKey = `dash_v6_${startDate}_${endDate}_${service}_${zone}`;
 
   try {
     const responsePayload = await withSingleFlightSwr(
@@ -337,15 +337,25 @@ router.get('/dashboard', async (req: Request, res: Response) => {
                      AND l.token = ${tokenJoinProbeSql}
                     WHERE ${effectiveEventSql}
                   ),
-                  primer_ingreso AS (
+                  logs_orden AS (
                     SELECT
                       orden_id,
-                      origen,
+                      LOWER(TRIM(COALESCE(origen, 'seguimiento'))) AS canal,
                       ROW_NUMBER() OVER (
                         PARTITION BY orden_id
                         ORDER BY ts ASC, id ASC
                       ) AS rn
                     FROM logs_efectivos
+                  ),
+                  resumen_orden AS (
+                    SELECT
+                      orden_id,
+                      MAX(CASE WHEN rn = 1 THEN canal END) AS primer_canal,
+                      MAX(CASE WHEN canal NOT IN ('invitado', 'app') THEN 1 ELSE 0 END) AS uso_seguimiento,
+                      MAX(CASE WHEN canal = 'app' THEN 1 ELSE 0 END) AS uso_app,
+                      MAX(CASE WHEN canal = 'invitado' THEN 1 ELSE 0 END) AS uso_invitado
+                    FROM logs_orden
+                    GROUP BY orden_id
                   )
                   SELECT
                     o.raw_date,
@@ -357,12 +367,16 @@ router.get('/dashboard', async (req: Request, res: Response) => {
                     SUM(CASE WHEN o.es_av = 1 THEN 1 ELSE 0 END) AS av_tracking_efectivo,
                     SUM(CASE WHEN o.es_av = 0 THEN 1 ELSE 0 END) AS pref_tracking_efectivo,
                     SUM(CASE WHEN o.es_read = 1 THEN 1 ELSE 0 END) AS leidos_con_tracking_efectivo,
-                    SUM(CASE WHEN LOWER(TRIM(COALESCE(p.origen, 'seguimiento'))) = 'invitado' THEN 1 ELSE 0 END) AS origen_invitado,
-                    SUM(CASE WHEN LOWER(TRIM(COALESCE(p.origen, 'seguimiento'))) = 'app' THEN 1 ELSE 0 END) AS origen_app,
-                    SUM(CASE WHEN LOWER(TRIM(COALESCE(p.origen, 'seguimiento'))) NOT IN ('invitado', 'app') THEN 1 ELSE 0 END) AS origen_seguimiento
+                    SUM(CASE WHEN p.primer_canal = 'invitado' THEN 1 ELSE 0 END) AS origen_invitado,
+                    SUM(CASE WHEN p.primer_canal = 'app' THEN 1 ELSE 0 END) AS origen_app,
+                    SUM(CASE WHEN p.primer_canal NOT IN ('invitado', 'app') THEN 1 ELSE 0 END) AS origen_seguimiento,
+                    SUM(p.uso_invitado) AS alcance_invitado,
+                    SUM(p.uso_app) AS alcance_app,
+                    SUM(p.uso_seguimiento) AS alcance_seguimiento,
+                    SUM(CASE WHEN (p.uso_seguimiento + p.uso_app + p.uso_invitado) > 1 THEN 1 ELSE 0 END) AS ordenes_multicanal
                   FROM ordenes_rango o
-                  INNER JOIN primer_ingreso p
-                    ON p.orden_id = o.orden_id AND p.rn = 1
+                  INNER JOIN resumen_orden p
+                    ON p.orden_id = o.orden_id
                   GROUP BY
                     o.raw_date,
                     o.estado_ot,
@@ -451,6 +465,10 @@ router.get('/dashboard', async (req: Request, res: Response) => {
               origen_seguimiento: 0,
               origen_app: 0,
               origen_invitado: 0,
+              alcance_seguimiento: 0,
+              alcance_app: 0,
+              alcance_invitado: 0,
+              ordenes_multicanal: 0,
             };
             cur.tracking_efectivo += Number(orow.tracking_efectivo || 0);
             cur.autogestionados_efectivos += Number(orow.autogestionados_efectivos || 0);
@@ -460,6 +478,10 @@ router.get('/dashboard', async (req: Request, res: Response) => {
             cur.origen_seguimiento += Number(orow.origen_seguimiento || 0);
             cur.origen_app += Number(orow.origen_app || 0);
             cur.origen_invitado += Number(orow.origen_invitado || 0);
+            cur.alcance_seguimiento += Number(orow.alcance_seguimiento || 0);
+            cur.alcance_app += Number(orow.alcance_app || 0);
+            cur.alcance_invitado += Number(orow.alcance_invitado || 0);
+            cur.ordenes_multicanal += Number(orow.ordenes_multicanal || 0);
             origenMap.set(bKey, cur);
           }
         }
@@ -485,10 +507,18 @@ router.get('/dashboard', async (req: Request, res: Response) => {
             r.origen_seguimiento = Number(orig?.origen_seguimiento || 0);
             r.origen_app = Number(orig?.origen_app || 0);
             r.origen_invitado = Number(orig?.origen_invitado || 0);
+            r.alcance_seguimiento = Number(orig?.alcance_seguimiento || 0);
+            r.alcance_app = Number(orig?.alcance_app || 0);
+            r.alcance_invitado = Number(orig?.alcance_invitado || 0);
+            r.ordenes_multicanal = Number(orig?.ordenes_multicanal || 0);
           } else {
             r.origen_seguimiento = Number(r.tracking || 0);
             r.origen_app = 0;
             r.origen_invitado = 0;
+            r.alcance_seguimiento = Number(r.tracking || 0);
+            r.alcance_app = 0;
+            r.alcance_invitado = 0;
+            r.ordenes_multicanal = 0;
           }
 
           const tot = Number(r.total || 0);
@@ -511,6 +541,10 @@ router.get('/dashboard', async (req: Request, res: Response) => {
             origen_seguimiento: 0,
             origen_app: 0,
             origen_invitado: 0,
+            alcance_seguimiento: 0,
+            alcance_app: 0,
+            alcance_invitado: 0,
+            ordenes_multicanal: 0,
             sos_soporte: 0,
             autogestionados: 0,
             reprogramaciones: 0,
@@ -536,6 +570,10 @@ router.get('/dashboard', async (req: Request, res: Response) => {
           day.origen_seguimiento += Number(r.origen_seguimiento || 0);
           day.origen_app += Number(r.origen_app || 0);
           day.origen_invitado += Number(r.origen_invitado || 0);
+          day.alcance_seguimiento += Number(r.alcance_seguimiento || 0);
+          day.alcance_app += Number(r.alcance_app || 0);
+          day.alcance_invitado += Number(r.alcance_invitado || 0);
+          day.ordenes_multicanal += Number(r.ordenes_multicanal || 0);
           day.sos_soporte += Number(r.sos_soporte || 0);
           day.autogestionados += Number(r.autogestionados || 0);
           day.reprogramaciones += Number(r.reprogramaciones || 0);
@@ -595,6 +633,10 @@ router.get('/dashboard', async (req: Request, res: Response) => {
             origen_seguimiento: acc.origen_seguimiento + Number(row.origen_seguimiento || 0),
             origen_app: acc.origen_app + Number(row.origen_app || 0),
             origen_invitado: acc.origen_invitado + Number(row.origen_invitado || 0),
+            alcance_seguimiento: acc.alcance_seguimiento + Number(row.alcance_seguimiento || 0),
+            alcance_app: acc.alcance_app + Number(row.alcance_app || 0),
+            alcance_invitado: acc.alcance_invitado + Number(row.alcance_invitado || 0),
+            ordenes_multicanal: acc.ordenes_multicanal + Number(row.ordenes_multicanal || 0),
             sos_soporte: acc.sos_soporte + Number(row.sos_soporte || 0),
             autogestionados: acc.autogestionados + Number(row.autogestionados || 0),
             reprogramaciones: acc.reprogramaciones + Number(row.reprogramaciones || 0),
@@ -622,6 +664,10 @@ router.get('/dashboard', async (req: Request, res: Response) => {
             origen_seguimiento: 0,
             origen_app: 0,
             origen_invitado: 0,
+            alcance_seguimiento: 0,
+            alcance_app: 0,
+            alcance_invitado: 0,
+            ordenes_multicanal: 0,
             sos_soporte: 0,
             autogestionados: 0,
             reprogramaciones: 0,

@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Filter, ClipboardList, Send, CheckCheck, MapPin,
   TrendingUp, Settings, Laptop, Crown, Gem, Award,
-  AlertTriangle, Target, LifeBuoy, LogIn, Link2, Smartphone, UserCheck
+  AlertTriangle, Target, LifeBuoy, LogIn, Link2, Smartphone, UserCheck, BarChart3
 } from 'lucide-react';
 import { CalculatedMetrics, EvolutionPoint, PartnerRankItem } from '../types/dashboard';
 import { ExpandableCard } from '../components/ExpandableCard';
@@ -503,9 +503,9 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
         </ExpandableCard>
       </div>
 
-      {/* FILA 2: DISTRIBUCIÓN ESTADO + SEGMENTOS + RANKING PARTNERS */}
+      {/* FILA 2: ESTADO DE MENSAJES WHATSAPP + ADOPCIÓN POR SEGMENTO */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-6">
-        <ExpandableCard className="lg:col-span-4 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6 overflow-hidden">
+        <ExpandableCard className="lg:col-span-6 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6 overflow-hidden">
           {(() => {
             // === SEGMENTO: DONA DINÁMICA PROPORCIONAL SOBRE UNIVERSO DE MENSAJES ===
             const toInt = (v?: string) => Number(String(v || '0').replace(/[^0-9]/g, '')) || 0;
@@ -588,102 +588,7 @@ export function ExecutiveView({ calc, evolution, partners }: ExecutiveViewProps)
           })()}
         </ExpandableCard>
 
-        {/* === SEGMENTO: PRIMER INGRESO EFECTIVO POR CANAL (SEGUIMIENTO / APP / INVITADO) === */}
-        <ExpandableCard className="lg:col-span-4 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6 flex flex-col justify-between overflow-hidden">
-          {(() => {
-            const rawSeg = calc.origenSeguimientoRaw ?? 0;
-            const rawApp = calc.origenAppRaw ?? 0;
-            const rawInv = calc.origenInvitadoRaw ?? 0;
-            const rawTot = rawSeg + rawApp + rawInv;
-
-            const pctNum = (n: number) => (rawTot > 0 ? (n / rawTot) * 100 : 0);
-            const channels = [
-              {
-                key: 'seguimiento',
-                label: 'Link Seguimiento',
-                count: calc.origenSeguimiento ?? '0',
-                pct: `${calc.origenSeguimientoPct ?? '0,0'}%`,
-                width: pctNum(rawSeg),
-                icon: <Link2 size={14} />,
-                iconBox: 'bg-orange-50 text-[#FF5500]',
-                bar: 'bg-[#FF5500]',
-                badge: 'bg-orange-50 text-[#FF5500]',
-              },
-              {
-                key: 'app',
-                label: 'App MiWIN',
-                count: calc.origenApp ?? '0',
-                pct: `${calc.origenAppPct ?? '0,0'}%`,
-                width: pctNum(rawApp),
-                icon: <Smartphone size={14} />,
-                iconBox: 'bg-sky-50 text-sky-600',
-                bar: 'bg-sky-600',
-                badge: 'bg-sky-50 text-sky-700',
-              },
-              {
-                key: 'invitado',
-                label: 'Modo Invitado',
-                count: calc.origenInvitado ?? '0',
-                pct: `${calc.origenInvitadoPct ?? '0,0'}%`,
-                width: pctNum(rawInv),
-                icon: <UserCheck size={14} />,
-                iconBox: 'bg-violet-50 text-violet-600',
-                bar: 'bg-violet-600',
-                badge: 'bg-violet-50 text-violet-700',
-              },
-            ];
-
-            return (
-              <>
-                <div className="flex items-center justify-between border-b border-slate-100 pb-3 pr-8">
-                  <div className="flex items-center gap-2">
-                    <div className="p-1.5 rounded-lg bg-orange-50 text-[#FF5500]">
-                      <LogIn size={15} />
-                    </div>
-                    <h3 className="font-bold text-sm text-slate-900">Primer Ingreso por Canal</h3>
-                  </div>
-                  <span className="text-[11px] font-bold text-slate-500 tabular-nums">
-                    {calc.tracking} efectivos
-                  </span>
-                </div>
-
-                <div className="space-y-3 my-auto py-2 tabular-nums">
-                  <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden flex">
-                    {channels.map((ch) =>
-                      ch.width > 0 ? (
-                        <div
-                          key={ch.key}
-                          className={`h-full ${ch.bar} transition-all duration-500`}
-                          style={{ width: `${ch.width}%` }}
-                          title={`${ch.label}: ${ch.count} (${ch.pct})`}
-                        />
-                      ) : null
-                    )}
-                  </div>
-
-                  <div className="space-y-2.5 pt-0.5">
-                    {channels.map((ch) => (
-                      <div key={ch.key} className="flex items-center justify-between text-xs">
-                        <div className="flex items-center gap-2.5">
-                          <div className={`p-1.5 rounded-lg ${ch.iconBox}`}>{ch.icon}</div>
-                          <span className="font-semibold text-slate-800">{ch.label}</span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-extrabold text-slate-900">{ch.count}</span>
-                          <span className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold w-14 text-center ${ch.badge}`}>
-                            {ch.pct}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </>
-            );
-          })()}
-        </ExpandableCard>
-
-        <ExpandableCard className="md:col-span-2 lg:col-span-4 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6 flex flex-col justify-between overflow-hidden">
+        <ExpandableCard className="lg:col-span-6 bg-white border border-slate-100 rounded-2xl shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] p-5 sm:p-6 flex flex-col justify-between overflow-hidden">
           <div className="flex items-center justify-between border-b border-slate-100 pb-3 pr-8">
             <div className="flex items-center gap-2">
               <div className="p-1.5 rounded-lg bg-orange-50 text-[#FF5500]">

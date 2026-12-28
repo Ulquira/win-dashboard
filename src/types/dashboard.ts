@@ -76,6 +76,10 @@ export interface KpiData {
   origen_seguimiento?: number;  
   origen_app?: number;
   origen_invitado?: number;
+  alcance_seguimiento?: number;
+  alcance_app?: number;
+  alcance_invitado?: number;
+  ordenes_multicanal?: number;
   sos_soporte?: number;
   autogestionados?: number;
   reprogramaciones: number;
@@ -158,6 +162,17 @@ export interface CalculatedMetrics {
   origenInvitado?: string;
   origenInvitadoPct?: string;
   origenInvitadoRaw?: number;
+  alcanceSeguimiento?: string;
+  alcanceSeguimientoPct?: string;
+  alcanceSeguimientoRaw?: number;
+  alcanceApp?: string;
+  alcanceAppPct?: string;
+  alcanceAppRaw?: number;
+  alcanceInvitado?: string;
+  alcanceInvitadoPct?: string;
+  alcanceInvitadoRaw?: number;
+  ordenesMulticanal?: string;
+  ordenesMulticanalRaw?: number;
   sosCount: string;
   sosOverEnvPct: string;
   sosOverTrackPct: string;

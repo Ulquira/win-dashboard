@@ -715,6 +715,10 @@ export default function App() {
         origen_seguimiento: 0,
         origen_app: 0,
         origen_invitado: 0,
+        alcance_seguimiento: 0,
+        alcance_app: 0,
+        alcance_invitado: 0,
+        ordenes_multicanal: 0,
         sos_soporte: 0,
         autogestionados: 0,
         reprogramaciones: 0,
@@ -740,6 +744,10 @@ export default function App() {
       day.origen_seguimiento += Number(r.origen_seguimiento || 0);
       day.origen_app += Number(r.origen_app || 0);
       day.origen_invitado += Number(r.origen_invitado || 0);
+      day.alcance_seguimiento += Number(r.alcance_seguimiento || 0);
+      day.alcance_app += Number(r.alcance_app || 0);
+      day.alcance_invitado += Number(r.alcance_invitado || 0);
+      day.ordenes_multicanal += Number(r.ordenes_multicanal || 0);
       day.sos_soporte += Number(r.sos_soporte || 0);
       day.autogestionados += Number(r.autogestionados || 0);
       day.reprogramaciones += Number(r.reprogramaciones || 0);
@@ -804,6 +812,10 @@ export default function App() {
         origen_seguimiento: (acc.origen_seguimiento || 0) + Number(row.origen_seguimiento || 0),
         origen_app: (acc.origen_app || 0) + Number(row.origen_app || 0),
         origen_invitado: (acc.origen_invitado || 0) + Number(row.origen_invitado || 0),
+        alcance_seguimiento: (acc.alcance_seguimiento || 0) + Number(row.alcance_seguimiento || 0),
+        alcance_app: (acc.alcance_app || 0) + Number(row.alcance_app || 0),
+        alcance_invitado: (acc.alcance_invitado || 0) + Number(row.alcance_invitado || 0),
+        ordenes_multicanal: (acc.ordenes_multicanal || 0) + Number(row.ordenes_multicanal || 0),
         sos_soporte: acc.sos_soporte + Number(row.sos_soporte || 0),
         autogestionados: acc.autogestionados + Number(row.autogestionados || 0),
         reprogramaciones: acc.reprogramaciones + Number(row.reprogramaciones || 0),
@@ -831,6 +843,10 @@ export default function App() {
         origen_seguimiento: 0,
         origen_app: 0,
         origen_invitado: 0,
+        alcance_seguimiento: 0,
+        alcance_app: 0,
+        alcance_invitado: 0,
+        ordenes_multicanal: 0,
         sos_soporte: 0,
         autogestionados: 0,
         reprogramaciones: 0,
@@ -858,7 +874,19 @@ export default function App() {
       computedKpis.origen_seguimiento = computedKpis.ingreso_tracking;
     }
 
-    const encuestasByService: any[] = dashData.encuestasByService || [];4
+    const hasAlcanceBreakdown = activeRows.some(
+      (r) =>
+        r.alcance_seguimiento !== undefined ||
+        r.alcance_app !== undefined ||
+        r.alcance_invitado !== undefined
+    );
+    if (!hasAlcanceBreakdown) {
+      computedKpis.alcance_seguimiento = computedKpis.origen_seguimiento || 0;
+      computedKpis.alcance_app = computedKpis.origen_app || 0;
+      computedKpis.alcance_invitado = computedKpis.origen_invitado || 0;
+    }
+
+    const encuestasByService: any[] = dashData.encuestasByService || [];
     let filteredPartners: PartnerRankItem[] = allPartners;
 
     if (!isFiltering && dashData.kpis) {
@@ -952,6 +980,10 @@ export default function App() {
     const origenApp = Number(kpis?.origen_app || 0);
     const origenInv = Number(kpis?.origen_invitado || 0);
     const totalOrigen = origenSeg + origenApp + origenInv;
+    const alcanceSeg = Math.max(origenSeg, Number(kpis?.alcance_seguimiento ?? origenSeg));
+    const alcanceApp = Math.max(origenApp, Number(kpis?.alcance_app ?? origenApp));
+    const alcanceInv = Math.max(origenInv, Number(kpis?.alcance_invitado ?? origenInv));
+    const multicanal = Number(kpis?.ordenes_multicanal || 0);
     const sos = Number(kpis?.sos_soporte || 0);
     const autogestion =
       kpis?.autogestionados !== undefined
@@ -996,6 +1028,17 @@ export default function App() {
       origenInvitado: fmt(origenInv),
       origenInvitadoPct: pct(origenInv, totalOrigen),
       origenInvitadoRaw: origenInv,
+      alcanceSeguimiento: fmt(alcanceSeg),
+      alcanceSeguimientoPct: pct(alcanceSeg, tracking),
+      alcanceSeguimientoRaw: alcanceSeg,
+      alcanceApp: fmt(alcanceApp),
+      alcanceAppPct: pct(alcanceApp, tracking),
+      alcanceAppRaw: alcanceApp,
+      alcanceInvitado: fmt(alcanceInv),
+      alcanceInvitadoPct: pct(alcanceInv, tracking),
+      alcanceInvitadoRaw: alcanceInv,
+      ordenesMulticanal: fmt(multicanal),
+      ordenesMulticanalRaw: multicanal,
       sosCount: fmt(sos),
       sosOverEnvPct: pct(sos, enviados),
       sosOverTrackPct: pct(sos, tracking),
