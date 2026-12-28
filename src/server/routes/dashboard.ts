@@ -22,64 +22,67 @@ const router = Router();
 interface LogsTrakingMeta {
   ready: boolean;
   tableName: string;
-  hasOrigen: boolean;
-  hasDetalles: boolean;
-  tokenCollation: string | null;
+  ordenIdCol: string;
+  idCol: string;
+  tsCol: string;
+  eventoCol: string;
+  origenCol: string | null;
+  detallesCol: string | null;
 }
 
 let logsTrakingMetaCache: LogsTrakingMeta | null = null;
 
 async function ensureLogsTrakingMeta(): Promise<LogsTrakingMeta> {
-  if (logsTrakingMetaCache) return logsTrakingMetaCache;
-  try {
-    const [tRows]: any = await pool.query(
-      `SELECT TABLE_NAME AS table_name
-       FROM information_schema.TABLES
-       WHERE TABLE_SCHEMA = DATABASE()
-         AND LOWER(TABLE_NAME) = 'logs_traking'
-       LIMIT 1`
-    );
-    const rawTable = tRows?.[0]?.table_name ? String(tRows[0].table_name).trim() : '';
-    if (!rawTable || !/^[A-Za-z0-9_]+$/.test(rawTable)) {
-      return {
-        ready: false,
-        tableName: 'logs_traking',
-        hasOrigen: false,
-        hasDetalles: false,
-        tokenCollation: null,
-      };
+  if (logsTrakingMetaCache?.ready) return logsTrakingMetaCache;
+  const candidates = ['logs_traking', 'LOGS_TRAKING'];
+
+  for (const candidate of candidates) {
+    try {
+      const [cRows]: any = await pool.query(`SHOW COLUMNS FROM \`${candidate}\``);
+      if (!Array.isArray(cRows) || cRows.length === 0) continue;
+
+      const colNameMap = new Map<string, string>();
+      for (const c of cRows) {
+        const rawField = String(c.Field ?? c.field ?? c.COLUMN_NAME ?? '').trim();
+        if (rawField && /^[A-Za-z0-9_]+$/.test(rawField)) {
+          colNameMap.set(rawField.toLowerCase(), rawField);
+        }
+      }
+
+      const ordenIdCol = colNameMap.get('ordenid') || colNameMap.get('orden_id') || '';
+      const eventoCol = colNameMap.get('evento') || '';
+      const idCol = colNameMap.get('id') || '';
+      const tsCol = colNameMap.get('timestamp') || colNameMap.get('created_at') || '';
+
+      if (ordenIdCol && eventoCol && idCol && tsCol) {
+        const meta: LogsTrakingMeta = {
+          ready: true,
+          tableName: candidate,
+          ordenIdCol,
+          idCol,
+          tsCol,
+          eventoCol,
+          origenCol: colNameMap.get('origen') || null,
+          detallesCol: colNameMap.get('detalles') || null,
+        };
+        logsTrakingMetaCache = meta;
+        return meta;
+      }
+    } catch {
+      // Probar siguiente variante de nombre de tabla
     }
-
-    const [cRows]: any = await pool.query(`SHOW FULL COLUMNS FROM \`${rawTable}\``);
-    const colMap = new Map<string, any>();
-    for (const c of cRows || []) {
-      colMap.set(String(c.Field || '').trim().toLowerCase(), c);
-    }
-
-    const rawCollation = colMap.get('token')?.Collation
-      ? String(colMap.get('token').Collation).trim()
-      : '';
-    const safeCollation = /^[A-Za-z0-9_]+$/.test(rawCollation) ? rawCollation : null;
-
-    const meta: LogsTrakingMeta = {
-      ready: colMap.has('evento') && colMap.has('token') && colMap.has('ordenid'),
-      tableName: rawTable,
-      hasOrigen: colMap.has('origen'),
-      hasDetalles: colMap.has('detalles'),
-      tokenCollation: safeCollation,
-    };
-    logsTrakingMetaCache = meta;
-    return meta;
-  } catch (err: any) {
-    console.warn('⚠️ Aviso inspeccionando logs_traking:', err.message);
-    return {
-      ready: false,
-      tableName: 'logs_traking',
-      hasOrigen: false,
-      hasDetalles: false,
-      tokenCollation: null,
-    };
   }
+
+  return {
+    ready: false,
+    tableName: 'logs_traking',
+    ordenIdCol: 'OrdenId',
+    idCol: 'id',
+    tsCol: 'timestamp',
+    eventoCol: 'evento',
+    origenCol: null,
+    detallesCol: null,
+  };
 }
 
 // GET /api/dashboard -> Endpoint principal del Dashboard (Ejecutivo + Operativo)
@@ -95,8 +98,8 @@ router.get('/dashboard', async (req: Request, res: Response) => {
   } = req.query as Record<string, string>;
   const service = enforceRoleServiceScope(req, rawService);
 
-  // Clave v6 con primer ingreso + ingresos totales por canal (seguimiento / app / invitado)
-  const cacheKey = `dash_v6_${startDate}_${endDate}_${service}_${zone}`;
+  // Clave v7 con cruce directo OrdenId = orden_id sin dependencias de token_tracking ni colaciones
+  const cacheKey = `dash_v7_${startDate}_${endDate}_${service}_${zone}`;
 
   try {
     const responsePayload = await withSingleFlightSwr(
@@ -168,11 +171,14 @@ router.get('/dashboard', async (req: Request, res: Response) => {
         const estadoExpr = `COALESCE(NULLIF(TRIM(v.estado_ot), ''), 'SIN ESTADO')`;
         const sectorExpr = `COALESCE(NULLIF(TRIM(v.sector_operativo), ''), 'SIN SECTOR')`;
 
-        // === SEGMENTO: FILTRO DE LOGUEOS EFECTIVOS Y ATRIBUCIÓN FIRST-TOUCH POR ORIGEN ===
-        const origenExprSql = logsMeta.hasOrigen ? 'l.origen' : "'seguimiento'";
-        const effectiveEventSql = logsMeta.hasDetalles
+        // === SEGMENTO: FILTRO DE LOGUEOS EFECTIVOS Y ATRIBUCIÓN FIRST-TOUCH + ALCANCE POR ORIGEN ===
+        const evColSql = `l.\`${logsMeta.eventoCol}\``;
+        const origenExprSql = logsMeta.origenCol
+          ? `CAST(l.\`${logsMeta.origenCol}\` AS CHAR)`
+          : "'seguimiento'";
+        const effectiveEventSql = logsMeta.detallesCol
           ? `(
-              l.evento NOT IN (
+              ${evColSql} NOT IN (
                 'apertura_enlace',
                 'invitado_documento_tipificado',
                 'solicitar_reenvio_codigo_wsp',
@@ -180,23 +186,17 @@ router.get('/dashboard', async (req: Request, res: Response) => {
                 'invitado_intento_login'
               )
               OR (
-                l.evento = 'invitado_intento_login'
-                AND (
-                  l.detalles LIKE '%"resultado":"EXITOSO"%'
-                  OR l.detalles LIKE '%"resultado": "EXITOSO"%'
-                )
+                ${evColSql} = 'invitado_intento_login'
+                AND CAST(l.\`${logsMeta.detallesCol}\` AS CHAR) LIKE '%EXITOSO%'
               )
             )`
-          : `l.evento NOT IN (
+          : `${evColSql} NOT IN (
               'apertura_enlace',
               'invitado_documento_tipificado',
               'solicitar_reenvio_codigo_wsp',
               'invitado_solicitar_codigo_wsp',
               'invitado_intento_login'
             )`;
-        const tokenJoinProbeSql = logsMeta.tokenCollation
-          ? `(o.token_tracking COLLATE ${logsMeta.tokenCollation})`
-          : 'o.token_tracking';
 
         const [
           aggregatedResult,
@@ -294,58 +294,20 @@ router.get('/dashboard', async (req: Request, res: Response) => {
             ? pool
                 .query(
                   `
-                  WITH ordenes_rango AS (
+                  WITH logs_orden AS (
                     SELECT
                       v.orden_id,
-                      v.token_tracking,
-                      v.ingreso_tracking,
-                      DATE_FORMAT(v.fecha_solicitud_dia, '%Y-%m-%d') AS raw_date,
-                      ${estadoExpr} AS estado_ot,
-                      ${sectorExpr} AS sector_operativo,
-                      ${virtualTipoSql} AS tipo_operacion,
-                      CASE WHEN UPPER(COALESCE(v.producto, '')) LIKE '%ALTO VALOR%' THEN 1 ELSE 0 END AS es_av,
-                      CASE WHEN LOWER(TRIM(COALESCE(v.estado_wsp, ''))) = 'read' THEN 1 ELSE 0 END AS es_read,
-                      CASE WHEN UPPER(TRIM(COALESCE(v.pulso_soporte, 'NO'))) IN ('SI', 'SÍ', '1', 'TRUE') THEN 1 ELSE 0 END AS es_sos
-                    FROM mat_funnel_casos_360 v
-                    WHERE v.fecha_solicitud_dia >= ? AND v.fecha_solicitud_dia <= ?
-                    ${filterSql}
-                  ),
-                  logs_efectivos AS (
-                    SELECT
-                      o.orden_id,
-                      l.id,
-                      l.\`timestamp\` AS ts,
-                      ${origenExprSql} AS origen
-                    FROM ordenes_rango o
-                    INNER JOIN \`${logsMeta.tableName}\` l
-                      ON l.OrdenId = o.orden_id
-                    WHERE ${effectiveEventSql}
-
-                    UNION ALL
-
-                    SELECT
-                      o.orden_id,
-                      l.id,
-                      l.\`timestamp\` AS ts,
-                      ${origenExprSql} AS origen
-                    FROM ordenes_rango o
-                    INNER JOIN \`${logsMeta.tableName}\` l
-                      ON l.OrdenId IS NULL
-                     AND o.ingreso_tracking = 'SI'
-                     AND o.token_tracking IS NOT NULL
-                     AND o.token_tracking != ''
-                     AND l.token = ${tokenJoinProbeSql}
-                    WHERE ${effectiveEventSql}
-                  ),
-                  logs_orden AS (
-                    SELECT
-                      orden_id,
-                      LOWER(TRIM(COALESCE(origen, 'seguimiento'))) AS canal,
+                      LOWER(TRIM(COALESCE(${origenExprSql}, 'seguimiento'))) AS canal,
                       ROW_NUMBER() OVER (
-                        PARTITION BY orden_id
-                        ORDER BY ts ASC, id ASC
+                        PARTITION BY v.orden_id
+                        ORDER BY l.\`${logsMeta.tsCol}\` ASC, l.\`${logsMeta.idCol}\` ASC
                       ) AS rn
-                    FROM logs_efectivos
+                    FROM mat_funnel_casos_360 v
+                    INNER JOIN \`${logsMeta.tableName}\` l
+                      ON l.\`${logsMeta.ordenIdCol}\` = v.orden_id
+                    WHERE v.fecha_solicitud_dia >= ? AND v.fecha_solicitud_dia <= ?
+                      ${filterSql}
+                      AND ${effectiveEventSql}
                   ),
                   resumen_orden AS (
                     SELECT
@@ -358,15 +320,15 @@ router.get('/dashboard', async (req: Request, res: Response) => {
                     GROUP BY orden_id
                   )
                   SELECT
-                    o.raw_date,
-                    o.estado_ot,
-                    o.sector_operativo,
-                    o.tipo_operacion,
+                    DATE_FORMAT(v.fecha_solicitud_dia, '%Y-%m-%d') AS raw_date,
+                    ${estadoExpr} AS estado_ot,
+                    ${sectorExpr} AS sector_operativo,
+                    ${virtualTipoSql} AS tipo_operacion,
                     COUNT(*) AS tracking_efectivo,
-                    SUM(CASE WHEN o.es_sos = 0 THEN 1 ELSE 0 END) AS autogestionados_efectivos,
-                    SUM(CASE WHEN o.es_av = 1 THEN 1 ELSE 0 END) AS av_tracking_efectivo,
-                    SUM(CASE WHEN o.es_av = 0 THEN 1 ELSE 0 END) AS pref_tracking_efectivo,
-                    SUM(CASE WHEN o.es_read = 1 THEN 1 ELSE 0 END) AS leidos_con_tracking_efectivo,
+                    SUM(CASE WHEN UPPER(TRIM(COALESCE(v.pulso_soporte, 'NO'))) NOT IN ('SI', 'SÍ', '1', 'TRUE') THEN 1 ELSE 0 END) AS autogestionados_efectivos,
+                    SUM(CASE WHEN UPPER(COALESCE(v.producto, '')) LIKE '%ALTO VALOR%' THEN 1 ELSE 0 END) AS av_tracking_efectivo,
+                    SUM(CASE WHEN UPPER(COALESCE(v.producto, '')) NOT LIKE '%ALTO VALOR%' THEN 1 ELSE 0 END) AS pref_tracking_efectivo,
+                    SUM(CASE WHEN LOWER(TRIM(COALESCE(v.estado_wsp, ''))) = 'read' THEN 1 ELSE 0 END) AS leidos_con_tracking_efectivo,
                     SUM(CASE WHEN p.primer_canal = 'invitado' THEN 1 ELSE 0 END) AS origen_invitado,
                     SUM(CASE WHEN p.primer_canal = 'app' THEN 1 ELSE 0 END) AS origen_app,
                     SUM(CASE WHEN p.primer_canal NOT IN ('invitado', 'app') THEN 1 ELSE 0 END) AS origen_seguimiento,
@@ -374,23 +336,23 @@ router.get('/dashboard', async (req: Request, res: Response) => {
                     SUM(p.uso_app) AS alcance_app,
                     SUM(p.uso_seguimiento) AS alcance_seguimiento,
                     SUM(CASE WHEN (p.uso_seguimiento + p.uso_app + p.uso_invitado) > 1 THEN 1 ELSE 0 END) AS ordenes_multicanal
-                  FROM ordenes_rango o
-                  INNER JOIN resumen_orden p
-                    ON p.orden_id = o.orden_id
+                  FROM resumen_orden p
+                  INNER JOIN mat_funnel_casos_360 v
+                    ON v.orden_id = p.orden_id
                   GROUP BY
-                    o.raw_date,
-                    o.estado_ot,
-                    o.sector_operativo,
-                    o.tipo_operacion
+                    v.fecha_solicitud_dia,
+                    ${estadoExpr},
+                    ${sectorExpr},
+                    ${virtualTipoSql}
                   `,
                   [chartStartDate, endDate, ...extraParams]
                 )
-                .then(([rows]: any) => ({ ok: true, rows: rows || [] }))
+                .then(([rows]: any) => ({ ok: true, rows: rows || [], error: null }))
                 .catch((err: any) => {
                   console.warn('⚠️ Error consultando primer ingreso en logs_traking:', err.message);
-                  return { ok: false, rows: [] };
+                  return { ok: false, rows: [], error: String(err.message || 'sql_error') };
                 })
-            : Promise.resolve({ ok: false, rows: [] }),
+            : Promise.resolve({ ok: false, rows: [], error: 'logs_traking_meta_not_ready' }),
         ]);
 
         const totalReprogReal = Number(reprogResult?.[0]?.[0]?.total_reprog || 0);
@@ -696,6 +658,7 @@ router.get('/dashboard', async (req: Request, res: Response) => {
 
         return {
           ok: true,
+          origenStatus: { ok: Boolean(origenResult?.ok), error: origenResult?.error || null },
           rawAggregated,
           encuestasByService,
           kpis,
